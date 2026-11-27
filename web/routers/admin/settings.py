@@ -68,10 +68,20 @@ async def save_settings(
     freeze_registrations: str = Form(default="false"),
     anti_flood_strict: str = Form(default="false"),
     emergency_message: str = Form(default=""),
+    legal_operator_full_name: str = Form(default=""),
+    legal_operator_inn: str = Form(default=""),
+    legal_operator_city: str = Form(default=""),
+    legal_contact_email: str = Form(default=""),
+    legal_pdn_email: str = Form(default=""),
+    legal_doc_effective_date: str = Form(default=""),
+    yandex_metrika_id: str = Form(default=""),
     admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
     from bot.services.update_broadcast import UPDATE_TEXT
+    import re
+
+    clean_ym = re.sub(r"[^0-9]", "", (yandex_metrika_id or "").strip())[:16]
 
     updates = {
         "maintenance_mode": "true" if maintenance_mode == "true" else "false",
@@ -88,6 +98,13 @@ async def save_settings(
         "reward_score_participation": reward_score_participation.strip(),
         "auto_update_broadcast_enabled": "true" if auto_update_broadcast_enabled == "true" else "false",
         "update_broadcast_text": update_broadcast_text.strip() or UPDATE_TEXT,
+        "legal_operator_full_name": legal_operator_full_name.strip(),
+        "legal_operator_inn": legal_operator_inn.strip(),
+        "legal_operator_city": legal_operator_city.strip(),
+        "legal_contact_email": legal_contact_email.strip(),
+        "legal_pdn_email": legal_pdn_email.strip(),
+        "legal_doc_effective_date": legal_doc_effective_date.strip(),
+        "yandex_metrika_id": clean_ym,
     }
 
     for k, v in updates.items():

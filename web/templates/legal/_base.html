@@ -1,0 +1,550 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{% block title %}Правовые документы{% endblock %} — {{ legal.brand_name }}</title>
+  <meta name="description" content="{% block meta_description %}Официальные правовые документы платформы {{ legal.brand_name }} ({{ legal.brand_name_ru }}).{% endblock %}" />
+  <link rel="icon" type="image/svg+xml" href="/static/webapp/assets/favicon.svg" />
+  <link rel="alternate icon" href="/static/img/favicon.ico" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+
+  <style>
+    :root {
+      --bg: #F8F9FE;
+      --surface: #FFFFFF;
+      --surface-muted: #F1F5F9;
+      --border: #E2E8F0;
+      --border-soft: rgba(226, 232, 240, 0.8);
+      --ink: #18181B;
+      --text: #334155;
+      --muted: #64748B;
+      --primary: #6C5CE7;
+      --primary-hover: #5B4BDB;
+      --primary-soft: rgba(108, 92, 231, 0.10);
+      --primary-border: rgba(108, 92, 231, 0.24);
+      --amber: #D97706;
+      --amber-soft: #FEF3C7;
+      --emerald: #059669;
+      --emerald-soft: #ECFDF5;
+      --rose: #E11D48;
+      --rose-soft: #FFF1F2;
+      --radius-md: 14px;
+      --radius-lg: 22px;
+      --radius-pill: 9999px;
+      --shadow-card: 0 14px 34px -12px rgba(24, 24, 27, 0.08);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      font-size: 15px;
+      line-height: 1.68;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Header */
+    .legal-header {
+      position: sticky;
+      top: 0;
+      z-index: 90;
+      background: rgba(255, 255, 255, 0.92);
+      backdrop-filter: blur(16px);
+      border-bottom: 1px solid var(--border);
+    }
+    .legal-header-inner {
+      max-width: 1140px;
+      margin: 0 auto;
+      padding: 14px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .legal-brand {
+      display: inline-flex;
+      align-items: center;
+      text-decoration: none;
+      flex-shrink: 0;
+    }
+    .legal-brand img {
+      height: 34px;
+      width: auto;
+      display: block;
+    }
+    .legal-header-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .legal-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 14px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 700;
+      font-family: inherit;
+      text-decoration: none;
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink);
+      transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+    }
+    .legal-btn:hover {
+      background: var(--surface-muted);
+      border-color: var(--primary-border);
+      color: var(--primary);
+    }
+    .legal-btn-primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #FFFFFF;
+    }
+    .legal-btn-primary:hover {
+      background: var(--primary-hover);
+      border-color: var(--primary-hover);
+      color: #FFFFFF;
+    }
+
+    /* Document Switcher Bar */
+    .legal-tabs-wrap {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+    }
+    .legal-tabs {
+      max-width: 1140px;
+      margin: 0 auto;
+      padding: 10px 20px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+    }
+    .legal-tabs::-webkit-scrollbar { display: none; }
+    .legal-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 14px;
+      border-radius: var(--radius-pill);
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--muted);
+      text-decoration: none;
+      background: transparent;
+      border: 1px solid transparent;
+      white-space: nowrap;
+      cursor: pointer;
+      font-family: inherit;
+      transition: all 0.18s ease;
+    }
+    .legal-tab:hover {
+      background: var(--surface-muted);
+      color: var(--ink);
+    }
+    .legal-tab.active {
+      background: var(--primary-soft);
+      color: var(--primary);
+      border-color: var(--primary-border);
+      font-weight: 700;
+    }
+
+    /* Main Grid */
+    .legal-shell {
+      max-width: 1140px;
+      margin: 28px auto 56px;
+      padding: 0 20px;
+      display: grid;
+      grid-template-columns: 248px minmax(0, 1fr);
+      gap: 28px;
+      align-items: start;
+    }
+
+    /* Sticky TOC */
+    .legal-toc {
+      position: sticky;
+      top: 84px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 18px 16px;
+    }
+    .legal-toc-title {
+      font-size: 11px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.7px;
+      color: var(--muted);
+      margin-bottom: 10px;
+    }
+    .legal-toc ul {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .legal-toc a {
+      display: block;
+      padding: 6px 10px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text);
+      text-decoration: none;
+      line-height: 1.38;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+    .legal-toc a:hover {
+      background: var(--surface-muted);
+      color: var(--primary);
+    }
+
+    /* Document Card */
+    .legal-doc {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 40px 42px;
+      box-shadow: var(--shadow-card);
+    }
+    .legal-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      border-radius: var(--radius-pill);
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-size: 11.5px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      margin-bottom: 14px;
+    }
+    .legal-badge--amber { background: var(--amber-soft); color: #B45309; }
+    .legal-badge--emerald { background: var(--emerald-soft); color: #047857; }
+    .legal-badge--rose { background: var(--rose-soft); color: #BE123C; }
+
+    .legal-doc h1 {
+      font-size: clamp(24px, 3.2vw, 32px);
+      font-weight: 800;
+      color: var(--ink);
+      line-height: 1.2;
+      letter-spacing: -0.025em;
+      margin-bottom: 12px;
+    }
+    .legal-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 18px;
+      font-size: 13px;
+      color: var(--muted);
+      padding-bottom: 22px;
+      margin-bottom: 24px;
+      border-bottom: 1px solid var(--border);
+    }
+    .legal-meta strong { color: var(--ink); font-weight: 600; }
+
+    .legal-doc h2 {
+      font-size: 19px;
+      font-weight: 800;
+      color: var(--ink);
+      letter-spacing: -0.015em;
+      margin: 30px 0 12px;
+      scroll-margin-top: 90px;
+      padding-top: 6px;
+    }
+    .legal-doc h3 {
+      font-size: 15.5px;
+      font-weight: 700;
+      color: var(--ink);
+      margin: 18px 0 8px;
+    }
+    .legal-doc p {
+      margin-bottom: 13px;
+      color: var(--text);
+    }
+    .legal-doc ul, .legal-doc ol {
+      margin: 0 0 16px 22px;
+      color: var(--text);
+    }
+    .legal-doc li {
+      margin-bottom: 7px;
+    }
+    .legal-doc strong { color: var(--ink); }
+    .legal-doc a {
+      color: var(--primary);
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+    .legal-doc a:hover { color: var(--primary-hover); }
+    .legal-doc code {
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+      font-size: 12.5px;
+      background: var(--surface-muted);
+      color: var(--ink);
+      padding: 2px 6px;
+      border-radius: 6px;
+      border: 1px solid var(--border-soft);
+    }
+
+    /* Callouts */
+    .legal-callout {
+      background: var(--primary-soft);
+      border-left: 4px solid var(--primary);
+      border-radius: 10px;
+      padding: 15px 18px;
+      margin: 18px 0 22px;
+      font-size: 14px;
+      color: var(--ink);
+    }
+    .legal-callout--amber {
+      background: var(--amber-soft);
+      border-left-color: var(--amber);
+    }
+    .legal-callout--emerald {
+      background: var(--emerald-soft);
+      border-left-color: var(--emerald);
+    }
+    .legal-callout--rose {
+      background: var(--rose-soft);
+      border-left-color: var(--rose);
+    }
+    .legal-callout p:last-child { margin-bottom: 0; }
+
+    /* Formula / Highlight block */
+    .legal-formula {
+      font-family: 'JetBrains Mono', ui-monospace, monospace;
+      font-size: 13.5px;
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+      margin: 14px 0 18px;
+      color: var(--ink);
+      overflow-x: auto;
+    }
+
+    /* Tables */
+    .legal-table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      margin: 16px 0 20px;
+    }
+    .legal-table {
+      width: 100%;
+      min-width: 520px;
+      border-collapse: collapse;
+      font-size: 13.5px;
+    }
+    .legal-table th {
+      background: var(--surface-muted);
+      color: var(--ink);
+      font-weight: 700;
+      text-align: left;
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .legal-table td {
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+      color: var(--text);
+    }
+    .legal-table tr:last-child td { border-bottom: none; }
+
+    /* Requisites Card */
+    .requisites-box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 20px 22px;
+      margin-top: 16px;
+    }
+    .requisites-grid {
+      display: grid;
+      grid-template-columns: 200px minmax(0, 1fr);
+      gap: 8px 16px;
+      font-size: 14px;
+    }
+    .req-label {
+      color: var(--muted);
+      font-weight: 600;
+    }
+    .req-val {
+      color: var(--ink);
+      font-weight: 600;
+      word-break: break-word;
+    }
+
+    /* Inline Cookie Button */
+    .legal-inline-cookie-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 16px;
+      border-radius: 10px;
+      background: var(--primary);
+      color: #FFFFFF;
+      font-size: 13.5px;
+      font-weight: 700;
+      font-family: inherit;
+      border: none;
+      cursor: pointer;
+      margin: 6px 0 14px;
+      transition: background 0.18s ease, transform 0.15s ease;
+    }
+    .legal-inline-cookie-btn:hover { background: var(--primary-hover); }
+    .legal-inline-cookie-btn:active { transform: scale(0.98); }
+
+    /* Footer */
+    .legal-footer {
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      padding: 28px 20px;
+    }
+    .legal-footer-inner {
+      max-width: 1140px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .legal-footer-nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 18px;
+      align-items: center;
+    }
+    .legal-footer-nav a,
+    .legal-footer-nav button {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text);
+      text-decoration: none;
+      background: none;
+      border: none;
+      padding: 0;
+      cursor: pointer;
+      font-family: inherit;
+      transition: color 0.15s ease;
+    }
+    .legal-footer-nav a:hover,
+    .legal-footer-nav button:hover {
+      color: var(--primary);
+      text-decoration: underline;
+    }
+    .legal-footer-copy {
+      font-size: 12.5px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    /* Responsive */
+    @media (max-width: 920px) {
+      .legal-shell {
+        grid-template-columns: 1fr;
+        gap: 16px;
+      }
+      .legal-toc {
+        position: static;
+      }
+      .legal-doc {
+        padding: 28px 22px;
+      }
+    }
+    @media (max-width: 600px) {
+      .legal-header-inner { padding: 12px 14px; }
+      .legal-doc { padding: 22px 16px; border-radius: 16px; }
+      .requisites-grid { grid-template-columns: 1fr; gap: 4px; }
+      .req-label { margin-top: 8px; font-size: 12.5px; }
+      .legal-btn-print { display: none; }
+    }
+
+    /* Print / PDF */
+    @media print {
+      body { background: #FFFFFF; color: #000000; font-size: 12pt; }
+      .legal-header, .legal-tabs-wrap, .legal-toc, .legal-footer,
+      .legal-inline-cookie-btn, #smCookieBanner, #smCookieModal { display: none !important; }
+      .legal-shell { display: block; margin: 0; padding: 0; max-width: 100%; }
+      .legal-doc { border: none; box-shadow: none; padding: 0; }
+      a { color: #000000; text-decoration: none; }
+    }
+  </style>
+</head>
+<body>
+
+  <header class="legal-header">
+    <div class="legal-header-inner">
+      <a href="/" class="legal-brand" aria-label="{{ legal.brand_name }} — на главную">
+        <img src="/static/webapp/assets/studmatch_logo_full.svg" alt="{{ legal.brand_name }}" />
+      </a>
+      <div class="legal-header-actions">
+        <button type="button" class="legal-btn legal-btn-print" onclick="window.print()">🖨 Печать / PDF</button>
+        <a href="{{ legal.bot_url }}" target="_blank" rel="noopener noreferrer" class="legal-btn">Telegram-бот</a>
+        <a href="/" class="legal-btn legal-btn-primary">← На главную</a>
+      </div>
+    </div>
+  </header>
+
+  <nav class="legal-tabs-wrap" aria-label="Правовые документы">
+    <div class="legal-tabs">
+      <a href="/refund" class="legal-tab {% if active_doc == 'refund' %}active{% endif %}">Политика возвратов</a>
+      <a href="/privacy" class="legal-tab {% if active_doc == 'privacy' %}active{% endif %}">Политика конфиденциальности</a>
+      <a href="/terms" class="legal-tab {% if active_doc == 'terms' %}active{% endif %}">Условия использования</a>
+      <a href="/offer" class="legal-tab {% if active_doc == 'offer' %}active{% endif %}">Оферта</a>
+      <a href="/consent" class="legal-tab {% if active_doc == 'consent' %}active{% endif %}">Согласие на обработку ПДн</a>
+      <button type="button" class="legal-tab" data-open-cookie-settings>🍪 Управление cookies</button>
+    </div>
+  </nav>
+
+  <div class="legal-shell">
+    <aside class="legal-toc" aria-label="Содержание документа">
+      <div class="legal-toc-title">Содержание</div>
+      <ul>
+        {% block toc %}{% endblock %}
+      </ul>
+    </aside>
+
+    <main class="legal-doc">
+      {% block doc_content %}{% endblock %}
+    </main>
+  </div>
+
+  <footer class="legal-footer">
+    <div class="legal-footer-inner">
+      <div class="legal-footer-nav">
+        <a href="/refund">Политика возвратов</a>
+        <a href="/privacy">Политика конфиденциальности</a>
+        <a href="/terms">Условия использования</a>
+        <a href="/offer">Оферта</a>
+        <a href="/consent">Согласие на обработку ПДн</a>
+        <button type="button" data-open-cookie-settings>Управление cookies</button>
+      </div>
+      <div class="legal-footer-copy">
+        <span>© 2026 {{ legal.brand_name }} ({{ legal.brand_name_ru }}). {{ legal.operator_status_short }} {{ legal.operator_name }}, ИНН {{ legal.operator_inn }}.</span>
+        <span>Поддержка: <a href="mailto:{{ legal.contact_email }}" style="color:var(--primary);text-decoration:none;">{{ legal.contact_email }}</a></span>
+      </div>
+    </div>
+  </footer>
+
+  {% include "partials/cookie_consent.html" %}
+</body>
+</html>

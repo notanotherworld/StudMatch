@@ -582,6 +582,18 @@
     </div>
   </div>
 
+  <footer style="max-width:1200px;margin:48px auto 0;padding:24px 24px 0;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;font-size:12.5px;color:var(--text-muted);">
+    <div>© 2026 StudMatch. Все права защищены.</div>
+    <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;">
+      <a href="/refund" style="color:var(--text-muted);text-decoration:none;">Политика возвратов</a>
+      <a href="/privacy" style="color:var(--text-muted);text-decoration:none;">Политика конфиденциальности</a>
+      <a href="/terms" style="color:var(--text-muted);text-decoration:none;">Условия использования</a>
+      <a href="/offer" style="color:var(--text-muted);text-decoration:none;">Оферта</a>
+      <a href="/consent" style="color:var(--text-muted);text-decoration:none;">Согласие на обработку ПДн</a>
+      <button type="button" data-open-cookie-settings style="background:none;border:none;padding:0;cursor:pointer;font:inherit;color:var(--text-muted);">Управление cookies</button>
+    </div>
+  </footer>
+
   <div id="copyToast" class="copy-toast">Скопировано в буфер!</div>
 
   <script>
@@ -601,5 +613,6 @@
       setTimeout(() => { t.style.display = 'none'; }, 2500);
     }
   </script>
+  {% include "partials/cookie_consent.html" %}
 </body>
 </html>

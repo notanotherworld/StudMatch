@@ -267,9 +267,10 @@ async def check_webapp_rate_limit(
 
 # ─── HTML Страница WebApp ─────────────────────────────────────
 @router.get("/app", response_class=HTMLResponse)
-async def webapp_page(request: Request):
+async def webapp_page(request: Request, db: AsyncSession = Depends(get_db)):
     """Отдача основного HTML5 SPA приложения для Telegram WebApp."""
     from bot.utils.dynamic_settings import get_system_setting
+    from web.utils.legal import get_legal_context
 
     mm_val = await get_system_setting("maintenance_mode", "false")
     is_maintenance = mm_val.lower() in ("true", "1", "yes", "on")
@@ -289,6 +290,8 @@ async def webapp_page(request: Request):
     except Exception:
         css_v = "20261009_stories_v3"
 
+    legal = await get_legal_context(db)
+
     resp = templates.TemplateResponse(
         "webapp.html",
         {
@@ -299,6 +302,7 @@ async def webapp_page(request: Request):
             "js_version": js_v,
             "css_version": css_v,
             "is_dev": _DEBUG,
+            "legal": legal,
         }
     )
     resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate, max-age=0"
@@ -307,9 +311,9 @@ async def webapp_page(request: Request):
 
 
 @router.get("/webapp", response_class=HTMLResponse, include_in_schema=False)
-async def webapp_page_alias(request: Request):
+async def webapp_page_alias(request: Request, db: AsyncSession = Depends(get_db)):
     """Алиас маршрута /app для обратной совместимости."""
-    return await webapp_page(request)
+    return await webapp_page(request, db)
 
 
 # ─── API: Авторизация через initData ─────────────────────────

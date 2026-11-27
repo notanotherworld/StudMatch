@@ -219,8 +219,11 @@ async def robots_txt():
         "Disallow: /webapp\n"
         "Allow: /\n"
         "Allow: /landing\n"
+        "Allow: /refund\n"
         "Allow: /privacy\n"
         "Allow: /terms\n"
+        "Allow: /offer\n"
+        "Allow: /consent\n"
         "Allow: /brand\n"
         "Allow: /static/\n"
     )

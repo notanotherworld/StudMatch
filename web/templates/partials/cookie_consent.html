@@ -1,0 +1,117 @@
+<link rel="stylesheet" href="/static/css/cookie_consent.css?v=20261127" />
+
+<!-- Баннер уведомления о cookies -->
+<aside id="smCookieBanner" class="sm-cookie-banner" role="region" aria-label="Уведомление об использовании файлов cookie" aria-hidden="true">
+  <div class="sm-cookie-banner-body">
+    <div class="sm-cookie-banner-title">🍪 Мы используем файлы cookie</div>
+    <p class="sm-cookie-banner-text">
+      Обязательные cookies обеспечивают работу авторизации и безопасность сайта. Функциональные и аналитические
+      cookies используются только с вашего согласия. Подробнее — в
+      <a href="/privacy#cookies">Политике конфиденциальности</a> и <a href="/consent">Согласии на обработку ПДн</a>.
+    </p>
+  </div>
+  <div class="sm-cookie-banner-actions">
+    <button type="button" id="smCookieBannerSettings" class="sm-cookie-btn sm-cookie-btn--ghost">Настроить</button>
+    <button type="button" id="smCookieBannerNecessary" class="sm-cookie-btn">Только обязательные</button>
+    <button type="button" id="smCookieBannerAccept" class="sm-cookie-btn sm-cookie-btn--primary">Принять все</button>
+  </div>
+</aside>
+
+<!-- Модальное окно «Управление cookies» -->
+<div id="smCookieModal" class="sm-cookie-modal" role="dialog" aria-modal="true" aria-labelledby="smCookieModalTitle" aria-hidden="true">
+  <div class="sm-cookie-dialog">
+    <div class="sm-cookie-dialog-header">
+      <div>
+        <h2 id="smCookieModalTitle" class="sm-cookie-dialog-title">🍪 Управление cookies</h2>
+        <p class="sm-cookie-dialog-sub">
+          Настройте категории файлов cookie и локального хранилища для сайта StudMatch. Вы можете изменить выбор в любое время.
+        </p>
+      </div>
+      <button type="button" id="smCookieModalClose" class="sm-cookie-close" aria-label="Закрыть окно настроек cookies">✕</button>
+    </div>
+
+    <div class="sm-cookie-dialog-body">
+      <!-- 1. Строго необходимые -->
+      <div class="sm-cookie-cat">
+        <div class="sm-cookie-cat-top">
+          <div class="sm-cookie-cat-name">
+            <span>Строго необходимые</span>
+            <span class="sm-cookie-pill">Всегда активны</span>
+          </div>
+          <label class="sm-cookie-switch" aria-label="Строго необходимые cookies всегда включены">
+            <input type="checkbox" id="smCookieNecessary" checked disabled />
+            <span class="sm-cookie-slider"></span>
+          </label>
+        </div>
+        <p class="sm-cookie-cat-desc">
+          Необходимы для авторизации в личных кабинетах, защиты от CSRF-атак и сохранения ваших настроек cookies.
+          Отключить эту категорию нельзя, так как без неё сервис не сможет работать корректно.
+        </p>
+        <div class="sm-cookie-cat-keys">
+          Используемые ключи: <code>student_token</code>, <code>employer_token</code>, <code>admin_token</code>, <code>studmatch_cookie_consent</code>
+        </div>
+      </div>
+
+      <!-- 2. Функциональные -->
+      <div class="sm-cookie-cat">
+        <div class="sm-cookie-cat-top">
+          <div class="sm-cookie-cat-name">
+            <span>Функциональные</span>
+            <span class="sm-cookie-pill sm-cookie-pill--muted">Настройки интерфейса</span>
+          </div>
+          <label class="sm-cookie-switch" aria-label="Включить или отключить функциональные cookies">
+            <input type="checkbox" id="smCookieFunctional" />
+            <span class="sm-cookie-slider"></span>
+          </label>
+        </div>
+        <p class="sm-cookie-cat-desc">
+          Сохраняют ваши предпочтения интерфейса в браузере (тема оформления HR-кабинета, состояние бокового меню,
+          настройки всплывающих уведомлений и выбранный режим).
+        </p>
+        <div class="sm-cookie-cat-keys">
+          Хранилище браузера: <code>studmatch_hr_theme</code>, <code>studmatch_notifications</code>, <code>studmatch_sidebar_collapsed</code>, <code>maintenance_modal_seen</code>
+        </div>
+      </div>
+
+      <!-- 3. Аналитические -->
+      <div class="sm-cookie-cat">
+        <div class="sm-cookie-cat-top">
+          <div class="sm-cookie-cat-name">
+            <span>Аналитические</span>
+            <span class="sm-cookie-pill sm-cookie-pill--muted">Яндекс.Метрика</span>
+          </div>
+          <label class="sm-cookie-switch" aria-label="Включить или отключить аналитические cookies">
+            <input type="checkbox" id="smCookieAnalytics" />
+            <span class="sm-cookie-slider"></span>
+          </label>
+        </div>
+        <p class="sm-cookie-cat-desc">
+          Помогают нам понимать, какие разделы сайта полезны студентам и работодателям, чтобы улучшать скорость и удобство.
+          Отключены по умолчанию и активируются только с вашего явного согласия.
+        </p>
+        <div class="sm-cookie-cat-keys">
+          Возможные ключи (при подключении счётчика): <code>_ym_uid</code>, <code>_ym_d</code>, <code>_ym_isad</code>
+        </div>
+      </div>
+
+      <div class="sm-cookie-meta-note">
+        <span id="smCookieSavedStatus">Выбор ещё не сохранён</span>
+        <span>
+          <a href="/privacy#cookies">Политика конфиденциальности</a> · <a href="/consent">Согласие на ПДн</a>
+        </span>
+      </div>
+    </div>
+
+    <div class="sm-cookie-dialog-footer">
+      <button type="button" id="smCookieModalReject" class="sm-cookie-btn sm-cookie-btn--ghost">Только обязательные</button>
+      <div class="sm-cookie-footer-right">
+        <button type="button" id="smCookieModalSave" class="sm-cookie-btn">Сохранить выбор</button>
+        <button type="button" id="smCookieModalAcceptAll" class="sm-cookie-btn sm-cookie-btn--primary">Принять все</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="smCookieToast" class="sm-cookie-toast" role="status" aria-live="polite"></div>
+
+<script id="smCookieScript" src="/static/js/cookie_consent.js?v=20261127" data-ym-id="{{ legal.yandex_metrika_id if legal is defined and legal else '' }}" defer></script>

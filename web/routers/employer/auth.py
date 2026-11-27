@@ -20,6 +20,7 @@ from web.dependencies import (
     revoke_jwt_token,
 )
 from database.models import Employer
+from web.utils.legal import get_legal_context
 
 router = APIRouter()
 templates = Jinja2Templates(directory="web/templates")
@@ -27,8 +28,9 @@ templates = Jinja2Templates(directory="web/templates")
 
 # ─── Страница логина ──────────────────────────────────────────
 @router.get("/login", response_class=HTMLResponse)
-async def login_page(request: Request):
-    return templates.TemplateResponse("employer/login.html", {"request": request, "error": None})
+async def login_page(request: Request, db: AsyncSession = Depends(get_db)):
+    legal = await get_legal_context(db)
+    return templates.TemplateResponse("employer/login.html", {"request": request, "error": None, "legal": legal})
 
 
 @router.post("/login")
@@ -51,9 +53,10 @@ async def login(
 
     if not employer or not verify_password(password, employer.password_hash):
         await record_login_failure("employer", client_ip, clean_login)
+        legal = await get_legal_context(db)
         return templates.TemplateResponse(
             "employer/login.html",
-            {"request": request, "error": "Неверный логин или пароль"},
+            {"request": request, "error": "Неверный логин или пароль", "legal": legal},
             status_code=401,
         )
 

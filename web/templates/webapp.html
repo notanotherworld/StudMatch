@@ -1716,6 +1716,12 @@
               <span class="pay-method-badge">T-Pay / SberPay</span>
             </div>
             <p class="payment-trust-note">Зачёты и бонусы поступают на баланс автоматически сразу после проведения транзакции.</p>
+            <p class="payment-trust-note" style="margin-top:8px;font-size:11.5px;opacity:0.88;">
+              Оплачивая заказ, вы соглашаетесь с
+              <a href="/offer" data-legal-link="/offer" style="color:inherit;text-decoration:underline;">Офертой</a>,
+              <a href="/refund" data-legal-link="/refund" style="color:inherit;text-decoration:underline;">Политикой возвратов</a> и
+              <a href="/privacy" data-legal-link="/privacy" style="color:inherit;text-decoration:underline;">Политикой конфиденциальности</a>.
+            </p>
           </div>
         </div>
 
@@ -2554,6 +2560,52 @@
     </div>
   </div>
 
+  <!-- Legal Documents & Cookies Bottom Sheet Modal -->
+  <div class="bottom-sheet-overlay" id="legalDocsModal">
+    <div class="bottom-sheet-content privacy-sheet-content" style="max-height:82dvh;">
+      <div class="sheet-top-header privacy-sheet-header">
+        <div class="sheet-drag-handle"></div>
+        <button class="sheet-close-circle-btn" id="closeLegalDocsModalBtn" aria-label="Закрыть">✕</button>
+      </div>
+
+      <div class="sheet-body privacy-sheet-body" style="padding:8px 18px 24px;">
+        <div style="margin-bottom:14px;">
+          <h3 style="font-size:19px;font-weight:800;color:var(--text-main);margin:0 0 4px;">⚖️ Правовые документы</h3>
+          <p style="font-size:13px;color:var(--text-muted);margin:0;">
+            Официальные документы StudMatch (152-ФЗ, ЗоЗПП, НПД) и настройки cookies
+          </p>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          <button type="button" class="profile-menu-item" data-legal-link="/refund" style="width:100%;border:1px solid rgba(15,23,42,0.08);border-radius:14px;background:var(--card-bg, #fff);">
+            <span>💳 Политика возвратов</span>
+            <span>→</span>
+          </button>
+          <button type="button" class="profile-menu-item" data-legal-link="/privacy" style="width:100%;border:1px solid rgba(15,23,42,0.08);border-radius:14px;background:var(--card-bg, #fff);">
+            <span>📜 Политика конфиденциальности (152-ФЗ)</span>
+            <span>→</span>
+          </button>
+          <button type="button" class="profile-menu-item" data-legal-link="/terms" style="width:100%;border:1px solid rgba(15,23,42,0.08);border-radius:14px;background:var(--card-bg, #fff);">
+            <span>📋 Условия использования</span>
+            <span>→</span>
+          </button>
+          <button type="button" class="profile-menu-item" data-legal-link="/offer" style="width:100%;border:1px solid rgba(15,23,42,0.08);border-radius:14px;background:var(--card-bg, #fff);">
+            <span>📄 Публичная оферта</span>
+            <span>→</span>
+          </button>
+          <button type="button" class="profile-menu-item" data-legal-link="/consent" style="width:100%;border:1px solid rgba(15,23,42,0.08);border-radius:14px;background:var(--card-bg, #fff);">
+            <span>✅ Согласие на обработку ПДн</span>
+            <span>→</span>
+          </button>
+          <button type="button" class="profile-menu-item" id="btnLegalCookieSettings" style="width:100%;border:1px solid rgba(108,92,231,0.25);border-radius:14px;background:rgba(108,92,231,0.06);color:#6C5CE7;font-weight:700;">
+            <span>🍪 Управление cookies</span>
+            <span>⚙</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Theme Settings Bottom Sheet Modal -->
   <div class="bottom-sheet-overlay" id="themeModal" style="display: none;">
     <div class="bottom-sheet-content theme-sheet-content">
@@ -2744,5 +2796,6 @@
 
   <!-- App Script -->
   <script src="/static/webapp/webapp.js?v={{ js_version|default('20261009_stories_v3') }}"></script>
+  {% include "partials/cookie_consent.html" %}
 </body>
 </html>

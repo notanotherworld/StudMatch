@@ -185,6 +185,59 @@
       </div>
     </div>
 
+    <!-- Блок: Юридические реквизиты (Самозанятый / НПД) и Яндекс.Метрика -->
+    <div class="card" style="grid-column:span 2;border:1px solid rgba(139,92,246,0.35);">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:10px;">
+        <div style="font-size:16px;font-weight:700;display:flex;align-items:center;gap:8px;">
+          <span>⚖️</span> Юридические реквизиты (Самозанятый / НПД) и аналитика
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;font-size:12px;">
+          <a href="/refund" target="_blank" style="color:var(--accent);">Возвраты</a> ·
+          <a href="/privacy" target="_blank" style="color:var(--accent);">Конфиденциальность</a> ·
+          <a href="/terms" target="_blank" style="color:var(--accent);">Условия</a> ·
+          <a href="/offer" target="_blank" style="color:var(--accent);">Оферта</a> ·
+          <a href="/consent" target="_blank" style="color:var(--accent);">Согласие ПДн</a>
+        </div>
+      </div>
+      <p style="font-size:13px;color:var(--muted);margin-bottom:16px;">
+        Указанные реквизиты автоматически подставляются во все 5 правовых документов на сайте. Если оставить поле пустым, используются значения из <code>.env</code> или плейсхолдеры по умолчанию.
+      </p>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(240px, 1fr));gap:16px;">
+        <div class="form-group">
+          <label>👤 ФИО Исполнителя / Оператора ПДн (полностью)</label>
+          <input type="text" name="legal_operator_full_name" value="{{ cfg.legal_operator_full_name or '' }}" placeholder="Иванов Иван Иванович">
+        </div>
+        <div class="form-group">
+          <label>🧾 ИНН самозанятого (12 цифр)</label>
+          <input type="text" name="legal_operator_inn" value="{{ cfg.legal_operator_inn or '' }}" placeholder="770000000000" maxlength="20">
+        </div>
+        <div class="form-group">
+          <label>📍 Город / регион ведения деятельности</label>
+          <input type="text" name="legal_operator_city" value="{{ cfg.legal_operator_city or '' }}" placeholder="г. Москва, Российская Федерация">
+        </div>
+        <div class="form-group">
+          <label>✉️ Email поддержки и возвратов</label>
+          <input type="email" name="legal_contact_email" value="{{ cfg.legal_contact_email or '' }}" placeholder="support@stud-match.ru">
+        </div>
+        <div class="form-group">
+          <label>🔐 Email для запросов по ПДн (152-ФЗ)</label>
+          <input type="email" name="legal_pdn_email" value="{{ cfg.legal_pdn_email or '' }}" placeholder="support@stud-match.ru">
+        </div>
+        <div class="form-group">
+          <label>📅 Дата актуальной редакции документов</label>
+          <input type="text" name="legal_doc_effective_date" value="{{ cfg.legal_doc_effective_date or '' }}" placeholder="27 ноября 2026 года">
+        </div>
+        <div class="form-group" style="grid-column:span 2;">
+          <label>📊 ID счётчика Яндекс.Метрики (опционально)</label>
+          <input type="text" name="yandex_metrika_id" value="{{ cfg.yandex_metrika_id or '' }}" placeholder="Оставьте пустым, если аналитика не используется (например: 12345678)">
+          <small style="color:var(--muted);font-size:11px;display:block;margin-top:4px;">
+            Счётчик загружается только после явного согласия посетителя на категорию «Аналитические cookies» в окне «Управление cookies».
+          </small>
+        </div>
+      </div>
+    </div>
+
     <!-- Блок: Почтовый сервер Яндекс SMTP -->
     <div class="card" style="grid-column:span 2;border:1px solid rgba(99,102,241,0.3);background:rgba(99,102,241,0.03);">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;flex-wrap:wrap;gap:10px;">

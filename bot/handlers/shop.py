@@ -321,13 +321,18 @@ async def cb_shop_deposit_pack(callback: CallbackQuery, user: User, db: AsyncSes
         builder.button(text="◀️ В магазин", callback_data="shop:main")
         builder.adjust(1)
 
+        from web.utils.legal import get_legal_urls
+        legal_urls = get_legal_urls()
         await callback.message.edit_text(
             f"💳 <b>Пополнение баланса</b>\n\n"
             f"Пакет: <b>{pack['title']}</b>\n"
             f"К оплате: <b>{pack['price']} ₽</b>\n\n"
-            f"После оплаты «Зачёты» будут начислены на твой баланс автоматически! ✅",
+            f"После оплаты «Зачёты» будут начислены на твой баланс автоматически! ✅\n\n"
+            f"<i>Оплачивая, ты принимаешь <a href=\"{legal_urls['offer_url']}\">Оферту</a> и "
+            f"<a href=\"{legal_urls['refund_url']}\">Политику возвратов</a>.</i>",
             parse_mode="HTML",
             reply_markup=builder.as_markup(),
+            disable_web_page_preview=True,
         )
         await callback.answer()
         return
@@ -451,12 +456,17 @@ async def cb_shop_buy_rub(callback: CallbackQuery, user: User, db: AsyncSession)
         builder.button(text="◀️ В магазин", callback_data="shop:main")
         builder.adjust(1)
 
+        from web.utils.legal import get_legal_urls
+        legal_urls = get_legal_urls()
         await callback.message.edit_text(
             f"💳 <b>Оплата услуги: {html.escape(item.title or '')}</b>\n\n"
             f"Сумма: <b>{item.price_rub} ₽</b>\n\n"
-            f"Нажми кнопку ниже для безопасной оплаты:",
+            f"Нажми кнопку ниже для безопасной оплаты:\n\n"
+            f"<i>Оплачивая, ты принимаешь <a href=\"{legal_urls['offer_url']}\">Оферту</a> и "
+            f"<a href=\"{legal_urls['refund_url']}\">Политику возвратов</a>.</i>",
             parse_mode="HTML",
             reply_markup=builder.as_markup(),
+            disable_web_page_preview=True,
         )
         await callback.answer()
         return

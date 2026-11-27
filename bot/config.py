@@ -164,6 +164,15 @@ class Settings(BaseSettings):
     PRICE_SUPERLIKE_10: int = 249
     PRICE_BOOST_24H: int = 149
 
+    # Юридические реквизиты Оператора ПДн и Исполнителя (Самозанятый / НПД)
+    LEGAL_OPERATOR_FULL_NAME: str = "[Фамилия Имя Отчество]"
+    LEGAL_OPERATOR_INN: str = "[000000000000]"
+    LEGAL_OPERATOR_CITY: str = "г. Москва, Российская Федерация"
+    LEGAL_CONTACT_EMAIL: str = "support@stud-match.ru"
+    LEGAL_PDN_EMAIL: str = "support@stud-match.ru"
+    LEGAL_DOC_EFFECTIVE_DATE: str = "27 ноября 2026 года"
+    YANDEX_METRIKA_ID: str = ""
+
     SUPERADMIN_ID: int = 149620234
 
     @property

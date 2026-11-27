@@ -1412,7 +1412,7 @@
       </div>
 
       <div>
-        <div class="footer-col-title">Контакты и поддержка</div>
+        <div class="footer-col-title">Контакты и документы</div>
         <p style="font-size:13px;color:var(--text-secondary);margin-bottom:10px;">
           Поддержка студентов и компаний:
         </p>
@@ -1420,18 +1420,30 @@
           💬 Написать в Telegram
         </a>
         <ul class="footer-links">
-          <li><a href="/privacy" class="footer-link">📜 Политика 152-ФЗ</a></li>
-          <li><a href="/terms" class="footer-link">⚖️ Пользовательское соглашение</a></li>
-          <li><a href="/brand" class="footer-link">🎨 Бренд-кит и логотипы</a></li>
+          <li><a href="/refund" class="footer-link">Политика возвратов</a></li>
+          <li><a href="/privacy" class="footer-link">Политика конфиденциальности</a></li>
+          <li><a href="/terms" class="footer-link">Условия использования</a></li>
+          <li><a href="/offer" class="footer-link">Оферта</a></li>
+          <li><a href="/consent" class="footer-link">Согласие на обработку ПДн</a></li>
+          <li>
+            <button type="button" class="footer-link" data-open-cookie-settings style="background:none;border:none;padding:0;cursor:pointer;font-family:inherit;text-align:left;">
+              Управление cookies
+            </button>
+          </li>
+          <li><a href="/brand" class="footer-link">Бренд-кит и логотипы</a></li>
         </ul>
       </div>
     </div>
 
     <div class="footer-bottom" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
       <div>© 2026 StudMatch. Все права защищены.</div>
-      <div style="display:flex;gap:18px;font-size:12px;">
-        <a href="/privacy" style="color:var(--text-muted);text-decoration:none;">Политика конфиденциальности (152-ФЗ)</a>
-        <a href="/terms" style="color:var(--text-muted);text-decoration:none;">Оферта</a>
+      <div style="display:flex;gap:14px 18px;font-size:12px;flex-wrap:wrap;align-items:center;">
+        <a href="/refund" style="color:var(--text-muted);text-decoration:none;">Политика возвратов</a>
+        <a href="/privacy" style="color:var(--text-muted);text-decoration:none;">Политика конфиденциальности</a>
+        <a href="/terms" style="color:var(--text-muted);text-decoration:none;">Условия использования</a>
+        <a href="/offer" style="color:var(--text-muted);text-decoration:none;">Оферта</a>
+        <a href="/consent" style="color:var(--text-muted);text-decoration:none;">Согласие на обработку ПДн</a>
+        <button type="button" data-open-cookie-settings style="background:none;border:none;padding:0;cursor:pointer;font:inherit;color:var(--text-muted);">Управление cookies</button>
       </div>
     </div>
   </div>
@@ -1462,5 +1474,6 @@
   }
 </script>
 
+{% include "partials/cookie_consent.html" %}
 </body>
 </html>

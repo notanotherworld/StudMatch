@@ -15,8 +15,11 @@ from bot.states.fsm import ConsentState, AuthState
 from bot.keyboards.swipe import consent_keyboard, main_menu_keyboard
 from database.crud import set_user_consent, get_user, add_superlikes
 from database.models import User
+from web.utils.legal import get_legal_urls
 
 router = Router()
+
+_LEGAL_URLS = get_legal_urls()
 
 WELCOME_TEXT = """👋 <b>Добро пожаловать в StudMatch!</b>
 
@@ -29,17 +32,22 @@ WELCOME_TEXT = """👋 <b>Добро пожаловать в StudMatch!</b>
 
 Всё начинается с одной анкеты. Заполни её — это займёт буквально пару минут! ✨"""
 
-CONSENT_TEXT = """📋 <b>Соглашение об обработке персональных данных</b>
-
-Для верификации студенческого статуса и работы сервиса мы обрабатываем:
-— Имя, курс, направление и анкетные данные
-— Корпоративный email университета (@rudn.ru)
-— Фотографии и карьерные интересы
-
-🔒 Данные надёжно защищены в соответствии с ФЗ-152 и не передаются третьим лицам.
-Ознакомиться: <a href="https://stud-match.ru/privacy">Политика конфиденциальности 152-ФЗ</a>
-
-Нажимая <b>«Принимаю»</b>, ты соглашаешься с обработкой персональных данных и <a href="https://stud-match.ru/terms">условиями оферты</a>."""
+CONSENT_TEXT = (
+    "📋 <b>Согласие на обработку персональных данных (152-ФЗ РФ)</b>\n\n"
+    "Сервис предназначен для совершеннолетних пользователей (<b>18+</b>). "
+    "Для работы платформы мы обрабатываем добровольно указанные тобой сведения:\n"
+    "— Telegram ID, username, имя, возраст, вуз, курс и направление\n"
+    "— Фотографии, анкету для знакомств/карьеры/проектов и достижения\n"
+    "— Корпоративный email университета (при прохождении верификации)\n\n"
+    "🔒 Базы данных размещены на территории РФ в соответствии со ст. 18 152-ФЗ.\n\n"
+    "Ознакомься с правовыми документами:\n"
+    f"• <a href=\"{_LEGAL_URLS['consent_url']}\">Согласие на обработку ПДн</a> (отдельный документ, ст. 9 152-ФЗ)\n"
+    f"• <a href=\"{_LEGAL_URLS['privacy_url']}\">Политика конфиденциальности</a>\n"
+    f"• <a href=\"{_LEGAL_URLS['terms_url']}\">Условия использования</a>\n"
+    f"• <a href=\"{_LEGAL_URLS['offer_url']}\">Публичная оферта</a> и <a href=\"{_LEGAL_URLS['refund_url']}\">Политика возвратов</a>\n\n"
+    "Нажимая <b>«Принимаю»</b>, ты подтверждаешь возраст 18+, даёшь отдельное согласие "
+    "на обработку персональных данных и принимаешь Условия использования."
+)
 
 
 from aiogram.filters import CommandObject, CommandStart
@@ -94,7 +102,12 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext,
 
     # Сообщение #2 — Соглашение с кнопкой "Принимаю"
     await state.set_state(ConsentState.waiting_consent)
-    await message.answer(CONSENT_TEXT, parse_mode="HTML", reply_markup=consent_keyboard())
+    await message.answer(
+        CONSENT_TEXT,
+        parse_mode="HTML",
+        reply_markup=consent_keyboard(),
+        disable_web_page_preview=True,
+    )
 
 
 @router.callback_query(F.data == "consent:accept", ConsentState.waiting_consent)
@@ -151,7 +164,12 @@ async def update_announcement_open(callback: CallbackQuery, user: User, db: Asyn
         await state.clear()
     if not user.consent_given:
         await state.set_state(ConsentState.waiting_consent)
-        await callback.message.answer(CONSENT_TEXT, parse_mode="HTML", reply_markup=consent_keyboard())
+        await callback.message.answer(
+            CONSENT_TEXT,
+            parse_mode="HTML",
+            reply_markup=consent_keyboard(),
+            disable_web_page_preview=True,
+        )
         return
     await _after_consent(callback.message, state, user, db)
 

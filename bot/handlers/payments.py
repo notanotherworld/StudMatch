@@ -127,14 +127,19 @@ async def initiate_payment(callback: CallbackQuery, user: User, db: AsyncSession
         builder.adjust(1)
 
         safe_label = html.escape(product_info["label"])
+        from web.utils.legal import get_legal_urls
+        legal_urls = get_legal_urls()
         await callback.answer()
         await callback.message.answer(
             f"💳 <b>Оплата: {safe_label}</b>\n\n"
             f"Сумма: <b>{product_info['amount']} ₽</b>\n\n"
             f"Нажми кнопку ниже для перехода к безопасной оплате через ЮKassa.\n"
-            f"После оплаты товар будет начислен автоматически! ✅",
+            f"После оплаты товар будет начислен автоматически! ✅\n\n"
+            f"<i>Оплачивая, ты принимаешь <a href=\"{legal_urls['offer_url']}\">Оферту</a> и "
+            f"<a href=\"{legal_urls['refund_url']}\">Политику возвратов</a>.</i>",
             parse_mode="HTML",
             reply_markup=builder.as_markup(),
+            disable_web_page_preview=True,
         )
         return
 

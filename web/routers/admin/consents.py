@@ -129,8 +129,8 @@ async def export_consents_csv(
             uni_name,
             consent_status,
             consent_date,
-            "Версия 1.0",
-            "152-ФЗ РФ «О персональных данных»",
+            "Версия 2.0",
+            "152-ФЗ РФ «О персональных данных» (ст. 9)",
         ]))
 
     csv_data = output.getvalue().encode("utf-8-sig")

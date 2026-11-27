@@ -2404,7 +2404,7 @@
       "detailsSheetOverlay", "chatScreenModal", "projectCreateModal",
       "projectDetailsModal", "founderCandidatesModal", "themeModal",
       "filtersModal", "reportModal", "adminHubModal", "supportDeckModal",
-      "careerEditModal", "privacyModal", "editProfileModal",
+      "careerEditModal", "privacyModal", "legalDocsModal", "editProfileModal",
     ];
     for (const id of ids) {
       if (isElementVisible(document.getElementById(id))) return true;
@@ -3978,6 +3978,7 @@
     });
 
     setupPrivacyListeners();
+    setupLegalDocsListeners();
     setupProfileEditListeners();
     setupVerificationListeners();
   }
@@ -4205,6 +4206,56 @@
 
     // Save button
     document.getElementById("savePrivacyBtn")?.addEventListener("click", savePrivacySettings);
+  }
+
+  function openLegalUrl(path) {
+    const cleanPath = String(path || "/privacy");
+    const url = cleanPath.startsWith("http") ? cleanPath : (window.location.origin + cleanPath);
+    if (tg && typeof tg.openLink === "function") {
+      tg.openLink(url);
+    } else {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+  }
+
+  function openLegalDocsModal() {
+    triggerHaptic("light");
+    const modal = document.getElementById("legalDocsModal");
+    if (modal) {
+      modal.classList.add("active");
+    } else {
+      openLegalUrl("/privacy");
+    }
+  }
+
+  function closeLegalDocsModal() {
+    triggerHaptic("light");
+    document.getElementById("legalDocsModal")?.classList.remove("active");
+  }
+
+  function setupLegalDocsListeners() {
+    const modal = document.getElementById("legalDocsModal");
+    document.getElementById("closeLegalDocsModalBtn")?.addEventListener("click", closeLegalDocsModal);
+    modal?.addEventListener("click", (e) => {
+      if (e.target === modal) closeLegalDocsModal();
+    });
+
+    document.addEventListener("click", (e) => {
+      const target = e.target?.closest ? e.target.closest("[data-legal-link]") : null;
+      if (!target) return;
+      e.preventDefault();
+      triggerHaptic("light");
+      openLegalUrl(target.getAttribute("data-legal-link"));
+    });
+
+    document.getElementById("btnLegalCookieSettings")?.addEventListener("click", () => {
+      closeLegalDocsModal();
+      if (window.StudMatchCookies && typeof window.StudMatchCookies.open === "function") {
+        window.StudMatchCookies.open();
+      } else {
+        openLegalUrl("/privacy#cookies");
+      }
+    });
   }
 
   function setupVerificationListeners() {
@@ -6622,7 +6673,7 @@
                 <span>→</span>
               </div>
               <div class="profile-menu-item" id="btnOpenPrivacyPolicy">
-                <span>📜 Политика конфиденциальности (152-ФЗ)</span>
+                <span>⚖️ Правовые документы и cookies</span>
                 <span>→</span>
               </div>
               <div class="profile-menu-item" id="btnLogoutProfile" style="color: #EF4444;">
@@ -6956,13 +7007,7 @@
       });
 
       document.getElementById("btnOpenPrivacyPolicy")?.addEventListener("click", () => {
-        triggerHaptic("light");
-        const url = window.location.origin + "/privacy";
-        if (tg && tg.openLink) {
-          tg.openLink(url);
-        } else {
-          window.open(url, "_blank");
-        }
+        openLegalDocsModal();
       });
 
       document.getElementById("btnLogoutProfile")?.addEventListener("click", handleLogout);
