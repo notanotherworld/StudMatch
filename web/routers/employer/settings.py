@@ -4,13 +4,24 @@
 """
 from typing import Optional
 from urllib.parse import quote_plus
-from fastapi import APIRouter, Request, Depends, Form, Query
+from fastapi import APIRouter, Request, Depends, Form, Query, HTTPException
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update
 
-from web.dependencies import get_db, get_current_employer, verify_password, hash_password, check_csrf, validate_password_strength
+from web.dependencies import (
+    get_db,
+    get_current_employer,
+    verify_password,
+    hash_password,
+    check_csrf,
+    validate_password_strength,
+    create_token,
+    revoke_jwt_token,
+    mark_password_changed,
+)
+from web.routers.webapp import sanitize_portfolio_url
 from database.models import Employer
 
 router = APIRouter()
@@ -49,13 +60,25 @@ async def update_profile(
     db: AsyncSession = Depends(get_db),
 ):
     """Обновление контактной информации компании."""
+    clean_website = None
+    if website and website.strip():
+        try:
+            clean_website = sanitize_portfolio_url(website.strip())
+        except HTTPException:
+            clean_website = None
+        if not clean_website:
+            return RedirectResponse(
+                f"/employer/settings?error={quote_plus('Некорректный URL сайта (разрешены только http:// и https://)')}",
+                status_code=302,
+            )
+
     await db.execute(
         update(Employer)
         .where(Employer.id == employer.id)
         .values(
             contact_name=contact_name.strip(),
             tg_contact=tg_contact.strip() if tg_contact else None,
-            website=website.strip() if website else None,
+            website=clean_website,
             company_description=company_description.strip() if company_description else None,
             vacancies_description=vacancies_description.strip() if vacancies_description else None,
         )
@@ -92,4 +115,19 @@ async def change_password(
         .values(password_hash=new_hash)
     )
     await db.commit()
-    return RedirectResponse("/employer/settings?success=Пароль+успешно+изменен", status_code=302)
+
+    # ADM-H11: Отзываем старые JWT-сессии и перевыпускаем куку для текущего браузера
+    await revoke_jwt_token(request.cookies.get("employer_token"))
+    await mark_password_changed("employer", employer.id)
+    fresh_token = create_token({"employer_id": employer.id})
+    response = RedirectResponse("/employer/settings?success=Пароль+успешно+изменен", status_code=302)
+    is_secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+    response.set_cookie(
+        "employer_token",
+        fresh_token,
+        httponly=True,
+        samesite="lax",
+        secure=is_secure,
+        max_age=3600 * 8,
+    )
+    return response

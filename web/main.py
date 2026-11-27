@@ -3,11 +3,12 @@ FastAPI приложение: admin panel + HR cabinet + YooKassa webhook.
 Защиты: CSRF context processor, security headers, OpenAPI отключён в prod.
 """
 from fastapi import FastAPI, Request, Depends
-from fastapi.responses import FileResponse, RedirectResponse, PlainTextResponse
+from fastapi.responses import FileResponse, RedirectResponse, PlainTextResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.ext.asyncio import AsyncSession
 from contextlib import asynccontextmanager
+from urllib.parse import urlparse
 
 from web.routers import landing, webapp
 from web.routers.admin import (
@@ -31,8 +32,38 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+_WEAK_SECRET_DEFAULTS = {
+    "",
+    "change_me",
+    "change_me_in_production",
+    "super-secret-change-in-production",
+    "secret",
+}
+
+
+def _validate_production_secret_key() -> None:
+    """В production требует явно заданный постоянный SECRET_KEY (ADM-H11)."""
+    is_dev_or_test = (
+        getattr(settings, "DEBUG", False)
+        or os.getenv("DEBUG", "false").lower() == "true"
+        or os.getenv("TESTING", "").lower() in ("1", "true")
+        or str(getattr(settings, "DATABASE_URL", "")).startswith("sqlite")
+    )
+    if is_dev_or_test:
+        return
+
+    env_secret = os.getenv("SECRET_KEY", "").strip()
+    if not env_secret or env_secret in _WEAK_SECRET_DEFAULTS or len(env_secret) < 16:
+        logger.critical(
+            "FATAL: SECRET_KEY must be explicitly configured (>= 16 chars) in production! "
+            "Auto-generated ephemeral keys invalidate all sessions and CSRF tokens on restart."
+        )
+        raise RuntimeError("SECRET_KEY must be explicitly set to a strong persistent secret in production")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    _validate_production_secret_key()
     # Синхронизируем схему базы данных (добавление новых колонок)
     from database.session import engine
     from database.migrations import ensure_database_schema
@@ -100,16 +131,46 @@ templates = Jinja2Templates(directory="web/templates")
 
 @app.middleware("http")
 async def inject_csrf_into_templates(request: Request, call_next):
-    """Добавляем csrf_token в request.state для использования в шаблонах."""
-    token_cookie = request.cookies.get("admin_token") or request.cookies.get("employer_token") or ""
+    """Добавляем csrf_token в request.state с выбором cookie строго по пути (ADM-M2)."""
+    path = request.url.path or ""
+    if path.startswith("/employer"):
+        token_cookie = request.cookies.get("employer_token") or ""
+    elif path.startswith("/admin"):
+        token_cookie = request.cookies.get("admin_token") or ""
+    else:
+        token_cookie = request.cookies.get("admin_token") or request.cookies.get("employer_token") or ""
     request.state.csrf_token = generate_csrf_token(token_cookie) if token_cookie else ""
     response = await call_next(request)
     return response
 
 # Обработчик ошибок для предотвращения белого экрана
 from fastapi import HTTPException
-from fastapi.responses import RedirectResponse
 from fastapi.exception_handlers import http_exception_handler
+
+
+def _safe_csrf_redirect_target(request: Request) -> str:
+    """Возвращает безопасный same-origin URL для редиректа при ошибке CSRF (ADM-H3)."""
+    path = request.url.path or ""
+    default_target = "/employer/dashboard" if path.startswith("/employer") else "/admin/dashboard"
+    raw_referer = (request.headers.get("referer") or "").strip()
+    if not raw_referer:
+        return default_target
+    try:
+        parsed = urlparse(raw_referer)
+        # Относительный путь без протокола и без //host
+        if not parsed.scheme and not parsed.netloc:
+            if parsed.path.startswith("/") and not parsed.path.startswith("//"):
+                return f"{parsed.path}?{parsed.query}" if parsed.query else parsed.path
+            return default_target
+        # Абсолютный URL строго того же хоста
+        req_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc or "").lower()
+        if parsed.scheme in ("http", "https") and parsed.netloc.lower() == req_host:
+            safe_path = parsed.path if parsed.path.startswith("/") and not parsed.path.startswith("//") else default_target
+            return f"{safe_path}?{parsed.query}" if parsed.query else safe_path
+    except Exception:
+        pass
+    return default_target
+
 
 @app.exception_handler(HTTPException)
 async def custom_http_exception_handler(request: Request, exc: HTTPException):
@@ -118,9 +179,23 @@ async def custom_http_exception_handler(request: Request, exc: HTTPException):
         return RedirectResponse(exc.headers["Location"], status_code=exc.status_code)
 
     if exc.status_code == 403 and "Invalid CSRF token" in str(exc.detail):
-        referer = request.headers.get("referer") or "/admin/dashboard"
-        sep = "&" if "?" in referer else "?"
-        return RedirectResponse(f"{referer}{sep}error=Сессия+обновлена,+повторите+действие", status_code=302)
+        accept = (request.headers.get("accept") or "").lower()
+        content_type = (request.headers.get("content-type") or "").lower()
+        xrw = (request.headers.get("x-requested-with") or "").lower()
+        path = request.url.path or ""
+        is_ajax = (
+            "application/json" in accept
+            or "application/json" in content_type
+            or xrw == "xmlhttprequest"
+            or path.startswith("/api/")
+            or path.endswith(("/status", "/quick-toggle", "/update-single", "/count-recipients"))
+        )
+        if is_ajax:
+            return JSONResponse({"success": False, "detail": "Invalid CSRF token"}, status_code=403)
+
+        target = _safe_csrf_redirect_target(request)
+        sep = "&" if "?" in target else "?"
+        return RedirectResponse(f"{target}{sep}error=Сессия+обновлена,+повторите+действие", status_code=302)
 
     return await http_exception_handler(request, exc)
 

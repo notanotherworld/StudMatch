@@ -177,14 +177,16 @@ async def run_audit():
             u_viewer = User(id=888001, tg_username="viewer_boy", is_active=True, mode=ModeEnum.dating)
             p_viewer = Profile(
                 user_id=888001, name="Viewer", gender="male", target_gender="female",
-                age=20, year=2, is_complete=True, career_is_complete=True, is_visible=True, rating_score=100.0
+                age=20, year=2, is_complete=True, career_is_complete=True, is_visible=True, rating_score=100.0,
+                avatar_file_id="test_photo_viewer",
             )
 
             # 2. Candidate 1: Девушка, ищет парней (полная совместимость, балл 80)
             u_c1 = User(id=888002, tg_username="girl_1", is_active=True, mode=ModeEnum.dating)
             p_c1 = Profile(
                 user_id=888002, name="Алиса", gender="female", target_gender="male",
-                age=19, year=1, is_complete=True, is_visible=True, rating_score=80.0
+                age=19, year=1, is_complete=True, is_visible=True, rating_score=80.0,
+                avatar_file_id="test_photo_c1",
             )
 
             # 3. Candidate 2: Девушка, ищет парней, Premium + Boost (балл 50, но должна быть первой из-за буста)
@@ -195,35 +197,40 @@ async def run_audit():
             )
             p_c2 = Profile(
                 user_id=888003, name="Белла Премиум", gender="female", target_gender="male",
-                age=20, year=2, is_complete=True, is_visible=True, rating_score=50.0
+                age=20, year=2, is_complete=True, is_visible=True, rating_score=50.0,
+                avatar_file_id="test_photo_c2",
             )
 
             # 4. Candidate 3: Парень (не должен выпасть, т.к. viewer ищет девушек)
             u_c3 = User(id=888004, tg_username="other_boy", is_active=True, mode=ModeEnum.dating)
             p_c3 = Profile(
                 user_id=888004, name="Борис", gender="male", target_gender="female",
-                age=21, year=3, is_complete=True, is_visible=True, rating_score=200.0
+                age=21, year=3, is_complete=True, is_visible=True, rating_score=200.0,
+                avatar_file_id="test_photo_c3",
             )
 
             # 5. Candidate 4: Девушка, но скрыла анкету (is_visible=False - не должна выпасть)
             u_c4 = User(id=888005, tg_username="hidden_girl", is_active=True, mode=ModeEnum.dating)
             p_c4 = Profile(
                 user_id=888005, name="Вера Скрытая", gender="female", target_gender="male",
-                age=20, year=2, is_complete=True, is_visible=False, rating_score=999.0
+                age=20, year=2, is_complete=True, is_visible=False, rating_score=999.0,
+                avatar_file_id="test_photo_c4",
             )
 
             # 6. Candidate 5: Девушка, но забанена (is_active=False - не должна выпасть)
             u_c5 = User(id=888006, tg_username="banned_girl", is_active=False, mode=ModeEnum.dating)
             p_c5 = Profile(
                 user_id=888006, name="Галя Забанена", gender="female", target_gender="male",
-                age=19, year=1, is_complete=True, is_visible=True, rating_score=500.0
+                age=19, year=1, is_complete=True, is_visible=True, rating_score=500.0,
+                avatar_file_id="test_photo_c5",
             )
 
             # 7. Candidate 6: Девушка, но ищет ТОЛЬКО девушек (target_gender='female' - не должна выпасть парню)
             u_c6 = User(id=888007, tg_username="girl_wants_girl", is_active=True, mode=ModeEnum.dating)
             p_c6 = Profile(
                 user_id=888007, name="Даша", gender="female", target_gender="female",
-                age=20, year=2, is_complete=True, is_visible=True, rating_score=300.0
+                age=20, year=2, is_complete=True, is_visible=True, rating_score=300.0,
+                avatar_file_id="test_photo_c6",
             )
 
             db.add_all([u_viewer, p_viewer, u_c1, p_c1, u_c2, p_c2, u_c3, p_c3, u_c4, p_c4, u_c5, p_c5, u_c6, p_c6])
@@ -267,13 +274,15 @@ async def run_audit():
             u_c7 = User(id=888008, tg_username="superliker_girl", is_active=True, mode=ModeEnum.dating)
             p_c7 = Profile(
                 user_id=888008, name="Женя Суперлайк", gender="female", target_gender="male",
-                age=20, year=2, is_complete=True, is_visible=True, rating_score=10.0 # низкий рейтинг
+                age=20, year=2, is_complete=True, is_visible=True, rating_score=10.0, # низкий рейтинг
+                avatar_file_id="test_photo_c7",
             )
             # И обычную девушку с высоким рейтингом
             u_c8 = User(id=888009, tg_username="high_rating_girl", is_active=True, mode=ModeEnum.dating)
             p_c8 = Profile(
                 user_id=888009, name="Зоя Высокий Рейтинг", gender="female", target_gender="male",
-                age=20, year=2, is_complete=True, is_visible=True, rating_score=500.0 # высокий рейтинг
+                age=20, year=2, is_complete=True, is_visible=True, rating_score=500.0, # высокий рейтинг
+                avatar_file_id="test_photo_c8",
             )
             db.add_all([u_c7, p_c7, u_c8, p_c8])
             await db.commit()
@@ -328,7 +337,7 @@ async def run_audit():
             )
             p_fake = Profile(
                 user_id=888010, name="Тестовая Девушка", gender="female", target_gender="male",
-                age=20, year=2, is_complete=True, is_visible=True
+                age=20, year=2, is_complete=True, is_visible=True, avatar_file_id="test_photo_fake",
             )
             db.add_all([u_fake, p_fake])
             await db.commit()
@@ -354,13 +363,13 @@ async def run_audit():
             u_car1 = User(id=888011, tg_username="dev_pro", is_active=True, mode=ModeEnum.career)
             p_car1 = Profile(
                 user_id=888011, name="Разработчик", career_is_complete=True, is_complete=False,
-                is_visible=True, rating_score=120.0
+                is_visible=True, rating_score=120.0, career_avatar_file_id="test_photo_car1",
             )
             # 2. Студент без карьерной анкеты (is_complete=True, но career_is_complete=False)
             u_car2 = User(id=888012, tg_username="dating_only", is_active=True, mode=ModeEnum.career)
             p_car2 = Profile(
                 user_id=888012, name="Только Дейтинг", career_is_complete=False, is_complete=True,
-                is_visible=True, rating_score=300.0
+                is_visible=True, rating_score=300.0, avatar_file_id="test_photo_car2",
             )
             db.add_all([u_car1, p_car1, u_car2, p_car2])
             await db.commit()
@@ -389,12 +398,13 @@ async def run_audit():
             u_rep_viewer = User(id=888030, tg_username="rep_viewer", is_active=True, mode=ModeEnum.dating)
             p_rep_viewer = Profile(
                 user_id=888030, name="Смотрящий Репортов", gender="male", target_gender="female",
-                is_complete=True, is_visible=True
+                is_complete=True, is_visible=True, avatar_file_id="test_photo_rv",
             )
             u_rep = User(id=888013, tg_username="reported_user", is_active=True, mode=ModeEnum.dating)
             p_rep = Profile(
                 user_id=888013, name="Нарушитель", gender="female", target_gender="male",
-                age=20, year=2, is_complete=True, is_visible=True, rating_score=100.0
+                age=20, year=2, is_complete=True, is_visible=True, rating_score=100.0,
+                avatar_file_id="test_photo_rep",
             )
             db.add_all([u_rep_viewer, p_rep_viewer, u_rep, p_rep])
             await db.commit()
@@ -418,19 +428,19 @@ async def run_audit():
             p_searcher = Profile(
                 user_id=888020, name="Искатель", gender="male", target_gender="female",
                 filter_min_age=21, filter_max_age=23, filter_min_year=3, filter_max_year=4,
-                is_complete=True, is_visible=True
+                is_complete=True, is_visible=True, avatar_file_id="test_photo_searcher",
             )
             # Кандидат, подходящий по фильтрам (22 года, 3 курс)
             u_match_filter = User(id=888021, tg_username="good_filter", is_active=True, mode=ModeEnum.dating)
             p_match_filter = Profile(
                 user_id=888021, name="Подходящая", gender="female", target_gender="male",
-                age=22, year=3, is_complete=True, is_visible=True
+                age=22, year=3, is_complete=True, is_visible=True, avatar_file_id="test_photo_mf",
             )
             # Кандидат, НЕ подходящий по возрасту (19 лет)
             u_young = User(id=888022, tg_username="too_young", is_active=True, mode=ModeEnum.dating)
             p_young = Profile(
                 user_id=888022, name="Слишком юная", gender="female", target_gender="male",
-                age=19, year=3, is_complete=True, is_visible=True
+                age=19, year=3, is_complete=True, is_visible=True, avatar_file_id="test_photo_young",
             )
             db.add_all([u_searcher, p_searcher, u_match_filter, p_match_filter, u_young, p_young])
             await db.commit()

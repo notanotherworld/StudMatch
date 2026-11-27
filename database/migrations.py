@@ -132,8 +132,6 @@ MIGRATION_STATEMENTS = [
     """,
     "CREATE INDEX IF NOT EXISTS idx_swipes_viewer_mode_action_created ON swipes (from_user_id, mode, action, created_at);",
     "CREATE INDEX IF NOT EXISTS idx_swipes_target_mode_action ON swipes (to_user_id, mode, action);",
-    # Заполнение возраста для анкет без возраста (старые и тестовые анкеты)
-    "UPDATE profiles SET age = LEAST(17 + COALESCE(year, 1), 25) WHERE age IS NULL;",
     # 026_in_app_chat_and_telegram_reveal
     "ALTER TABLE matches ADD COLUMN IF NOT EXISTS user1_tg_approved BOOLEAN DEFAULT FALSE;",
     "ALTER TABLE matches ADD COLUMN IF NOT EXISTS user2_tg_approved BOOLEAN DEFAULT FALSE;",
@@ -358,23 +356,6 @@ MIGRATION_STATEMENTS = [
     # 028_fix_projects_swipes_unique_constraint (Раздельные уникальные индексы для анкет и проектов)
     "ALTER TABLE swipes DROP CONSTRAINT IF EXISTS uq_swipe_pair_mode;",
     """
-    DELETE FROM swipes a USING swipes b
-    WHERE a.ctid < b.ctid
-      AND a.to_project_id IS NULL
-      AND b.to_project_id IS NULL
-      AND a.from_user_id = b.from_user_id
-      AND a.to_user_id = b.to_user_id
-      AND a.mode = b.mode;
-    """,
-    """
-    DELETE FROM swipes a USING swipes b
-    WHERE a.ctid < b.ctid
-      AND a.to_project_id IS NOT NULL
-      AND b.to_project_id IS NOT NULL
-      AND a.from_user_id = b.from_user_id
-      AND a.to_project_id = b.to_project_id;
-    """,
-    """
     CREATE UNIQUE INDEX IF NOT EXISTS uq_swipe_pair_mode_user 
     ON swipes (from_user_id, to_user_id, mode) 
     WHERE to_project_id IS NULL;
@@ -396,20 +377,38 @@ MIGRATION_STATEMENTS = [
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS streak_broken_at TIMESTAMP WITH TIME ZONE;",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS streak_repair_available BOOLEAN DEFAULT FALSE;",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS streak_milestones_claimed INT[];",
-    # Установка версии alembic
+    # 032_audit_remediation: product_code, matches/employer unique indexes, деактивация premium_1d в PG
+    "ALTER TABLE payments ADD COLUMN IF NOT EXISTS product_code VARCHAR(100);",
+    "UPDATE shop_items SET is_active = FALSE WHERE code = 'premium_1d';",
+    "UPDATE shop_items SET price_credits = 250 WHERE code = 'premium_30d' AND price_credits = 400;",
     """
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_matches_pair_mode
+    ON matches (LEAST(user1_id, user2_id), GREATEST(user1_id, user2_id), mode)
+    WHERE project_id IS NULL;
+    """,
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_matches_pair_project
+    ON matches (LEAST(user1_id, user2_id), GREATEST(user1_id, user2_id), project_id)
+    WHERE project_id IS NOT NULL;
+    """,
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_employer_profile_access_pair
+    ON employer_profile_access (employer_id, profile_id);
+    """,
+]
+
+ALEMBIC_SYNC_STATEMENT = """
     DO $$
     BEGIN
         IF EXISTS (SELECT FROM information_schema.tables WHERE table_name = 'alembic_version') THEN
             ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(64);
-            UPDATE alembic_version SET version_num = '031_duolingo_streak_retention_system';
+            UPDATE alembic_version SET version_num = '032_audit_remediation';
         ELSE
             CREATE TABLE alembic_version (version_num VARCHAR(64) NOT NULL, CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num));
-            INSERT INTO alembic_version (version_num) VALUES ('031_duolingo_streak_retention_system');
+            INSERT INTO alembic_version (version_num) VALUES ('032_audit_remediation');
         END IF;
     END $$;
-    """
-]
+"""
 
 
 async def ensure_database_schema(engine: AsyncEngine) -> None:
@@ -500,6 +499,7 @@ async def ensure_database_schema(engine: AsyncEngine) -> None:
         logger.info("✅ SQLite база данных и начальные данные успешно инициализированы!")
         return
 
+    failed_count = 0
     for stmt in MIGRATION_STATEMENTS:
         try:
             async with engine.connect() as conn:
@@ -510,5 +510,14 @@ async def ensure_database_schema(engine: AsyncEngine) -> None:
                 async with engine.begin() as conn:
                     await conn.execute(text(stmt))
             except Exception as e:
+                failed_count += 1
                 logger.warning(f"⚠️ Ошибка выполнения миграции '{stmt[:40]}...': {e}")
+    if failed_count == 0:
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(text(ALEMBIC_SYNC_STATEMENT))
+        except Exception as e:
+            logger.warning(f"⚠️ Не удалось синхронизировать alembic_version: {e}")
+    else:
+        logger.warning(f"⚠️ Пропущена синхронизация alembic_version из-за {failed_count} ошибок DDL.")
     logger.info("✅ Схема базы данных успешно проверена и синхронизирована!")

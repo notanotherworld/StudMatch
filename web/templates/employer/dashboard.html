@@ -399,7 +399,7 @@
                 {{ prof.name if prof and prof.name else 'Студент' }}
               </div>
               <div style="font-size:12px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-                {% if u and u.university %}{{ u.university.short_name or u.university.name }}{% else %}РУДН{% endif %} • {{ prof.major or 'Специальность' }} • {{ prof.year or 1 }} курс
+                {% if u and u.university %}{{ u.university.short_name or u.university.name }}{% else %}РУДН{% endif %} • {{ prof.major or 'Специальность' }} • {% if u and u.privacy and u.privacy.hide_course %}Курс скрыт{% elif prof and prof.year %}{{ prof.year }} курс{% else %}Курс не указан{% endif %}
               </div>
             </div>
           </div>

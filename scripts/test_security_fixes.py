@@ -171,7 +171,7 @@ async def test_yookassa_webhook_refund_revokes_perks():
     dummy_user.id = 777
     dummy_user.credits_balance = 300
     dummy_user.boost_until = datetime.now(timezone.utc)
-    dummy_user.superlikes_balance = 5
+    dummy_user.superlike_balance = 5
 
     dummy_payment = MagicMock()
     dummy_payment.id = 1

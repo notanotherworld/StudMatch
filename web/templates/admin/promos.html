@@ -119,7 +119,7 @@
                   </button>
                 </form>
                 <form method="POST" action="/admin/promos/{{ p.id }}/delete"
-                      onsubmit="return confirm('Удалить промокод {{ p.code }}?')">
+                      data-confirm="Удалить промокод {{ p.code }}?">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                   <button type="submit" class="btn btn-danger btn-sm" title="Удалить">🗑</button>
                 </form>

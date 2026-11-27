@@ -125,7 +125,7 @@
             {% if t.user and t.user.profile and t.user.profile.name %}{{ t.user.profile.name }}{% else %}Пользователь{% endif %}
           </a>
           {% if t.user and t.user.tg_username %}
-          <a href="https://t.me/{{ t.user.tg_username }}" target="_blank" style="color:var(--accent2);text-decoration:none;">
+          <a href="https://t.me/{{ t.user.tg_username }}" target="_blank" rel="noopener noreferrer" style="color:var(--accent2);text-decoration:none;">
             (@{{ t.user.tg_username }})
           </a>
           {% endif %}
@@ -142,12 +142,16 @@
     <div style="background:var(--surface2);border-radius:10px;padding:14px 16px;margin-bottom:14px;font-size:14.5px;line-height:1.5;white-space:pre-wrap;color:var(--text);word-break:break-word;">{{ t.message }}</div>
 
     <!-- Скриншот (если есть) -->
-    {% if t.screenshot_url %}
+    {% if t.screenshot_url and (t.screenshot_url.lower().startswith(('http://', 'https://', '/static/'))) %}
     <div style="margin-bottom:14px;">
       <div style="font-size:12px;font-weight:600;color:var(--muted);margin-bottom:6px;">📎 Прикрепленный скриншот:</div>
-      <a href="{{ t.screenshot_url }}" target="_blank" title="Нажмите, чтобы открыть в полном размере">
+      <a href="{{ t.screenshot_url }}" target="_blank" rel="noopener noreferrer" title="Нажмите, чтобы открыть в полном размере">
         <img src="{{ t.screenshot_url }}" alt="Скриншот ошибки" style="max-width:240px;max-height:180px;border-radius:8px;border:1px solid var(--border);object-fit:cover;cursor:pointer;transition:transform 0.2s;" onmouseover="this.style.transform='scale(1.02)'" onmouseout="this.style.transform='scale(1)'">
       </a>
+    </div>
+    {% elif t.screenshot_url %}
+    <div style="margin-bottom:14px;color:var(--danger);font-size:12px;">
+      ⚠️ Небезопасная ссылка на скриншот заблокирована
     </div>
     {% endif %}
 
@@ -200,7 +204,12 @@
     <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-top:10px;border-top:1px solid var(--border);">
       
       <!-- Быстрый ответ -->
-      <button type="button" class="btn btn-primary" onclick="openReplyModal('{{ t.id }}', '{{ t.user_id }}', '{% if t.user and t.user.profile %}{{ t.user.profile.name|escape }}{% else %}Студент{% endif %}', '{{ t.status.value }}')" style="font-size:13px;padding:6px 14px;">
+      <button type="button" class="btn btn-primary js-open-reply-modal"
+              data-ticket-id="{{ t.id }}"
+              data-user-id="{{ t.user_id }}"
+              data-user-name="{% if t.user and t.user.profile %}{{ t.user.profile.name }}{% else %}Студент{% endif %}"
+              data-status="{{ t.status.value }}"
+              style="font-size:13px;padding:6px 14px;">
         💬 {% if t.admin_reply %}Ответить повторно{% else %}Ответить в Telegram{% endif %}
       </button>
 
@@ -288,6 +297,17 @@ function closeReplyModal() {
 
 document.getElementById('replyModal')?.addEventListener('click', function(e) {
   if (e.target === this) closeReplyModal();
+});
+
+document.addEventListener('click', function(e) {
+  const btn = e.target.closest('.js-open-reply-modal');
+  if (!btn) return;
+  openReplyModal(
+    btn.dataset.ticketId || '',
+    btn.dataset.userId || '',
+    btn.dataset.userName || 'Студент',
+    btn.dataset.status || 'open'
+  );
 });
 </script>
 {% endblock %}

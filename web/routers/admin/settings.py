@@ -7,7 +7,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
-from web.dependencies import get_db, get_current_admin, check_csrf, generate_csrf_token
+from web.dependencies import get_db, get_current_admin, require_superadmin, check_csrf, generate_csrf_token
 from database.models import SystemSetting
 from bot.utils.dynamic_settings import get_system_setting, set_system_setting
 from web.utils.audit import log_admin_action
@@ -68,7 +68,7 @@ async def save_settings(
     freeze_registrations: str = Form(default="false"),
     anti_flood_strict: str = Form(default="false"),
     emergency_message: str = Form(default=""),
-    admin=Depends(get_current_admin),
+    admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
     from bot.services.update_broadcast import UPDATE_TEXT
@@ -110,7 +110,7 @@ async def save_settings(
 @router.post("/emergency/quick-toggle", dependencies=[Depends(check_csrf)])
 async def quick_toggle_emergency(
     request: Request,
-    admin=Depends(get_current_admin),
+    admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
     """Быстрое переключение экстренных режимов защиты в 1 клик через AJAX."""
@@ -159,7 +159,7 @@ async def get_emergency_status(
 async def test_email_action(
     request: Request,
     target_email: str = Form(...),
-    admin=Depends(get_current_admin),
+    admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
     """Тестовая отправка письма для проверки настроек SMTP."""

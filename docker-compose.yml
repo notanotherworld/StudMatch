@@ -53,7 +53,7 @@ services:
       dockerfile: Dockerfile
     container_name: studmatch-web
     restart: unless-stopped
-    command: sh -c "(alembic upgrade head || true) && uvicorn web.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='127.0.0.1,172.16.0.0/12'"
+    command: sh -c "alembic upgrade head && uvicorn web.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='127.0.0.1,172.16.0.0/12'"
     env_file: .env
     ports:
       - "127.0.0.1:8000:8000"
@@ -82,6 +82,23 @@ services:
       redis:
         condition: service_healthy
       web:
+        condition: service_started
+    volumes:
+      - .:/app
+
+  # ── Automated Off-Site Backups (3-2-1) ───────────────────────
+  backup:
+    build:
+      context: .
+      dockerfile: Dockerfile.backup
+    container_name: studmatch-backup
+    restart: unless-stopped
+    command: python3 -m bot.services.backup_service --daemon
+    env_file: .env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
         condition: service_started
     volumes:
       - .:/app

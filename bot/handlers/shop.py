@@ -3,6 +3,7 @@
 """
 import asyncio
 import functools
+import html
 import logging
 import os
 import uuid
@@ -114,9 +115,9 @@ async def cb_shop_item_detail(callback: CallbackQuery, user: User, db: AsyncSess
     u = await get_user(db, user.id) or user
     bal = u.credits_balance or 0
 
-    desc = item.description or "Отличный выбор для твоего студенческого профиля!"
+    desc = html.escape(item.description or "Отличный выбор для твоего студенческого профиля!")
     text = (
-        f"{item.icon} <b>{item.title}</b>\n\n"
+        f"{item.icon} <b>{html.escape(item.title or '')}</b>\n\n"
         f"📝 <b>Описание:</b> {desc}\n"
         f"💰 <b>Стоимость:</b> <b>{item.price_credits} 🎓</b>"
     )
@@ -248,10 +249,11 @@ async def cb_shop_deposit_pack(callback: CallbackQuery, user: User, db: AsyncSes
         await callback.answer("⚠️ Стартовый набор доступен только 1 раз на аккаунт и уже был куплен!", show_alert=True)
         return
 
-    # Подбираем enum PaymentProduct
-    prod_enum = getattr(PaymentProduct, pack_code, None) or (
-        PaymentProduct.starter_pack_99 if pack_code == "starter_pack_99" else PaymentProduct.premium_1m
-    )
+    # Подбираем enum PaymentProduct строго по allowlist (без fallback на premium_1m)
+    prod_enum = getattr(PaymentProduct, pack_code, None)
+    if prod_enum is None:
+        await callback.answer("❌ Данный пакет временно недоступен для оплаты.", show_alert=True)
+        return
 
     # Создаём платежную запись
     payment = await create_payment(
@@ -259,6 +261,7 @@ async def cb_shop_deposit_pack(callback: CallbackQuery, user: User, db: AsyncSes
         user_id=user.id,
         product=prod_enum,
         amount_rub=float(pack["price"]),
+        product_code=pack_code,
     )
 
     has_yk = bool(
@@ -367,12 +370,28 @@ async def cb_shop_buy_rub(callback: CallbackQuery, user: User, db: AsyncSession)
         await callback.answer("Прямая покупка за рубли недоступна для этого товара.", show_alert=True)
         return
 
-    # Перенаправляем на существующий механизм оплаты тарифов
+    # Явный маппинг товаров магазина для прямой оплаты в рублях (без опасного fallback на premium_1m)
+    SHOP_RUB_ENUM_MAP = {
+        "superlike_1": PaymentProduct.superlike_1,
+        "superlike_3": PaymentProduct.superlike_3,
+        "superlike_5": PaymentProduct.superlike_5,
+        "superlike_10": PaymentProduct.superlike_10,
+        "boost_24h": PaymentProduct.boost_24h,
+        "premium_30d": PaymentProduct.premium_1m,
+        "premium_1m": PaymentProduct.premium_1m,
+        "premium_7d": PaymentProduct.premium_1m,
+    }
+    prod_enum = SHOP_RUB_ENUM_MAP.get(item_code)
+    if prod_enum is None:
+        await callback.answer("Прямая оплата этого товара за рубли не поддерживается.", show_alert=True)
+        return
+
     payment = await create_payment(
         db,
         user_id=user.id,
-        product=getattr(PaymentProduct, item_code, PaymentProduct.premium_1m),
+        product=prod_enum,
         amount_rub=float(item.price_rub),
+        product_code=item_code,
     )
 
     has_yk = bool(
@@ -433,7 +452,7 @@ async def cb_shop_buy_rub(callback: CallbackQuery, user: User, db: AsyncSession)
         builder.adjust(1)
 
         await callback.message.edit_text(
-            f"💳 <b>Оплата услуги: {item.title}</b>\n\n"
+            f"💳 <b>Оплата услуги: {html.escape(item.title or '')}</b>\n\n"
             f"Сумма: <b>{item.price_rub} ₽</b>\n\n"
             f"Нажми кнопку ниже для безопасной оплаты:",
             parse_mode="HTML",
@@ -459,7 +478,7 @@ async def cb_shop_buy_rub(callback: CallbackQuery, user: User, db: AsyncSession)
 
         await callback.message.edit_text(
             f"🎉 <b>[Тестовый режим] Услуга успешно активирована!</b>\n\n"
-            f"Товар: <b>{item.title}</b> ({item.price_rub} ₽)\n"
+            f"Товар: <b>{html.escape(item.title or '')}</b> ({item.price_rub} ₽)\n"
             f"Услуга подключена к твоему профилю! ✅",
             parse_mode="HTML",
             reply_markup=builder.as_markup(),
@@ -474,7 +493,11 @@ async def cb_shop_buy_rub(callback: CallbackQuery, user: User, db: AsyncSession)
 @router.callback_query(F.data == "shop:back_to_main")
 async def cb_shop_back_to_main(callback: CallbackQuery):
     """Выход в главное меню Telegram бота."""
-    await callback.message.delete()
+    await callback.answer()
+    try:
+        await callback.message.delete()
+    except Exception:
+        pass
     await callback.message.answer(
         "📋 <b>Главное меню:</b>",
         parse_mode="HTML",

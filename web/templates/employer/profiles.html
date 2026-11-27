@@ -492,7 +492,9 @@
 
             <td>
               <div style="font-weight:700;">{% if user and user.university %}{{ user.university.short_name }}{% else %}РУДН{% endif %}</div>
-              <div style="font-size:12px;color:var(--text-muted);">{{ profile.year if profile else 1 }} курс</div>
+              <div style="font-size:12px;color:var(--text-muted);">
+                {% if user and user.privacy and user.privacy.hide_course %}Курс скрыт{% elif profile and profile.year %}{{ profile.year }} курс{% else %}Курс не указан{% endif %}
+              </div>
             </td>
 
             <td>
@@ -601,18 +603,32 @@
     await updateCandidateStage(draggedCardId, targetStage);
   }
 
+  function escapeHtml(val) {
+    return String(val ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function sanitizeTgUsername(raw) {
+    const cleaned = String(raw || '').trim().replace(/^@/, '');
+    return /^[A-Za-z0-9_]{3,64}$/.test(cleaned) ? cleaned : '';
+  }
+
   async function updateCandidateStage(accessId, stage) {
     try {
-      const res = await fetch(`/employer/profiles/${accessId}/status`, {
+      const res = await fetch(`/employer/profiles/${encodeURIComponent(accessId)}/status`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status: stage }),
       });
       const data = await res.json();
       if (data.success) {
-        showToast(`✅ Этап кандидата обновлен: <strong>${stage}</strong>`);
+        showToast(`✅ Этап кандидата обновлен: <strong>${escapeHtml(stage)}</strong>`);
       } else {
-        showToast(`⚠️ Ошибка: ${data.error || 'Не удалось обновить'}`);
+        showToast(`⚠️ Ошибка: ${escapeHtml(data.error || 'Не удалось обновить')}`);
       }
     } catch (e) {
       showToast(`⚠️ Ошибка сети при обновлении этапа`);
@@ -630,7 +646,8 @@
     content.innerHTML = '<div style="text-align:center;padding:40px;color:var(--text-muted);">Загрузка досье кандидата...</div>';
 
     try {
-      const res = await fetch(`/employer/profiles/${accessId}/json`);
+      const safeAccessId = encodeURIComponent(String(accessId || ''));
+      const res = await fetch(`/employer/profiles/${safeAccessId}/json`);
       const data = await res.json();
 
       if (!data.success) {
@@ -638,31 +655,44 @@
         return;
       }
 
+      const rawName = String(data.name || 'Студент');
+      const avatarInitial = escapeHtml(rawName.charAt(0).toUpperCase() || 'С');
+      const safeName = escapeHtml(rawName);
+      const safeUniv = escapeHtml(data.university || 'РУДН');
+      const yearLabel = data.year ? `${escapeHtml(data.year)} курс` : 'Курс скрыт';
+      const safeMajor = escapeHtml(data.major || 'Специальность не указана');
+      const safeMatchScore = Number.isFinite(Number(data.match_score)) ? Number(data.match_score) : 0;
+      const safeRatingScore = Number.isFinite(Number(data.rating_score)) ? Number(data.rating_score) : 0;
+      const achievementsList = Array.isArray(data.achievements) ? data.achievements : [];
+      const skillsList = Array.isArray(data.skills) ? data.skills : [];
+      const safeGoal = escapeHtml(data.goal || 'Не указано');
+      const validTg = sanitizeTgUsername(data.tg_username);
+
       content.innerHTML = `
         <div style="text-align:center;margin-bottom:20px;">
           <div style="width:72px;height:72px;border-radius:20px;background:var(--accent-gradient);color:#fff;font-weight:800;font-size:28px;display:flex;align-items:center;justify-content:center;margin:0 auto 12px;box-shadow:var(--shadow-md);">
-            ${data.name[0].toUpperCase()}
+            ${avatarInitial}
           </div>
-          <h2 style="font-size:20px;font-weight:800;color:var(--text);">${data.name}</h2>
+          <h2 style="font-size:20px;font-weight:800;color:var(--text);">${safeName}</h2>
           <div style="font-size:13px;color:var(--text-secondary);margin-top:2px;">
-            ${data.university} • ${data.year} курс
+            ${safeUniv} • ${yearLabel}
           </div>
           <div style="font-size:12px;color:var(--primary);font-weight:700;margin-top:4px;">
-            ${data.major}
+            ${safeMajor}
           </div>
         </div>
 
         <div style="display:flex;justify-content:space-around;background:var(--surface2);border:1px solid var(--border);border-radius:var(--radius-md);padding:12px;margin-bottom:18px;">
           <div style="text-align:center;">
-            <div style="font-size:18px;font-weight:800;color:var(--primary);">${data.match_score}%</div>
+            <div style="font-size:18px;font-weight:800;color:var(--primary);">${safeMatchScore}%</div>
             <div style="font-size:10px;color:var(--text-muted);">Match Score</div>
           </div>
           <div style="text-align:center;">
-            <div style="font-size:18px;font-weight:800;color:var(--success);">⭐ ${data.rating_score}</div>
+            <div style="font-size:18px;font-weight:800;color:var(--success);">⭐ ${safeRatingScore}</div>
             <div style="font-size:10px;color:var(--text-muted);">Баллов портфолио</div>
           </div>
           <div style="text-align:center;">
-            <div style="font-size:18px;font-weight:800;color:var(--text);">${data.achievements.length}</div>
+            <div style="font-size:18px;font-weight:800;color:var(--text);">${achievementsList.length}</div>
             <div style="font-size:10px;color:var(--text-muted);">Достижений</div>
           </div>
         </div>
@@ -670,20 +700,20 @@
         <div style="margin-bottom:16px;">
           <div style="font-size:12px;font-weight:700;color:var(--text-muted);margin-bottom:6px;">Стек навыков:</div>
           <div style="display:flex;flex-wrap:wrap;gap:6px;">
-            ${data.skills.map(s => `<span class="badge" style="background:var(--primary-light);color:var(--primary);font-size:11px;">⚡️ ${s}</span>`).join('') || '<span style="color:var(--text-muted);font-size:12px;">Не заполнен</span>'}
+            ${skillsList.map(s => `<span class="badge" style="background:var(--primary-light);color:var(--primary);font-size:11px;">⚡️ ${escapeHtml(s)}</span>`).join('') || '<span style="color:var(--text-muted);font-size:12px;">Не заполнен</span>'}
           </div>
         </div>
 
         <div style="margin-bottom:16px;">
           <div style="font-size:12px;font-weight:700;color:var(--text-muted);margin-bottom:6px;">О себе / Цели:</div>
           <div style="font-size:13px;line-height:1.5;color:var(--text);background:var(--surface2);padding:10px;border-radius:var(--radius-sm);border:1px solid var(--border);">
-            ${data.goal}
+            ${safeGoal}
           </div>
         </div>
 
         <div style="display:flex;flex-direction:column;gap:8px;margin-top:24px;">
-          ${data.tg_username ? `<a href="https://t.me/${data.tg_username}" target="_blank" class="btn btn-primary" style="width:100%;">💬 Написать в Telegram (@${data.tg_username})</a>` : ''}
-          <a href="/employer/profiles/${accessId}" class="btn btn-outline" style="width:100%;">📄 Открыть полный профиль кандидата</a>
+          ${validTg ? `<a href="https://t.me/${validTg}" target="_blank" rel="noopener noreferrer" class="btn btn-primary" style="width:100%;">💬 Написать в Telegram (@${validTg})</a>` : ''}
+          <a href="/employer/profiles/${safeAccessId}" class="btn btn-outline" style="width:100%;">📄 Открыть полный профиль кандидата</a>
         </div>
       `;
     } catch (e) {

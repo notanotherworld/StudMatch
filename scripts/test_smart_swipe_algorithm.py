@@ -82,20 +82,21 @@ async def main():
         viewer = User(id=101, tg_username="viewer1", is_active=True, mode=ModeEnum.dating)
         p_viewer = Profile(
             user_id=101, name="Viewer", gender="male", target_gender="female",
-            age=20, year=2, is_complete=True, career_is_complete=True, is_visible=True
+            age=20, year=2, is_complete=True, career_is_complete=True, is_visible=True,
+            avatar_file_id="test_photo_101",
         )
 
         # Кандидат 1: Был пропущен 3 дня назад (>48ч)
         c1 = User(id=201, tg_username="cand1_old_skip", is_active=True, mode=ModeEnum.dating)
-        p1 = Profile(user_id=201, name="Анна (Skip >48ч)", gender="female", target_gender="male", is_complete=True, is_visible=True, rating_score=50.0)
+        p1 = Profile(user_id=201, name="Анна (Skip >48ч)", gender="female", target_gender="male", is_complete=True, is_visible=True, rating_score=50.0, avatar_file_id="test_photo_201")
 
         # Кандидат 2: Свежая девушка (никогда не свайпалась)
         c2 = User(id=202, tg_username="cand2_fresh", is_active=True, mode=ModeEnum.dating)
-        p2 = Profile(user_id=202, name="Белла (Fresh)", gender="female", target_gender="male", is_complete=True, is_visible=True, rating_score=10.0)
+        p2 = Profile(user_id=202, name="Белла (Fresh)", gender="female", target_gender="male", is_complete=True, is_visible=True, rating_score=10.0, avatar_file_id="test_photo_202")
 
         # Кандидат 3: Пропущена 2 часа назад (<48ч)
         c3 = User(id=203, tg_username="cand3_recent_skip", is_active=True, mode=ModeEnum.dating)
-        p3 = Profile(user_id=203, name="Вера (Skip <48ч)", gender="female", target_gender="male", is_complete=True, is_visible=True, rating_score=100.0)
+        p3 = Profile(user_id=203, name="Вера (Skip <48ч)", gender="female", target_gender="male", is_complete=True, is_visible=True, rating_score=100.0, avatar_file_id="test_photo_203")
 
         db.add_all([viewer, p_viewer, c1, p1, c2, p2, c3, p3])
         await db.commit()
@@ -159,7 +160,8 @@ async def main():
         c_daria = User(id=301, tg_username="daria_dual", is_active=True, mode=ModeEnum.dating)
         p_daria = Profile(
             user_id=301, name="Дарья", gender="female", target_gender="all",
-            is_complete=True, career_is_complete=True, is_visible=True, rating_score=90.0
+            is_complete=True, career_is_complete=True, is_visible=True, rating_score=90.0,
+            avatar_file_id="test_photo_301", career_avatar_file_id="test_photo_301_c",
         )
         db.add_all([c_daria, p_daria])
         await db.commit()
@@ -191,16 +193,16 @@ async def main():
 
         # Создадим отдельного пользователя и 3 кандидатов для проверки циклической выдачи
         u_loop = User(id=500, tg_username="loop_viewer", is_active=True, mode=ModeEnum.dating)
-        p_loop = Profile(user_id=500, name="Loop Viewer", gender="male", target_gender="female", is_complete=True, is_visible=True)
+        p_loop = Profile(user_id=500, name="Loop Viewer", gender="male", target_gender="female", is_complete=True, is_visible=True, avatar_file_id="test_photo_500")
 
         girl_A = User(id=501, is_active=True, mode=ModeEnum.dating)
-        p_A = Profile(user_id=501, name="Девушка А", gender="female", target_gender="male", is_complete=True, is_visible=True)
+        p_A = Profile(user_id=501, name="Девушка А", gender="female", target_gender="male", is_complete=True, is_visible=True, avatar_file_id="test_photo_501")
 
         girl_B = User(id=502, is_active=True, mode=ModeEnum.dating)
-        p_B = Profile(user_id=502, name="Девушка Б", gender="female", target_gender="male", is_complete=True, is_visible=True)
+        p_B = Profile(user_id=502, name="Девушка Б", gender="female", target_gender="male", is_complete=True, is_visible=True, avatar_file_id="test_photo_502")
 
         girl_C = User(id=503, is_active=True, mode=ModeEnum.dating)
-        p_C = Profile(user_id=503, name="Девушка В", gender="female", target_gender="male", is_complete=True, is_visible=True)
+        p_C = Profile(user_id=503, name="Девушка В", gender="female", target_gender="male", is_complete=True, is_visible=True, avatar_file_id="test_photo_503")
 
         db.add_all([u_loop, p_loop, girl_A, p_A, girl_B, p_B, girl_C, p_C])
         await db.commit()
@@ -253,13 +255,13 @@ async def main():
         u_solo = User(id=700, tg_username="solo_viewer", is_active=True, mode=ModeEnum.dating)
         p_solo = Profile(
             user_id=700, name="Solo Viewer", gender="male", target_gender="female",
-            is_complete=True, is_visible=True
+            is_complete=True, is_visible=True, avatar_file_id="test_photo_700",
         )
 
         girl_solo = User(id=701, is_active=True, mode=ModeEnum.dating)
         p_girl_solo = Profile(
             user_id=701, name="Единственная Девушка", gender="female", target_gender="male",
-            is_complete=True, is_visible=True
+            is_complete=True, is_visible=True, avatar_file_id="test_photo_701",
         )
 
         db.add_all([u_solo, p_solo, girl_solo, p_girl_solo])
@@ -285,13 +287,13 @@ async def main():
         await db.commit()
 
         u_duo = User(id=800, tg_username="duo_viewer", is_active=True, mode=ModeEnum.dating)
-        p_duo = Profile(user_id=800, name="Duo Viewer", gender="male", target_gender="female", is_complete=True, is_visible=True)
+        p_duo = Profile(user_id=800, name="Duo Viewer", gender="male", target_gender="female", is_complete=True, is_visible=True, avatar_file_id="test_photo_800")
 
         g_A = User(id=801, is_active=True, mode=ModeEnum.dating)
-        p_g_A = Profile(user_id=801, name="Девушка A", gender="female", target_gender="male", is_complete=True, is_visible=True)
+        p_g_A = Profile(user_id=801, name="Девушка A", gender="female", target_gender="male", is_complete=True, is_visible=True, avatar_file_id="test_photo_801")
 
         g_B = User(id=802, is_active=True, mode=ModeEnum.dating)
-        p_g_B = Profile(user_id=802, name="Девушка B", gender="female", target_gender="male", is_complete=True, is_visible=True)
+        p_g_B = Profile(user_id=802, name="Девушка B", gender="female", target_gender="male", is_complete=True, is_visible=True, avatar_file_id="test_photo_802")
 
         db.add_all([u_duo, p_duo, g_A, p_g_A, g_B, p_g_B])
         await db.commit()
@@ -342,13 +344,13 @@ async def main():
         await db.commit()
 
         u_viewer9 = User(id=900, tg_username="viewer9", is_active=True, mode=ModeEnum.dating)
-        p_viewer9 = Profile(user_id=900, name="Viewer 9", gender="male", target_gender="female", is_complete=True, is_visible=True)
+        p_viewer9 = Profile(user_id=900, name="Viewer 9", gender="male", target_gender="female", is_complete=True, is_visible=True, avatar_file_id="test_photo_900")
 
         g_liker = User(id=901, is_active=True, mode=ModeEnum.dating)
-        p_liker = Profile(user_id=901, name="Девушка с лайком", gender="female", target_gender="male", is_complete=True, is_visible=True)
+        p_liker = Profile(user_id=901, name="Девушка с лайком", gender="female", target_gender="male", is_complete=True, is_visible=True, avatar_file_id="test_photo_901")
 
         g_fresh = User(id=902, is_active=True, mode=ModeEnum.dating)
-        p_fresh = Profile(user_id=902, name="Свежая Девушка", gender="female", target_gender="male", is_complete=True, is_visible=True)
+        p_fresh = Profile(user_id=902, name="Свежая Девушка", gender="female", target_gender="male", is_complete=True, is_visible=True, avatar_file_id="test_photo_902")
 
         db.add_all([u_viewer9, p_viewer9, g_liker, p_liker, g_fresh, p_fresh])
         await db.commit()

@@ -37,10 +37,13 @@
         <div style="font-size:11px;color:var(--muted);">ID: {{ tag.id }}</div>
       </div>
       <div style="display:flex;gap:6px;">
-        <button onclick="openEdit({{ tag.id }}, '{{ tag.name }}', '{{ tag.emoji }}')"
-                class="btn btn-ghost btn-sm">✏️</button>
+        <button type="button"
+                class="btn btn-ghost btn-sm js-edit-tag-btn"
+                data-tag-id="{{ tag.id }}"
+                data-tag-name="{{ tag.name }}"
+                data-tag-emoji="{{ tag.emoji }}">✏️</button>
         <form method="POST" action="/admin/tags/{{ tag.id }}/delete"
-              onsubmit="return confirm('Удалить тег «{{ tag.name }}»? Он пропадёт у всех студентов.')">
+              data-confirm="Удалить тег «{{ tag.name }}»? Он пропадёт у всех студентов.">
           <input type="hidden" name="csrf_token" value="{{ csrf_token or request.state.csrf_token or '' }}">
           <button type="submit" class="btn btn-danger btn-sm">🗑</button>
         </form>
@@ -129,10 +132,16 @@
 
 <script>
 function openEdit(id, name, emoji) {
-  document.getElementById('editForm').action = '/admin/tags/' + id + '/update';
+  document.getElementById('editForm').action = '/admin/tags/' + encodeURIComponent(id) + '/update';
   document.getElementById('editName').value = name;
   document.getElementById('editEmoji').value = emoji;
   document.getElementById('editModal').style.display = 'flex';
 }
+
+document.addEventListener('click', function(e) {
+  const btn = e.target.closest('.js-edit-tag-btn');
+  if (!btn) return;
+  openEdit(btn.dataset.tagId || '', btn.dataset.tagName || '', btn.dataset.tagEmoji || '');
+});
 </script>
 {% endblock %}

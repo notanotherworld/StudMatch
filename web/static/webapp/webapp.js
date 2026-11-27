@@ -65,6 +65,51 @@
     return base.includes("?") ? `${base}&v=${GIFTS_ASSET_VERSION}` : `${base}?v=${GIFTS_ASSET_VERSION}`;
   }
 
+  function safeUrl(url, allowStatic = true) {
+    if (!url || typeof url !== "string") return "";
+    const trimmed = url.trim();
+    if (!trimmed || /[\s"'<>]/.test(trimmed)) return "";
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+    if (allowStatic && trimmed.startsWith("/static/")) return trimmed;
+    return "";
+  }
+
+  function getFrameMeta(frameCode) {
+    switch (frameCode) {
+      case "frame_gold":
+        return { cls: "frame-gold", badge: "👑", title: "🥇 «Отличник»", desc: "Золотая рамка «Отличник» активна в ленте и профиле" };
+      case "frame_headman":
+        return { cls: "frame-headman", badge: "🎓", title: "👔 «Староста»", desc: "Сапфировая рамка «Староста» выделяет вас в анкетах" };
+      case "frame_neon":
+        return { cls: "frame-neon", badge: "⚡", title: "🌌 «Неон»", desc: "Киберпанк-рамка привлекает внимание сокурсников" };
+      case "frame_fire":
+        return { cls: "frame-fire", badge: "🔥", title: "🔥 «Пламя»", desc: "Огненная рамка ударника — награда за 30 дней серии" };
+      default:
+        return { cls: "frame-none", badge: "✨", title: "", desc: "Выберите рамку ниже, чтобы надеть её в профиль" };
+    }
+  }
+
+  function isElementVisible(el) {
+    if (!el) return false;
+    try {
+      return window.getComputedStyle(el).display !== "none";
+    } catch (e) {
+      return el.classList.contains("active") || (el.style.display && el.style.display !== "none");
+    }
+  }
+
+  // Контроллеры слушателей и монотонные счётчики против гонок (FE-H2, FE-H5, FE-M5)
+  let storiesMarqueeAbortController = null;
+  let activeCardDragAbortController = null;
+  let feedRequestSeq = 0;
+  let careerFeedRequestSeq = 0;
+  let projectsFeedRequestSeq = 0;
+  let chatOpenSeq = 0;
+  let detailsSheetSeq = 0;
+  let currentDetailsSheetUserId = null;
+  let chatWsReconnectTimer = null;
+  let chatWsReconnectAttempts = 0;
+
   // DOM Elements
   const deckContainer = document.getElementById("cardDeck");
   const deckEmpty = document.getElementById("deckEmpty");
@@ -150,27 +195,45 @@
     }
   }
 
-  // API helper with Authorization header
+  // API helper with Authorization header, 401 retry and HTTP status propagation (FE-H3)
   async function apiFetch(url, options = {}) {
-    options.headers = options.headers || {};
+    const fetchOpts = { ...options };
+    const headers = { ...(options.headers || {}) };
     if (state.token) {
-      options.headers["Authorization"] = `Bearer ${state.token}`;
+      headers["Authorization"] = `Bearer ${state.token}`;
     }
-    if (!(options.body instanceof FormData) && !options.headers["Content-Type"]) {
-      options.headers["Content-Type"] = "application/json";
+    if (!(fetchOpts.body instanceof FormData) && !headers["Content-Type"]) {
+      headers["Content-Type"] = "application/json";
     }
+    fetchOpts.headers = headers;
 
-    const res = await fetch(url, options);
-    if (res.status === 401) {
+    const res = await fetch(url, fetchOpts);
+    if (res.status === 401 && !options._retried) {
       console.warn("[StudMatch] Token expired or 401, re-authenticating...");
       await authenticateUser();
-      return;
+      if (state.token) {
+        return apiFetch(url, { ...options, _retried: true });
+      }
+      return { status: "error", ok: false, httpStatus: 401, _httpOk: false, detail: "Требуется повторная авторизация" };
     }
     let data;
     try {
       data = await res.json();
     } catch (e) {
-      data = { status: "error", detail: `Ошибка ответа сервера (${res.status})` };
+      data = { status: "error", ok: false, detail: `Ошибка ответа сервера (${res.status})` };
+    }
+    if (data && typeof data === "object") {
+      data.httpStatus = res.status;
+      data._httpOk = res.ok;
+      if (!res.ok) {
+        data.ok = false;
+        if (!data.status || data.status === "ok" || data.status === "success") {
+          data.status = "error";
+        }
+        if (!data.detail && !data.message) {
+          data.detail = `Ошибка запроса (${res.status})`;
+        }
+      }
     }
     return data;
   }
@@ -221,6 +284,105 @@
     return null;
   }
 
+  function resetAllClientState() {
+    // 1. Закрываем WebSocket и чистим таймеры
+    if (chatWebSocket) {
+      try { chatWebSocket.close(); } catch (e) {}
+      chatWebSocket = null;
+    }
+    if (chatPingInterval) {
+      clearInterval(chatPingInterval);
+      chatPingInterval = null;
+    }
+    if (chatWsReconnectTimer) {
+      clearTimeout(chatWsReconnectTimer);
+      chatWsReconnectTimer = null;
+    }
+    chatWsReconnectAttempts = 0;
+    if (typingTimer) {
+      clearTimeout(typingTimer);
+      typingTimer = null;
+    }
+    if (typeof storiesPauseTimeout !== "undefined" && storiesPauseTimeout) {
+      clearTimeout(storiesPauseTimeout);
+      storiesPauseTimeout = null;
+    }
+    if (typeof streakCelebrationTimer !== "undefined" && streakCelebrationTimer) {
+      clearTimeout(streakCelebrationTimer);
+      streakCelebrationTimer = null;
+    }
+    if (typeof shopState !== "undefined" && shopState) {
+      if (shopState.countdownInterval) {
+        clearInterval(shopState.countdownInterval);
+        shopState.countdownInterval = null;
+      }
+      shopState.overview = null;
+      shopState.catalog = [];
+    }
+    if (typeof wheelState !== "undefined" && wheelState) {
+      if (wheelState.countdownInterval) {
+        clearInterval(wheelState.countdownInterval);
+        wheelState.countdownInterval = null;
+      }
+      wheelState.isSpinning = false;
+    }
+    if (typeof likesState !== "undefined" && likesState) {
+      if (likesState.pendingSkips && typeof likesState.pendingSkips.forEach === "function") {
+        likesState.pendingSkips.forEach((t) => clearTimeout(t));
+        likesState.pendingSkips.clear();
+      }
+      if (Array.isArray(likesState.items)) likesState.items = [];
+    }
+    if (typeof streakState !== "undefined" && streakState) {
+      streakState.streak_days = 0;
+      streakState.status = null;
+    }
+    if (typeof hallOfFameData !== "undefined" && hallOfFameData) {
+      hallOfFameData.all = null;
+      hallOfFameData.university = null;
+    }
+    if (typeof giftsState !== "undefined" && giftsState) {
+      giftsState.targetRecipient = null;
+      giftsState.selectedGiftCode = null;
+    }
+    if (storiesMarqueeAbortController) {
+      try { storiesMarqueeAbortController.abort(); } catch (e) {}
+      storiesMarqueeAbortController = null;
+    }
+    if (activeCardDragAbortController) {
+      try { activeCardDragAbortController.abort(); } catch (e) {}
+      activeCardDragAbortController = null;
+    }
+
+    // 2. Закрываем активные модальные окна
+    for (let i = 0; i < 10; i++) {
+      if (!closeTopActiveModal()) break;
+    }
+
+    // 3. Очищаем локальные хранилища и состояние
+    try {
+      localStorage.removeItem("studmatch_token");
+      localStorage.removeItem("studmatch_tg_user_id");
+      localStorage.removeItem("studmatch_mode");
+      localStorage.removeItem("studmatch_notifications");
+      sessionStorage.removeItem("maintenance_modal_seen");
+    } catch (e) {}
+
+    state.token = "";
+    state.currentUser = null;
+    state.feed = [];
+    state.currentCardIndex = 0;
+    state.matches = [];
+    state.incomingLikes = [];
+    state.isSwiping = false;
+    state.selectedCandidateForSuperlike = null;
+    state.selectedCandidateForReport = null;
+    currentChatMatchId = null;
+    currentChatPartner = null;
+    currentChatMatchData = null;
+    currentDetailsSheetUserId = null;
+  }
+
   async function handleLogout() {
     triggerHaptic("medium");
     const confirmLogout = () => {
@@ -249,14 +411,7 @@
       console.warn("[Auth] Logout request failed:", e);
     }
 
-    localStorage.removeItem("studmatch_token");
-    localStorage.removeItem("studmatch_tg_user_id");
-    localStorage.removeItem("studmatch_mode");
-    state.token = "";
-    state.currentUser = null;
-    state.feed = [];
-    state.matches = [];
-    state.incomingLikes = [];
+    resetAllClientState();
 
     if (tg && typeof tg.close === "function") {
       tg.close();
@@ -307,17 +462,11 @@
         ? Number(localStorage.getItem("studmatch_tg_user_id"))
         : getUserIdFromToken(savedToken);
 
-      // Проверка на смену аккаунта Telegram на одном устройстве
+      // Проверка на смену аккаунта Telegram на одном устройстве (FE-H4)
       const isAccountMismatch = activeTgUserId && savedTgUserId && (Number(activeTgUserId) !== Number(savedTgUserId));
       if (isAccountMismatch) {
         console.warn(`[StudMatch] Account switch detected: saved=${savedTgUserId} vs active=${activeTgUserId}. Purging old session.`);
-        localStorage.removeItem("studmatch_token");
-        localStorage.removeItem("studmatch_tg_user_id");
-        state.token = "";
-        state.currentUser = null;
-        state.feed = [];
-        state.matches = [];
-        state.incomingLikes = [];
+        resetAllClientState();
       }
 
       // Попытка восстановить активную сессию из сохранённого токена (только если аккаунт совпадает)
@@ -751,40 +900,46 @@
       resumeMarquee(2200);
     }
 
+    if (storiesMarqueeAbortController) {
+      try { storiesMarqueeAbortController.abort(); } catch (e) {}
+    }
+    storiesMarqueeAbortController = new AbortController();
+    const sig = storiesMarqueeAbortController.signal;
+
     // Touch events for mobile Telegram WebApp
     viewport.addEventListener("touchstart", (e) => {
       if (e.touches.length > 0) onPointerStart(e.touches[0].clientX);
-    }, { passive: true });
+    }, { passive: true, signal: sig });
 
     viewport.addEventListener("touchmove", (e) => {
       if (e.touches.length > 0) onPointerMove(e.touches[0].clientX);
-    }, { passive: true });
+    }, { passive: true, signal: sig });
 
-    viewport.addEventListener("touchend", onPointerEnd, { passive: true });
-    viewport.addEventListener("touchcancel", onPointerEnd, { passive: true });
+    viewport.addEventListener("touchend", onPointerEnd, { passive: true, signal: sig });
+    viewport.addEventListener("touchcancel", onPointerEnd, { passive: true, signal: sig });
 
     // Mouse drag events for Desktop
     viewport.addEventListener("mousedown", (e) => {
       if (e.button !== 0) return;
       onPointerStart(e.clientX);
-    });
+    }, { signal: sig });
 
     window.addEventListener("mousemove", (e) => {
       if (isInteracting) onPointerMove(e.clientX);
-    });
+    }, { signal: sig });
 
     window.addEventListener("mouseup", () => {
       if (isInteracting) onPointerEnd();
-    });
+    }, { signal: sig });
 
     // Hover events for Desktop
     viewport.addEventListener("mouseenter", () => {
       if (!isInteracting) pauseMarquee();
-    });
+    }, { signal: sig });
 
     viewport.addEventListener("mouseleave", () => {
       if (!isInteracting) resumeMarquee(800);
-    });
+    }, { signal: sig });
   }
 
   async function loadStories() {
@@ -1150,14 +1305,19 @@
       deckEmpty.style.display = "none";
     }
     try {
-      await apiFetch("/api/webapp/reset_swipes", { method: "POST" });
+      const res = await apiFetch("/api/webapp/reset_swipes", { method: "POST" });
+      if (!res || res.status !== "ok" || res._httpOk === false) {
+        throw new Error(res?.detail || res?.message || "Не удалось сбросить свайпы");
+      }
       state.feed = [];
       state.currentCardIndex = 0;
       await loadFeed();
       showAppToast("🔄 История свайпов сброшена! Ваши мэтчи и чаты сохранены");
     } catch (e) {
       console.error("Reset swipes error:", e);
-      showAppToast("🔄 История свайпов сброшена! Ваши мэтчи и чаты сохранены");
+      triggerHaptic("error");
+      showAppToast("⚠️ " + (e.message || "Не удалось сбросить историю свайпов. Попробуйте позже."));
+      await loadFeed();
     }
   }
 
@@ -1364,6 +1524,20 @@
       else modeStat.textContent = "💘";
     }
 
+    if (syncServer) {
+      try {
+        const res = await apiFetch("/api/webapp/profile/mode", {
+          method: "POST",
+          body: JSON.stringify({ mode: targetMode }),
+        });
+        if (res && res.status === "ok" && state.currentUser) {
+          state.currentUser.mode = res.mode;
+        }
+      } catch (e) {
+        console.warn("Set mode API warning:", e);
+      }
+    }
+
     const brandTitle = document.querySelector(".header-brand .brand-title");
     const careerSubnav = document.getElementById("careerSubnavToggle");
     const projectsSubnav = document.getElementById("projectsSubnavToggle");
@@ -1415,20 +1589,6 @@
     if (state.activeTab === "matches") {
       loadMatches();
     }
-
-    if (syncServer) {
-      try {
-        const res = await apiFetch("/api/webapp/profile/mode", {
-          method: "POST",
-          body: JSON.stringify({ mode: targetMode }),
-        });
-        if (res && res.status === "ok") {
-          if (state.currentUser) state.currentUser.mode = res.mode;
-        }
-      } catch (e) {
-        console.warn("Set mode API warning:", e);
-      }
-    }
   }
 
   async function toggleMode() {
@@ -1443,12 +1603,22 @@
 
   // 3. Загрузка ленты свайпов (Feed)
   async function loadFeed() {
+    const reqSeq = ++feedRequestSeq;
     try {
       console.log("[StudMatch] Loading feed profiles/projects...");
       const isProjectsMode = state.currentUser?.mode === "projects";
       const feedUrl = isProjectsMode ? "/api/webapp/projects/feed" : "/api/webapp/feed";
       const data = await apiFetch(feedUrl);
+      if (reqSeq !== feedRequestSeq) return;
       console.log("[StudMatch] Feed received:", data);
+
+      if (!data || data.httpStatus === 429 || data._httpOk === false || data.status === "error") {
+        const msg = data?.httpStatus === 429
+          ? "⏳ Слишком быстрое переключение — попробуйте через секунду"
+          : (data?.detail || data?.message || "Не удалось загрузить ленту");
+        showAppToast(msg);
+        return;
+      }
 
       const items = isProjectsMode
         ? (data?.projects || []).map((p) => ({ ...p, is_project: true }))
@@ -1457,11 +1627,17 @@
       state.feed = items;
       state.currentCardIndex = 0;
       if (state.feed.length === 0) {
-        deckEmpty.style.display = "flex";
+        if (activeCardDragAbortController) {
+          try { activeCardDragAbortController.abort(); } catch (e) {}
+          activeCardDragAbortController = null;
+        }
+        if (deckContainer) deckContainer.innerHTML = "";
+        if (deckEmpty) deckEmpty.style.display = "flex";
       } else {
         renderCardStack();
       }
     } catch (err) {
+      if (reqSeq !== feedRequestSeq) return;
       console.error("[StudMatch] Feed error:", err);
       deckContainer.innerHTML = `
         <div class="deck-empty" style="display:flex;">
@@ -1521,6 +1697,10 @@
   }
 
   function renderCardStack() {
+    if (activeCardDragAbortController) {
+      try { activeCardDragAbortController.abort(); } catch (e) {}
+      activeCardDragAbortController = null;
+    }
     deckContainer.innerHTML = "";
 
     const remaining = state.feed.slice(state.currentCardIndex);
@@ -1875,17 +2055,27 @@
       }
     }
 
-    card.addEventListener("touchstart", onStart, { passive: true });
-    window.addEventListener("touchmove", onMove, { passive: true });
-    window.addEventListener("touchend", onEnd);
+    if (activeCardDragAbortController) {
+      try { activeCardDragAbortController.abort(); } catch (e) {}
+    }
+    activeCardDragAbortController = new AbortController();
+    const dragSig = activeCardDragAbortController.signal;
 
-    card.addEventListener("mousedown", onStart);
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onEnd);
+    card.addEventListener("touchstart", onStart, { passive: true, signal: dragSig });
+    window.addEventListener("touchmove", onMove, { passive: true, signal: dragSig });
+    window.addEventListener("touchend", onEnd, { signal: dragSig });
+
+    card.addEventListener("mousedown", onStart, { signal: dragSig });
+    window.addEventListener("mousemove", onMove, { signal: dragSig });
+    window.addEventListener("mouseup", onEnd, { signal: dragSig });
   }
 
   function finishSwipe(card, profile, action, exitX, exitY, comment = null) {
     state.isSwiping = true;
+    if (activeCardDragAbortController) {
+      try { activeCardDragAbortController.abort(); } catch (e) {}
+      activeCardDragAbortController = null;
+    }
     card.style.transition = "transform 0.32s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.28s ease";
     card.style.transform = `translate(${exitX}px, ${exitY}px) rotate(${exitX * 0.08}deg)`;
     card.style.opacity = 0;
@@ -1913,9 +2103,23 @@
   }
 
   function handleSwipeAction(profile, action, comment = null) {
-    if (state.isSwiping) return;
-    const topCard = deckContainer.querySelector(".swipe-card:last-child");
-    if (!topCard) return;
+    if (state.isSwiping || !profile) return;
+    const isProj = Boolean(profile.is_project);
+    const targetIdStr = String(isProj ? profile.id : (profile.user_id || profile.id));
+    const topCard = deckContainer?.querySelector(".swipe-card:last-child");
+    const topCardId = topCard ? (isProj ? topCard.dataset.projectId : topCard.dataset.userId) : null;
+
+    // FE-H7: Если действие вызвано не для верхней карточки колоды (например, из Stories / Hall of Fame / Details),
+    // отправляем свайп напрямую, не смахивая чужую карточку из колоды.
+    if (!topCard || String(topCardId) !== targetIdStr) {
+      triggerHaptic(action === "superlike" ? "heavy" : "medium");
+      if (isProj) {
+        sendProjectSwipe(profile.id, action, comment, profile);
+      } else {
+        sendSwipe(profile.user_id || profile.id, action, comment, profile);
+      }
+      return;
+    }
 
     if (action === "like") {
       finishSwipe(topCard, profile, "like", 500, 0);
@@ -2045,74 +2249,103 @@
   // ⌨️ Desktop Keyboard Navigation & Top Modal Management (P1)
   // ==========================================
   function closeTopActiveModal() {
-    // 0. Streak Celebration Overlay
+    // 0. Maintenance Modal
+    if (isElementVisible(maintenanceModal)) {
+      closeMaintenanceModal();
+      return true;
+    }
+
+    // 0.2 Streak Celebration Overlay
     const streakOverlay = document.getElementById("streakIgniteOverlay");
-    if (streakOverlay && (streakOverlay.classList.contains("active") || streakOverlay.style.display !== "none")) {
+    if (isElementVisible(streakOverlay)) {
       if (typeof closeStreakCelebration === "function") closeStreakCelebration();
       return true;
     }
 
-    // 0.5 Streak Hub Modal
+    // 0.5 Fortune Win Popup
+    const fortuneWin = document.getElementById("fortuneWinModal");
+    if (isElementVisible(fortuneWin)) {
+      if (typeof closeFortuneWinPopup === "function") closeFortuneWinPopup();
+      return true;
+    }
+
+    // 0.7 Streak Hub Modal
     const streakHubModal = document.getElementById("streakHubModal");
-    if (streakHubModal && (streakHubModal.classList.contains("active") || streakHubModal.style.display !== "none")) {
+    if (isElementVisible(streakHubModal)) {
       if (typeof closeStreakHub === "function") closeStreakHub();
       return true;
     }
 
     // 1. Spend Confirm Sheet
     const spendModal = document.getElementById("spendConfirmModal");
-    if (spendModal && (spendModal.classList.contains("active") || spendModal.style.display !== "none")) {
+    if (isElementVisible(spendModal)) {
       closeSpendConfirmModal();
       return true;
     }
 
     // 2. Fortune Wheel Modal
     const wheelModal = document.getElementById("fortuneWheelModal");
-    if (wheelModal && (wheelModal.classList.contains("active") || wheelModal.style.display !== "none")) {
+    if (isElementVisible(wheelModal)) {
       if (typeof closeFortuneWheelModal === "function") closeFortuneWheelModal();
       return true;
     }
 
     // 3. Send Gift Modal
     const sendGiftModal = document.getElementById("sendGiftModal");
-    if (sendGiftModal && (sendGiftModal.classList.contains("active") || sendGiftModal.style.display !== "none")) {
+    if (isElementVisible(sendGiftModal)) {
       if (typeof closeSendGiftModal === "function") closeSendGiftModal();
       return true;
     }
 
-    // 4. Superlike Modal
+    // 4. Superlike Modal (class-driven — не пишем inline display:none!)
     const slModal = document.getElementById("superlikeModal");
-    if (slModal && (slModal.classList.contains("active") || slModal.style.display !== "none")) {
+    if (isElementVisible(slModal)) {
       slModal.classList.remove("active");
-      slModal.style.display = "none";
+      slModal.style.display = "";
       return true;
     }
 
-    // 5. Match Modal
-    const matchModal = document.getElementById("matchModal");
-    if (matchModal && (matchModal.classList.contains("active") || matchModal.style.display !== "none")) {
-      matchModal.classList.remove("active");
-      matchModal.style.display = "none";
+    // 5. Match Modal (class-driven)
+    const mModal = document.getElementById("matchModal");
+    if (isElementVisible(mModal)) {
+      mModal.classList.remove("active");
+      mModal.style.display = "";
+      return true;
+    }
+
+    // 5.5 Chat Unmatch Modal
+    const unmatchM = document.getElementById("chatUnmatchModal");
+    if (isElementVisible(unmatchM)) {
+      unmatchM.classList.remove("active");
+      unmatchM.style.display = "none";
+      return true;
+    }
+
+    // 5.7 Rating Info Modal
+    const ratingM = document.getElementById("ratingInfoModal");
+    if (isElementVisible(ratingM)) {
+      ratingM.classList.remove("active");
+      ratingM.style.display = "";
       return true;
     }
 
     // 6. Shop Modal
     const shopModal = document.getElementById("shopModal");
-    if (shopModal && (shopModal.classList.contains("active") || shopModal.style.display !== "none")) {
+    if (isElementVisible(shopModal)) {
       if (typeof closeShopModal === "function") closeShopModal();
       return true;
     }
 
     // 7. Details Sheet Overlay
     const detailsSheet = document.getElementById("detailsSheetOverlay") || document.getElementById("detailsSheet");
-    if (detailsSheet && (detailsSheet.classList.contains("active") || detailsSheet.style.display !== "none")) {
+    if (isElementVisible(detailsSheet)) {
       if (typeof closeDetailsSheet === "function") closeDetailsSheet();
       return true;
     }
 
     // 8. Chat Screen Modal
     const chatModal = document.getElementById("chatScreenModal");
-    if (chatModal && chatModal.style.display !== "none") {
+    if (isElementVisible(chatModal)) {
       if (typeof closeChat === "function") {
         closeChat();
       } else {
@@ -2123,19 +2356,22 @@
 
     // 9. Project Modals
     const pCreate = document.getElementById("projectCreateModal");
-    if (pCreate && (pCreate.classList.contains("active") || pCreate.style.display !== "none")) {
+    if (isElementVisible(pCreate)) {
       pCreate.classList.remove("active");
       pCreate.style.display = "none";
       return true;
     }
     const pDetails = document.getElementById("projectDetailsModal");
-    if (pDetails && (pDetails.classList.contains("active") || pDetails.style.display !== "none")) {
-      pDetails.classList.remove("active");
-      pDetails.style.display = "none";
+    if (isElementVisible(pDetails)) {
+      if (typeof closeProjectDetailsModal === "function") closeProjectDetailsModal();
+      else {
+        pDetails.classList.remove("active");
+        pDetails.style.display = "none";
+      }
       return true;
     }
     const fCand = document.getElementById("founderCandidatesModal");
-    if (fCand && (fCand.classList.contains("active") || fCand.style.display !== "none")) {
+    if (isElementVisible(fCand)) {
       fCand.classList.remove("active");
       fCand.style.display = "none";
       return true;
@@ -2143,21 +2379,37 @@
 
     // 10. Theme Settings Modal
     const themeModal = document.getElementById("themeModal");
-    if (themeModal && (themeModal.classList.contains("active") || themeModal.style.display !== "none")) {
-      closeThemeModal();
+    if (isElementVisible(themeModal)) {
+      if (typeof closeThemeModal === "function") closeThemeModal();
       return true;
     }
 
-    // 11. Other active modals/sheets
+    // 11. Other active class-driven modals/sheets (убираем только .active)
     const genericModals = Array.from(document.querySelectorAll(".modal-overlay.active, .bottom-sheet-overlay.active, .modal-card.active"));
     if (genericModals.length > 0) {
       const topM = genericModals[genericModals.length - 1];
       topM.classList.remove("active");
-      topM.style.display = "none";
+      topM.style.display = "";
       return true;
     }
 
     return false;
+  }
+
+  function hasAnyVisibleModal() {
+    const ids = [
+      "maintenanceModal", "streakIgniteOverlay", "fortuneWinModal", "streakHubModal",
+      "spendConfirmModal", "fortuneWheelModal", "sendGiftModal", "superlikeModal",
+      "matchModal", "chatUnmatchModal", "ratingInfoModal", "shopModal",
+      "detailsSheetOverlay", "chatScreenModal", "projectCreateModal",
+      "projectDetailsModal", "founderCandidatesModal", "themeModal",
+      "filtersModal", "reportModal", "adminHubModal", "supportDeckModal",
+      "careerEditModal", "privacyModal", "editProfileModal",
+    ];
+    for (const id of ids) {
+      if (isElementVisible(document.getElementById(id))) return true;
+    }
+    return Boolean(document.querySelector(".modal-overlay.active, .bottom-sheet-overlay.active"));
   }
 
   function initDesktopKeyboardNavigation() {
@@ -2180,9 +2432,8 @@
       // If user is typing in form / chat, don't trigger deck swipes
       if (isInput) return;
 
-      // Check if any modal is active
-      const hasActiveModal = document.querySelector(".modal-overlay.active, .bottom-sheet-overlay.active, #shopModal.active, #fortuneWheelModal.active, #spendConfirmModal.active, #chatScreenModal[style*='display: flex'], #chatScreenModal[style*='display: block']");
-      if (hasActiveModal) return;
+      // Check if any modal is visibly open
+      if (hasAnyVisibleModal()) return;
 
       // Only on explore deck
       if (state.activeTab === "explore") {
@@ -2413,10 +2664,8 @@
   }
 
   function openProjectSuperlikeModal(project) {
-    const comment = prompt("💡 Расскажи фаундеру, какую роль ты хочешь занять в проекте и какой у тебя опыт:");
-    if (comment && comment.trim()) {
-      handleProjectSwipeAction(project, "superlike", comment.trim());
-    }
+    if (!project) return;
+    openSuperlikeModal({ ...project, is_project: true });
   }
 
   // 5.5 Отправка рейтинга из имеющихся суперлайков
@@ -2862,6 +3111,7 @@
     const body = document.getElementById("detailsSheetBody");
     if (!body || !detailsSheetOverlay) return;
 
+    const reqSeq = ++detailsSheetSeq;
     const source = options.source || "feed";
     let profile = null;
 
@@ -2893,7 +3143,7 @@
 
       try {
         const res = await apiFetch(`/api/webapp/user/${targetId}`);
-        if (!detailsSheetOverlay.classList.contains("active")) return;
+        if (reqSeq !== detailsSheetSeq || !detailsSheetOverlay.classList.contains("active")) return;
         if (!res || !res.user) {
           body.innerHTML = `
             <div style="text-align:center;padding:60px 20px;color:#EF4444;">
@@ -2908,7 +3158,7 @@
         }
         profile = res.user;
       } catch (err) {
-        if (!detailsSheetOverlay.classList.contains("active")) return;
+        if (reqSeq !== detailsSheetSeq || !detailsSheetOverlay.classList.contains("active")) return;
         body.innerHTML = `
           <div style="text-align:center;padding:60px 20px;color:#EF4444;">
             <div style="font-size:40px;margin-bottom:12px;">⚠️</div>
@@ -2926,6 +3176,7 @@
     if (!profile) return;
 
     const targetUserId = profile.user_id || profile.id;
+    currentDetailsSheetUserId = String(targetUserId);
     const isMe = Boolean(
       profile.is_me ||
       (state.currentUser && String(state.currentUser.id) === String(targetUserId))
@@ -2998,7 +3249,8 @@
 
     // Career information
     let careerHtml = "";
-    if (profile.career_goal || profile.career_custom_skills || profile.career_portfolio_url || profile.career_work_format) {
+    const safePortfolioUrl = safeUrl(profile.career_portfolio_url, false);
+    if (profile.career_goal || profile.career_custom_skills || safePortfolioUrl || profile.career_work_format) {
       careerHtml = `
         <div class="profile-card-section">
           <div class="profile-section-title-row">
@@ -3008,7 +3260,7 @@
             ${profile.career_work_format ? `<div class="profile-career-item"><b>Формат:</b> ${escapeHtml(profile.career_work_format)}</div>` : ""}
             ${profile.career_custom_skills ? `<div class="profile-career-item"><b>Навыки:</b> ${escapeHtml(profile.career_custom_skills)}</div>` : ""}
             ${profile.career_goal ? `<div class="profile-career-item"><b>Цель:</b> ${escapeHtml(profile.career_goal)}</div>` : ""}
-            ${profile.career_portfolio_url ? `<a href="${escapeHtml(profile.career_portfolio_url)}" target="_blank" class="sheet-link-btn" style="margin-top:8px;">🔗 Портфолио / Резюме</a>` : ""}
+            ${safePortfolioUrl ? `<a href="${escapeHtml(safePortfolioUrl)}" target="_blank" rel="noopener noreferrer" class="sheet-link-btn" style="margin-top:8px;">🔗 Портфолио / Резюме</a>` : ""}
           </div>
         </div>
       `;
@@ -3031,8 +3283,8 @@
       `;
     }
 
-    // Gallery Grid
-    const galleryGridHtml = buildGalleryGridHtml(photos, photosMeta, isMe);
+    // Gallery Grid (FE-M7: в листе деталей всегда передаем isOwnProfile=false, чтобы не дублировать #galleryUploadCell)
+    const galleryGridHtml = buildGalleryGridHtml(photos, photosMeta, false);
 
     // About text
     const bioText = profile.goal || profile.about || profile.bio || "";
@@ -3517,6 +3769,7 @@
   }
 
   function closeDetailsSheet() {
+    currentDetailsSheetUserId = null;
     triggerHaptic("light");
     detailsSheetOverlay.classList.remove("active");
     if (chatScreenModal && chatScreenModal.style.display === "flex") {
@@ -4469,17 +4722,27 @@
           const photoUrl = m.photo_url || "/static/webapp/assets/default_avatar.jpg";
           const verified = m.is_verified ? " 🎓" : "";
           const prem = m.is_premium ? " 💎" : "";
-          const frameCode = m.equipped_frame;
-          let frameClass = "";
-          if (frameCode === "frame_gold") frameClass = "frame-gold";
-          else if (frameCode === "frame_headman") frameClass = "frame-headman";
-          else if (frameCode === "frame_neon") frameClass = "frame-neon";
+          const frameClass = getFrameMeta(m.equipped_frame).cls;
           const unreadBadge = m.unread_count > 0 ? `<div class="match-unread-badge">${m.unread_count}</div>` : "";
           const onlineDot = m.is_online ? `<div class="match-online-dot"></div>` : "";
 
           let lastMsgText = "Нажмите, чтобы начать общение";
           if (m.last_message && m.last_message.text) {
-            lastMsgText = (m.last_message.is_mine ? "Вы: " : "") + escapeHtml(m.last_message.text);
+            const isLastMine = m.last_message.is_mine !== undefined
+              ? Boolean(m.last_message.is_mine)
+              : (m.last_message.sender_id !== undefined && String(m.last_message.sender_id) === String(state.currentUser?.id));
+            let previewBody = "";
+            if (m.last_message.msg_type === "gift") {
+              try {
+                const parsedG = JSON.parse(m.last_message.text);
+                previewBody = `${parsedG.gift_icon || "🎁"} Подарок: ${escapeHtml(parsedG.gift_title || "Подарок")}`;
+              } catch (e) {
+                previewBody = "🎁 Подарок";
+              }
+            } else {
+              previewBody = escapeHtml(m.last_message.text);
+            }
+            lastMsgText = (isLastMine ? "Вы: " : "") + previewBody;
           } else if (m.is_tg_unlocked) {
             lastMsgText = "✈️ Контакты Telegram открыты";
           }
@@ -4493,9 +4756,9 @@
             : "";
 
           return `
-            <div class="match-item" data-match-id="${m.match_id}" data-partner-id="${m.user_id}">
+            <div class="match-item" data-match-id="${escapeHtml(String(m.match_id || ''))}" data-partner-id="${escapeHtml(String(m.user_id || ''))}">
               <div class="match-avatar-wrap ${frameClass}">
-                <img src="${photoUrl}" class="match-avatar" alt="${escapeHtml(m.name)}" onerror="this.onerror=null;this.src='/static/webapp/assets/default_avatar.jpg';" />
+                <img src="${escapeHtml(photoUrl)}" class="match-avatar" alt="${escapeHtml(m.name)}" onerror="this.onerror=null;this.src='/static/webapp/assets/default_avatar.jpg';" />
                 ${onlineDot}
                 ${unreadBadge}
               </div>
@@ -4505,7 +4768,7 @@
                   ${statusBadge}
                 </div>
                 ${projectPill}
-                <div class="match-univ">${m.university || "ВУЗ"} ${m.year ? `• ${m.year} курс` : ""}</div>
+                <div class="match-univ">${escapeHtml(m.university || "ВУЗ")} ${m.year ? `• ${escapeHtml(String(m.year))} курс` : ""}</div>
                 <div class="match-last-msg">${lastMsgText}</div>
               </div>
             </div>
@@ -4574,6 +4837,7 @@
   async function openChat(matchId, initialDraft = "") {
     if (!matchId) return;
     triggerHaptic("light");
+    const openSeq = ++chatOpenSeq;
     currentChatMatchId = matchId;
 
     if (chatDropdownMenu) chatDropdownMenu.style.display = "none";
@@ -4601,6 +4865,7 @@
 
     try {
       const data = await apiFetch(`/api/webapp/matches/${matchId}/messages`);
+      if (openSeq !== chatOpenSeq) return;
       if (!data) {
         throw new Error("Не удалось связаться с сервером");
       }
@@ -4623,6 +4888,9 @@
         throw new Error("Собеседник не найден или диалог недоступен");
       }
 
+      // FE-H1: обновляем currentChatMatchId на реальный UUID мэтча (важно при открытии по partner user_id)
+      const resolvedMatchId = String(matchData.match_id || matchData.id || matchId);
+      currentChatMatchId = resolvedMatchId;
       currentChatMatchData = matchData;
       currentChatPartner = matchData.partner;
       currentChatMatchData.partner_tg_username = matchData.partner_tg_username || matchData.partner?.tg_username;
@@ -4701,10 +4969,12 @@
         }
       }
 
-      // Подключаем WebSocket
-      connectChatWebSocket(matchId);
+      // Подключаем WebSocket к разрешённому UUID мэтча
+      chatWsReconnectAttempts = 0;
+      connectChatWebSocket(resolvedMatchId);
 
     } catch (err) {
+      if (openSeq !== chatOpenSeq) return;
       console.error("[Chat] Error loading chat:", err);
       if (chatLoadingSpinner) chatLoadingSpinner.style.display = "none";
       if (chatMessagesInner) {
@@ -4736,9 +5006,15 @@
     if (chatSendBtn) {
       chatSendBtn.style.opacity = "1";
     }
+    if (chatWsReconnectTimer) {
+      clearTimeout(chatWsReconnectTimer);
+      chatWsReconnectTimer = null;
+    }
+    chatWsReconnectAttempts = 0;
     if (chatWebSocket) {
-      try { chatWebSocket.close(); } catch(e) {}
+      const oldWs = chatWebSocket;
       chatWebSocket = null;
+      try { oldWs.close(); } catch(e) {}
     }
     if (chatPingInterval) {
       clearInterval(chatPingInterval);
@@ -4821,22 +5097,30 @@
       btn.textContent = "Секунду...";
     }
 
+    let ok = false;
     try {
       const res = await apiFetch(`/api/webapp/matches/${currentChatMatchId}/request_telegram`, {
         method: "POST"
       });
 
       if (res && res.status === "ok") {
+        ok = true;
         triggerHaptic("success");
         currentChatMatchData.is_tg_unlocked = res.is_tg_unlocked;
         currentChatMatchData.my_tg_approved = res.my_tg_approved;
         currentChatMatchData.partner_tg_approved = res.partner_tg_approved;
         currentChatMatchData.partner_tg_username = res.partner_tg_username;
         renderChatTgBanner(currentChatMatchData);
+      } else {
+        triggerHaptic("error");
+        showAppToast(res?.detail || res?.message || "Не удалось отправить запрос на открытие Telegram");
       }
     } catch (err) {
       console.error("[Chat] Failed to request telegram:", err);
-      if (btn) {
+      triggerHaptic("error");
+      showAppToast("Ошибка сети. Попробуйте ещё раз.");
+    } finally {
+      if (!ok && btn && document.body.contains(btn)) {
         btn.disabled = false;
         btn.textContent = "✨ Открыть TG";
       }
@@ -4921,16 +5205,16 @@
     const isMine = Boolean(msg.is_mine);
     const timeStr = msg.created_at || "";
 
-    if (msg.msg_type === "tg_request" || msg.msg_type === "system") {
+    if (msg.msg_type === "tg_request" || msg.msg_type === "tg_approved" || msg.msg_type === "system") {
       let actionBtn = "";
       if (msg.msg_type === "tg_request" && currentChatMatchData && !currentChatMatchData.my_tg_approved && !currentChatMatchData.is_tg_unlocked) {
         actionBtn = `<button class="chat-system-action-btn" onclick="window.requestTelegramRevealAction()">✨ Открыть контакты взаимно</button>`;
       }
       return `
-        <div class="chat-system-card" data-msg-id="${msg.id}">
+        <div class="chat-system-card" data-msg-id="${escapeHtml(String(msg.id || ''))}">
           <div class="chat-system-text">${escapeHtml(msg.text)}</div>
           ${actionBtn}
-          <div class="chat-system-time">${timeStr}</div>
+          <div class="chat-system-time">${escapeHtml(timeStr)}</div>
         </div>
       `;
     }
@@ -4956,7 +5240,7 @@
       const checkmarks = isMine ? (msg.is_read ? "✓✓" : "✓") : "";
 
       return `
-        <div class="chat-msg-row ${isMine ? 'outgoing' : 'incoming'} chat-msg-gift" data-msg-id="${msg.id}">
+        <div class="chat-msg-row ${isMine ? 'outgoing' : 'incoming'} chat-msg-gift" data-msg-id="${escapeHtml(String(msg.id || ''))}">
           <div class="chat-gift-bubble">
             <div class="chat-gift-glow"></div>
             <div class="chat-gift-header">
@@ -4965,7 +5249,7 @@
             </div>
             <div class="chat-gift-body">
               <div class="chat-gift-img-wrap">
-                <img src="${imgUrl}" class="chat-gift-img" alt="${escapeHtml(title)}" onerror="this.onerror=null;this.parentElement.textContent='${icon}';" />
+                <img src="${escapeHtml(imgUrl)}" class="chat-gift-img" alt="${escapeHtml(title)}" data-fallback-icon="${escapeHtml(icon)}" onerror="this.onerror=null;this.parentElement.textContent=this.dataset.fallbackIcon||'🎁';" />
               </div>
               <div class="chat-gift-info">
                 <div class="chat-gift-name">${escapeHtml(title)}</div>
@@ -4974,7 +5258,7 @@
             </div>
             ${note ? `<div class="chat-gift-note">💬 «${escapeHtml(note)}»</div>` : ""}
             <div class="chat-bubble-footer" style="margin-top:6px;">
-              <span class="chat-bubble-time">${timeStr}</span>
+              <span class="chat-bubble-time">${escapeHtml(timeStr)}</span>
               ${isMine ? `<span class="chat-read-status">${checkmarks}</span>` : ""}
             </div>
           </div>
@@ -5071,27 +5355,36 @@
         body: JSON.stringify({ text: text })
       });
 
-      if (res && res.message) {
+      if (res && res.status === "ok" && res.message) {
         const el = chatMessagesInner.querySelector(`[data-msg-id="${tempId}"]`);
         if (el) {
           el.dataset.msgId = res.message.id;
         }
+      } else {
+        throw new Error(res?.detail || res?.message || "Не удалось отправить сообщение");
       }
     } catch (err) {
       console.error("[Chat] Failed to send message:", err);
+      triggerHaptic("error");
+      showAppToast(err?.message || "Не удалось отправить сообщение");
       const el = chatMessagesInner.querySelector(`[data-msg-id="${tempId}"]`);
       if (el) {
-        el.style.opacity = "0.5";
-        el.title = "Не удалось отправить";
+        el.style.opacity = "0.45";
+        el.title = err?.message || "Не удалось отправить";
       }
     }
   }
 
-  // Подключение к WebSocket диалога
+  // Подключение к WebSocket диалога (FE-M5: защита от stale WS + reconnect + dedup)
   function connectChatWebSocket(matchId) {
+    if (chatWsReconnectTimer) {
+      clearTimeout(chatWsReconnectTimer);
+      chatWsReconnectTimer = null;
+    }
     if (chatWebSocket) {
-      try { chatWebSocket.close(); } catch(e) {}
+      const prevWs = chatWebSocket;
       chatWebSocket = null;
+      try { prevWs.close(); } catch(e) {}
     }
     if (chatPingInterval) {
       clearInterval(chatPingInterval);
@@ -5101,23 +5394,27 @@
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     const host = window.location.host;
     const token = state.token || "";
-    const wsUrl = `${protocol}//${host}/api/webapp/ws/chat/${matchId}?token=${encodeURIComponent(token)}`;
+    const wsUrl = `${protocol}//${host}/api/webapp/ws/chat/${encodeURIComponent(matchId)}?token=${encodeURIComponent(token)}`;
 
     try {
-      chatWebSocket = new WebSocket(wsUrl);
+      const ws = new WebSocket(wsUrl);
+      chatWebSocket = ws;
 
-      chatWebSocket.onopen = function () {
+      ws.onopen = function () {
+        if (ws !== chatWebSocket) return;
+        chatWsReconnectAttempts = 0;
         console.log("[Chat WS] Connected to match:", matchId);
-        chatWebSocket.send(JSON.stringify({ type: "read" }));
+        ws.send(JSON.stringify({ type: "read" }));
 
         chatPingInterval = setInterval(() => {
-          if (chatWebSocket && chatWebSocket.readyState === WebSocket.OPEN) {
-            chatWebSocket.send(JSON.stringify({ type: "ping" }));
+          if (ws === chatWebSocket && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "ping" }));
           }
         }, 25000);
       };
 
-      chatWebSocket.onmessage = function (event) {
+      ws.onmessage = function (event) {
+        if (ws !== chatWebSocket) return;
         try {
           const data = JSON.parse(event.data);
           handleChatWsEvent(data);
@@ -5126,15 +5423,34 @@
         }
       };
 
-      chatWebSocket.onclose = function () {
-        console.log("[Chat WS] Closed");
+      ws.onclose = function (evt) {
+        if (ws !== chatWebSocket) return;
+        console.log("[Chat WS] Closed", evt?.code);
         if (chatPingInterval) {
           clearInterval(chatPingInterval);
           chatPingInterval = null;
         }
+        // Авто-переподключение с backoff, если чат ещё открыт и закрытие не из-за бана/авторизации (1008)
+        if (
+          evt?.code !== 1008 &&
+          evt?.code !== 1000 &&
+          currentChatMatchId &&
+          String(currentChatMatchId) === String(matchId) &&
+          isElementVisible(chatScreenModal) &&
+          chatWsReconnectAttempts < 5
+        ) {
+          chatWsReconnectAttempts++;
+          const delay = Math.min(15000, 1200 * Math.pow(2, chatWsReconnectAttempts - 1));
+          chatWsReconnectTimer = setTimeout(() => {
+            if (currentChatMatchId && String(currentChatMatchId) === String(matchId) && isElementVisible(chatScreenModal)) {
+              connectChatWebSocket(matchId);
+            }
+          }, delay);
+        }
       };
 
-      chatWebSocket.onerror = function (e) {
+      ws.onerror = function (e) {
+        if (ws !== chatWebSocket) return;
         console.warn("[Chat WS] Error:", e);
       };
     } catch (err) {
@@ -5150,8 +5466,13 @@
       if (!msg) return;
 
       const isMine = String(msg.sender_id) === String(state.currentUser?.id);
-      if (!isMine) {
-        triggerHaptic("light");
+      const isGift = msg.msg_type === "gift";
+      // Показываем входящие сообщения + собственные подарочные карточки, если ещё не отрисованы (FE-H8, FE-M5)
+      if (!isMine || isGift) {
+        if (msg.id && chatMessagesInner && chatMessagesInner.querySelector(`[data-msg-id="${CSS.escape(String(msg.id))}"]`)) {
+          return;
+        }
+        if (!isMine) triggerHaptic("light");
         if (chatMessagesInner) {
           if (!chatMessagesInner.querySelector(".chat-msg-row") && !chatMessagesInner.querySelector(".chat-system-card")) {
             chatMessagesInner.innerHTML = "";
@@ -5161,12 +5482,13 @@
             id: msg.id,
             text: msg.text,
             msg_type: msg.msg_type,
-            is_mine: false,
-            is_read: true,
+            gift_data: msg.gift_data,
+            is_mine: isMine,
+            is_read: !isMine,
             created_at: msg.created_at,
           }));
 
-          if (nearBottom) {
+          if (nearBottom || isMine) {
             scrollChatToBottom(true);
           } else {
             chatUnreadWhileScrolled++;
@@ -5176,7 +5498,7 @@
             }
           }
         }
-        if (chatWebSocket && chatWebSocket.readyState === WebSocket.OPEN) {
+        if (!isMine && chatWebSocket && chatWebSocket.readyState === WebSocket.OPEN) {
           chatWebSocket.send(JSON.stringify({ type: "read" }));
         }
       }
@@ -5333,12 +5655,17 @@
       confirmUnmatchBtn.disabled = true;
       confirmUnmatchBtn.textContent = "Удаление...";
       try {
-        await apiFetch(`/api/webapp/matches/${currentChatMatchId}/unmatch`, { method: "POST" });
+        const res = await apiFetch(`/api/webapp/matches/${currentChatMatchId}/unmatch`, { method: "POST" });
+        if (!res || res.status !== "ok" || res._httpOk === false) {
+          throw new Error(res?.detail || res?.message || "Не удалось удалить пару");
+        }
         triggerHaptic("medium");
         if (chatUnmatchModal) chatUnmatchModal.style.display = "none";
         closeChat();
       } catch (err) {
         console.error("Unmatch failed:", err);
+        triggerHaptic("error");
+        showAppToast(err?.message || "Не удалось удалить пару. Попробуйте ещё раз.");
       } finally {
         confirmUnmatchBtn.disabled = false;
         confirmUnmatchBtn.textContent = "Удалить пару";
@@ -6014,7 +6341,8 @@
 
       // Career information
       let careerHtml = "";
-      if (u.career_goal || u.career_custom_skills || u.career_portfolio_url || u.career_work_format) {
+      const safeUserPortfolioUrl = safeUrl(u.career_portfolio_url, false);
+      if (u.career_goal || u.career_custom_skills || safeUserPortfolioUrl || u.career_work_format) {
         careerHtml = `
           <div class="profile-card-section">
             <div class="profile-section-title-row">
@@ -6024,7 +6352,24 @@
               ${u.career_work_format ? `<div class="profile-career-item"><b>Формат:</b> ${escapeHtml(u.career_work_format)}</div>` : ""}
               ${u.career_custom_skills ? `<div class="profile-career-item"><b>Навыки:</b> ${escapeHtml(u.career_custom_skills)}</div>` : ""}
               ${u.career_goal ? `<div class="profile-career-item"><b>Цель:</b> ${escapeHtml(u.career_goal)}</div>` : ""}
-              ${u.career_portfolio_url ? `<a href="${escapeHtml(u.career_portfolio_url)}" target="_blank" class="sheet-link-btn" style="margin-top:8px;">🔗 Открыть портфолио / резюме</a>` : ""}
+              ${safeUserPortfolioUrl ? `<a href="${escapeHtml(safeUserPortfolioUrl)}" target="_blank" rel="noopener noreferrer" class="sheet-link-btn" style="margin-top:8px;">🔗 Открыть портфолио / резюме</a>` : ""}
+            </div>
+          </div>
+        `;
+      }
+
+      // Projects information
+      let myProjectHtml = "";
+      if (u.project_role || u.project_skills || u.project_bio) {
+        myProjectHtml = `
+          <div class="profile-card-section">
+            <div class="profile-section-title-row">
+              <h4 class="profile-section-title">💡 Проектный профиль</h4>
+            </div>
+            <div class="profile-career-box" style="background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.2);">
+              ${u.project_role ? `<div class="profile-career-item"><b>Роль:</b> ${escapeHtml(u.project_role)}</div>` : ""}
+              ${u.project_skills ? `<div class="profile-career-item"><b>Стек:</b> ${escapeHtml(u.project_skills)}</div>` : ""}
+              ${u.project_bio ? `<div class="profile-career-item"><b>Опыт:</b> ${escapeHtml(u.project_bio)}</div>` : ""}
             </div>
           </div>
         `;
@@ -6038,22 +6383,10 @@
       const isBioLong = bioText.length > 140;
 
       const frameCode = u.equipped_frame;
-      let frameClass = "frame-none";
-      let frameBadge = "";
-      let frameTitle = "";
-      if (frameCode === "frame_gold") {
-        frameClass = "frame-gold";
-        frameBadge = "👑";
-        frameTitle = "🥇 «Отличник»";
-      } else if (frameCode === "frame_headman") {
-        frameClass = "frame-headman";
-        frameBadge = "🎓";
-        frameTitle = "👔 «Староста»";
-      } else if (frameCode === "frame_neon") {
-        frameClass = "frame-neon";
-        frameBadge = "⚡";
-        frameTitle = "🌌 «Неон»";
-      }
+      const frameMeta = getFrameMeta(frameCode);
+      const frameClass = frameMeta.cls;
+      const frameBadge = frameMeta.badge;
+      const frameTitle = u.equipped_frame_title || frameMeta.title;
 
       container.innerHTML = `
         <div class="profile-view-wrapper">
@@ -6163,7 +6496,7 @@
                 <span class="stat-label">Суперлайки</span>
               </div>
               <div class="profile-stat">
-                <span class="stat-value" id="profileModeStat">${u.mode === "career" ? "💼" : "💘"}</span>
+                <span class="stat-value" id="profileModeStat">${u.mode === "career" ? "💼" : (u.mode === "projects" ? "💡" : "💘")}</span>
                 <span class="stat-label">Режим</span>
               </div>
             </div>
@@ -6205,20 +6538,19 @@
             ` : ""}
 
             <!-- Section: Interests -->
-            ${tags.length > 0 ? `
+            ${(tags.length > 0 || u.custom_interests) ? `
               <div class="profile-card-section">
                 <div class="profile-section-title-row">
                   <h4 class="profile-section-title">Интересы</h4>
                 </div>
-                <div class="profile-interests-wrap">
-                  ${interestsHtml}
-                </div>
+                ${tags.length > 0 ? `<div class="profile-interests-wrap">${interestsHtml}</div>` : ""}
                 ${u.custom_interests ? `<p style="font-size:13.5px;color:#6B7280;margin-top:8px;">${escapeHtml(u.custom_interests)}</p>` : ""}
               </div>
             ` : ""}
 
-            <!-- Section: Career (if exists) -->
+            <!-- Section: Career & Projects (if exist) -->
             ${careerHtml}
+            ${myProjectHtml}
 
             <!-- Section: Gallery -->
             <div class="profile-card-section" id="profileGallerySection">
@@ -6247,7 +6579,7 @@
                 </div>
               ` : ""}
               <div class="profile-menu-item" id="btnToggleProfileMode">
-                <span>Режим поиска: <b id="profileModeLabel">${u.mode === "career" ? "💼 Карьера" : "💘 Знакомства"}</b></span>
+                <span>Режим поиска: <b id="profileModeLabel">${u.mode === "career" ? "💼 Карьера" : (u.mode === "projects" ? "💡 Проекты" : "💘 Знакомства")}</b></span>
                 <span>⇄</span>
               </div>
               <div class="profile-menu-item" id="btnOpenSearchFilters">
@@ -6272,8 +6604,8 @@
                 <div style="display: flex; align-items: center; gap: 12px;">
                   <span style="font-size: 20px;">🔔</span>
                   <div style="text-align: left;">
-                    <div style="font-size: 14.5px; font-weight: 700; color: var(--text-main);">Уведомления о мэтчах</div>
-                    <div style="font-size: 11.5px; color: var(--text-muted); font-weight: 500;">Мгновенные алерты в чат с ботом</div>
+                    <div style="font-size: 14.5px; font-weight: 700; color: var(--text-main);">Подсказки в приложении</div>
+                    <div style="font-size: 11.5px; color: var(--text-muted); font-weight: 500;">Всплывающие уведомления на этом устройстве</div>
                   </div>
                 </div>
                 <label class="ios-toggle" onclick="event.stopPropagation()">
@@ -6941,14 +7273,15 @@
       };
 
       list.innerHTML = data.tickets.map(t => {
-        const st = statusLabels[t.status] || { text: t.status, cls: "open" };
-        const cat = catEmojis[t.category] || t.category;
-        const screenshotHtml = t.screenshot_url
-          ? `<div style="margin-top:6px;"><a href="${t.screenshot_url}" target="_blank" style="font-size:12px;color:var(--primary);text-decoration:none;">📎 Прикрепленный скриншот</a></div>`
+        const st = statusLabels[t.status] || { text: String(t.status || "open"), cls: "open" };
+        const cat = catEmojis[t.category] || String(t.category || "other");
+        const safeShot = safeUrl(t.screenshot_url, true);
+        const screenshotHtml = safeShot
+          ? `<div style="margin-top:6px;"><a href="${escapeHtml(safeShot)}" target="_blank" rel="noopener noreferrer" style="font-size:12px;color:var(--primary);text-decoration:none;">📎 Прикрепленный скриншот</a></div>`
           : "";
         const replyHtml = t.admin_reply
           ? `<div class="support-ticket-reply-box">
-              <div class="support-ticket-reply-title">💬 Ответ службы заботы (${t.resolved_at || 'недавно'}):</div>
+              <div class="support-ticket-reply-title">💬 Ответ службы заботы (${escapeHtml(t.resolved_at || 'недавно')}):</div>
               <div class="support-ticket-reply-text">${escapeHtml(t.admin_reply)}</div>
              </div>`
           : "";
@@ -6956,13 +7289,13 @@
         return `
           <div class="support-ticket-item">
             <div class="support-ticket-item-header">
-              <span class="support-ticket-cat-badge">${cat}</span>
-              <span class="support-ticket-status-pill ${st.cls}">${st.text}</span>
+              <span class="support-ticket-cat-badge">${escapeHtml(cat)}</span>
+              <span class="support-ticket-status-pill ${escapeHtml(st.cls)}">${escapeHtml(st.text)}</span>
             </div>
             <div class="support-ticket-message">${escapeHtml(t.message)}</div>
             ${screenshotHtml}
             ${replyHtml}
-            <div style="font-size:10.5px;color:var(--text-muted);margin-top:6px;">🕒 ${t.created_at}</div>
+            <div style="font-size:10.5px;color:var(--text-muted);margin-top:6px;">🕒 ${escapeHtml(t.created_at || "")}</div>
           </div>
         `;
       }).join("");
@@ -7003,10 +7336,13 @@
         formData.append("screenshot", selectedSupportFile);
       }
 
-      await apiFetch("/api/webapp/support/tickets", {
+      const res = await apiFetch("/api/webapp/support/tickets", {
         method: "POST",
         body: formData,
       });
+      if (!res || res.status === "error" || res._httpOk === false) {
+        throw new Error(res?.detail || res?.message || "Ошибка отправки обращения");
+      }
 
       triggerHaptic("success");
       const successMsg = "Спасибо! Ваше обращение принято в службу заботы. Ответ поступит вам в Telegram и отобразится во вкладке «Мои обращения». ❤️";
@@ -7167,9 +7503,10 @@
       };
 
       container.innerHTML = data.tickets.map(t => {
-        const cat = catNames[t.category] || t.category;
+        const cat = catNames[t.category] || String(t.category || "other");
         const userTitle = t.user_username ? `@${t.user_username}` : `ID ${t.user_id}`;
         const devSnippet = t.device_info ? (t.device_info.length > 50 ? t.device_info.slice(0, 50) + '...' : t.device_info) : 'Девайс не указан';
+        const safeShot = safeUrl(t.screenshot_url, true);
         const replyInfo = t.admin_reply
           ? `<div style="font-size:12px;color:#059669;margin-bottom:8px;background:rgba(16,185,129,0.1);padding:6px 10px;border-radius:8px;"><b>Ответ:</b> ${escapeHtml(t.admin_reply)}</div>`
           : "";
@@ -7177,27 +7514,33 @@
         return `
           <div class="admin-support-card">
             <div class="admin-support-header">
-              <span>#${t.id.slice(0, 8)} · ${cat}</span>
-              <span class="badge ${t.status === 'open' ? 'badge-warning' : 'badge-success'}">${t.status}</span>
+              <span>#${escapeHtml(String(t.id || '').slice(0, 8))} · ${escapeHtml(cat)}</span>
+              <span class="badge ${t.status === 'open' ? 'badge-warning' : 'badge-success'}">${escapeHtml(String(t.status || ''))}</span>
             </div>
             <div style="font-size:13px;font-weight:700;margin-bottom:4px;">
-              ${escapeHtml(t.user_name)} <span style="font-weight:400;color:var(--text-muted);">(${userTitle})</span>
+              ${escapeHtml(t.user_name)} <span style="font-weight:400;color:var(--text-muted);">(${escapeHtml(userTitle)})</span>
             </div>
             <div class="admin-support-text">${escapeHtml(t.message)}</div>
-            ${t.screenshot_url ? `<div style="margin-bottom:8px;"><a href="${t.screenshot_url}" target="_blank" style="font-size:12px;color:var(--primary);">📎 Скриншот</a></div>` : ''}
+            ${safeShot ? `<div style="margin-bottom:8px;"><a href="${escapeHtml(safeShot)}" target="_blank" rel="noopener noreferrer" style="font-size:12px;color:var(--primary);">📎 Скриншот</a></div>` : ''}
             ${replyInfo}
             <div class="admin-support-meta">
-              <span>🕒 ${t.created_at}</span>
+              <span>🕒 ${escapeHtml(t.created_at || "")}</span>
               <span>📱 ${escapeHtml(devSnippet)}</span>
             </div>
             <div style="display:flex;gap:8px;margin-top:6px;">
-              <button class="btn-primary" style="padding:6px 12px;font-size:12px;" onclick="window.replyAdminSupportTicket('${t.id}', '${escapeHtml(t.user_name)}')">
+              <button type="button" class="btn-primary btn-admin-reply-ticket" style="padding:6px 12px;font-size:12px;" data-ticket-id="${escapeHtml(String(t.id || ''))}" data-user-name="${escapeHtml(t.user_name || '')}">
                 💬 Ответить в TG
               </button>
             </div>
           </div>
         `;
       }).join("");
+
+      container.querySelectorAll(".btn-admin-reply-ticket").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          window.replyAdminSupportTicket(btn.dataset.ticketId, btn.dataset.userName);
+        });
+      });
 
     } catch (e) {
       container.innerHTML = '<div style="text-align:center;padding:20px;color:red;">Ошибка загрузки обращений</div>';
@@ -7310,6 +7653,7 @@
   async function loadCareerFeed() {
     const feedContainer = document.getElementById("careerFeedList");
     if (!feedContainer) return;
+    const reqSeq = ++careerFeedRequestSeq;
 
     feedContainer.innerHTML = `
       <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;padding:40px 20px;color:var(--text-muted);">
@@ -7325,7 +7669,11 @@
       }
 
       const res = await apiFetch(url);
-      if (!res || !res.candidates || res.candidates.length === 0) {
+      if (reqSeq !== careerFeedRequestSeq) return;
+      if (!res || res.httpStatus === 429 || res._httpOk === false || res.status === "error") {
+        throw new Error(res?.httpStatus === 429 ? "Слишком частые запросы, попробуйте через секунду" : (res?.detail || "Ошибка загрузки"));
+      }
+      if (!res.candidates || res.candidates.length === 0) {
         feedContainer.innerHTML = `
           <div class="career-empty-state">
             <div class="career-empty-icon">🔍</div>
@@ -7377,13 +7725,14 @@
     card.className = "career-card";
     card.dataset.userId = cand.user_id;
 
-    const bannerUrl = cand.photos && cand.photos.length > 1 ? cand.photos[1] : (cand.avatar_url || cand.photos[0]);
+    const bannerUrl = (cand.photos && cand.photos.length > 1) ? cand.photos[1] : (cand.avatar_url || cand.photos?.[0] || DEFAULT_FALLBACK_AVATAR);
     const skillsHtml = (cand.career_skills || []).map((s) => 
       `<span class="career-skill-chip">#${escapeHtml(s)}</span>`
     ).join("");
 
-    const portfolioHtml = cand.career_portfolio_url ? `
-      <a href="${escapeHtml(cand.career_portfolio_url)}" target="_blank" rel="noopener noreferrer" class="career-portfolio-link">
+    const safeCareerPortfolio = safeUrl(cand.career_portfolio_url, false);
+    const portfolioHtml = safeCareerPortfolio ? `
+      <a href="${escapeHtml(safeCareerPortfolio)}" target="_blank" rel="noopener noreferrer" class="career-portfolio-link">
         🔗 Резюме / Портфолио →
       </a>
     ` : "";
@@ -7486,22 +7835,30 @@
       if (res && res.status === "ok") {
         triggerHaptic("success");
         if (res.match) {
-          btn.className = "btn-career-connect connected";
-          btn.innerHTML = "🤝 Взаимный контакт! Написать";
-          btn.onclick = () => {
+          // FE-H6: заменяем кнопку (снимая старый listener sendCareerConnect) и разблокируем её
+          const newBtn = btn.cloneNode(true);
+          newBtn.disabled = false;
+          newBtn.className = "btn-career-connect connected";
+          newBtn.innerHTML = "🤝 Взаимный контакт! Написать";
+          newBtn.addEventListener("click", () => {
             const mId = res.match?.match_id || res.match?.id;
             if (mId) {
               openChat(mId);
             } else {
               switchTab("matches");
             }
-          };
+          });
+          if (btn.parentNode) {
+            btn.parentNode.replaceChild(newBtn, btn);
+          }
           showMatchPopup(res.match);
         } else {
           btn.className = "btn-career-connect pending";
           btn.innerHTML = "💼 Запрос отправлен ✓";
         }
       } else {
+        triggerHaptic("error");
+        showAppToast(res?.detail || res?.message || "Не удалось отправить запрос");
         btn.disabled = false;
         btn.innerHTML = "💼 Предложить проект";
       }
@@ -7585,10 +7942,10 @@
     const formatInput = document.getElementById("careerInputFormat");
     const portfolioInput = document.getElementById("careerInputPortfolio");
 
-    if (goalInput && u?.career_goal) goalInput.value = u.career_goal;
-    if (skillsInput && u?.career_custom_skills) skillsInput.value = u.career_custom_skills;
-    if (formatInput && u?.career_work_format) formatInput.value = u.career_work_format;
-    if (portfolioInput && u?.career_portfolio_url) portfolioInput.value = u.career_portfolio_url;
+    if (goalInput) goalInput.value = u?.career_goal || "";
+    if (skillsInput) skillsInput.value = u?.career_custom_skills || "";
+    if (formatInput) formatInput.value = u?.career_work_format || "Удалённо";
+    if (portfolioInput) portfolioInput.value = u?.career_portfolio_url || "";
 
     modal.classList.add("active");
   }
@@ -7622,14 +7979,20 @@
           state.currentUser.career_goal = goal;
           state.currentUser.career_custom_skills = skills;
           state.currentUser.career_work_format = format;
-          state.currentUser.career_portfolio_url = portfolio;
+          state.currentUser.career_portfolio_url = res.profile?.career_portfolio_url ?? portfolio;
           state.currentUser.career_is_complete = true;
         }
         document.getElementById("careerEditModal")?.classList.remove("active");
+        showAppToast("✅ Карьерный профиль обновлён");
         loadCareerFeed();
+      } else {
+        triggerHaptic("error");
+        showAppToast(res?.detail || res?.message || "Не удалось сохранить карьерный профиль");
       }
     } catch (e) {
       console.error("[StudMatch] Save career error:", e);
+      triggerHaptic("error");
+      showAppToast("Ошибка сети при сохранении");
     } finally {
       if (saveBtn) {
         saveBtn.disabled = false;
@@ -7647,6 +8010,7 @@
   async function loadProjectsFeed() {
     const feedContainer = document.getElementById("projectsFeedList");
     if (!feedContainer) return;
+    const reqSeq = ++projectsFeedRequestSeq;
 
     feedContainer.innerHTML = `
       <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;padding:40px 20px;color:var(--text-muted);">
@@ -7662,7 +8026,11 @@
       }
 
       const res = await apiFetch(url);
-      if (!res || !res.projects || res.projects.length === 0) {
+      if (reqSeq !== projectsFeedRequestSeq) return;
+      if (!res || res.httpStatus === 429 || res._httpOk === false || res.status === "error") {
+        throw new Error(res?.httpStatus === 429 ? "Слишком частые запросы, попробуйте через секунду" : (res?.detail || "Ошибка загрузки"));
+      }
+      if (!res.projects || res.projects.length === 0) {
         feedContainer.innerHTML = `
           <div class="career-empty-state">
             <div class="career-empty-icon">💡</div>
@@ -7894,8 +8262,9 @@
 
     const demoLink = document.getElementById("detailDemoLink");
     if (demoLink) {
-      if (proj.demo_url) {
-        demoLink.href = proj.demo_url;
+      const demoUrl = safeUrl(proj.demo_url, false);
+      if (demoUrl) {
+        demoLink.href = demoUrl;
         demoLink.style.display = "inline-flex";
       } else {
         demoLink.style.display = "none";
@@ -7904,8 +8273,10 @@
 
     const deckLink = document.getElementById("detailDeckLink");
     if (deckLink) {
-      if (proj.pitchdeck_url) {
-        deckLink.href = proj.pitchdeck_url;
+      // FE-H9: разрешаем локально загруженные презентации (/static/uploads/projects/...) и http(s) ссылки
+      const deckUrl = safeUrl(proj.pitchdeck_url, true);
+      if (deckUrl) {
+        deckLink.href = deckUrl;
         deckLink.style.display = "inline-flex";
       } else {
         deckLink.style.display = "none";
@@ -7934,11 +8305,19 @@
         `;
         document.getElementById("detailSkipBtn")?.addEventListener("click", () => {
           closeProjectDetailsModal();
-          sendProjectSwipe(proj.id, "skip", null, proj);
+          handleSwipeAction({ ...proj, is_project: true }, "skip");
         });
         document.getElementById("detailLikeBtn")?.addEventListener("click", () => {
           closeProjectDetailsModal();
-          sendProjectSwipe(proj.id, "like", null, proj);
+          handleSwipeAction({ ...proj, is_project: true }, "like");
+          if (currentProjectsView === "feed") {
+            const catCardBtn = document.querySelector(`.project-catalog-card[data-project-id="${CSS.escape(String(proj.id))}"] [data-action="apply"]`);
+            if (catCardBtn) {
+              catCardBtn.disabled = true;
+              catCardBtn.className = "btn-project-apply connected pending";
+              catCardBtn.innerHTML = "✓ Заявка отправлена";
+            }
+          }
         });
       }
     }
@@ -9684,14 +10063,20 @@
       questsList.innerHTML = premBannerHtml + questsItemsHtml;
 
       document.getElementById("btnQuestsGetPrem")?.addEventListener("click", () => {
-        switchShopTab("Catalog");
-        document.querySelector('#shopCatalogFilters [data-category="subscription"]')?.click();
+        switchShopTab("catalog");
+        document.querySelector('#shopCatalogFilters [data-filter="merch"]')?.click();
       });
 
       questsList.querySelectorAll(".btn-claim-quest").forEach((btn) => {
         btn.addEventListener("click", async () => {
+          if (btn.disabled) return;
+          btn.disabled = true;
           const key = btn.dataset.key;
-          await claimQuestReward(key);
+          try {
+            await claimQuestReward(key);
+          } finally {
+            if (document.body.contains(btn)) btn.disabled = false;
+          }
         });
       });
     }
@@ -9797,8 +10182,14 @@
 
     list.querySelectorAll(".btn-claim-perm-quest").forEach((btn) => {
       btn.addEventListener("click", async () => {
+        if (btn.disabled) return;
+        btn.disabled = true;
         const key = btn.dataset.key;
-        await claimPermanentQuestReward(key);
+        try {
+          await claimPermanentQuestReward(key);
+        } finally {
+          if (document.body.contains(btn)) btn.disabled = false;
+        }
       });
     });
   }
@@ -9853,26 +10244,13 @@
     const equippedStatusText = document.getElementById("shopEquippedStatusText");
     if (equippedCard) {
       const frameCode = ov?.equipped_frame || state.currentUser?.equipped_frame;
-      let frameClass = "frame-none";
-      let frameBadge = "✨";
-      let frameDesc = "Выберите рамку ниже, чтобы надеть её в профиль";
-
-      if (frameCode === "frame_gold") {
-        frameClass = "frame-gold";
-        frameBadge = "👑";
-        frameDesc = "Золотая рамка «Отличник» активна в ленте и профиле";
-      } else if (frameCode === "frame_headman") {
-        frameClass = "frame-headman";
-        frameBadge = "🎓";
-        frameDesc = "Сапфировая рамка «Староста» выделяет вас в анкетах";
-      } else if (frameCode === "frame_neon") {
-        frameClass = "frame-neon";
-        frameBadge = "⚡";
-        frameDesc = "Киберпанк-рамка привлекает внимание сокурсников";
-      }
+      const fm = getFrameMeta(frameCode);
+      const frameClass = fm.cls;
+      const frameBadge = fm.badge;
+      const frameDesc = fm.desc;
 
       if (frameCode) {
-        const frameTitle = ov?.equipped_frame_title || state.currentUser?.equipped_frame_title || (frameCode === 'frame_gold' ? '🥇 «Отличник»' : frameCode === 'frame_headman' ? '👔 «Староста»' : frameCode === 'frame_neon' ? '🌌 «Неон»' : 'Рамка профиля');
+        const frameTitle = ov?.equipped_frame_title || state.currentUser?.equipped_frame_title || fm.title || 'Рамка профиля';
         if (equippedStatusText) equippedStatusText.textContent = "1 слот активен";
         equippedCard.innerHTML = `
           <div class="shop-equipped-item">
@@ -9993,21 +10371,17 @@
       let iconHtml = "";
       if (isGift) {
         const imgUrl = getGiftImgUrl(it.item_code, it.image_url);
-        iconHtml = `<img src="${imgUrl}" class="tg-gift-inv-img" alt="${escapeHtml(it.title || '')}" onerror="this.onerror=null;this.parentElement.textContent='${it.icon || "🎁"}';" />`;
+        iconHtml = `<img src="${escapeHtml(imgUrl)}" class="tg-gift-inv-img" alt="${escapeHtml(it.title || '')}" data-fallback-icon="${escapeHtml(it.icon || '🎁')}" onerror="this.onerror=null;this.parentElement.textContent=this.dataset.fallbackIcon||'🎁';" />`;
       } else if (isFrame) {
-        let fClass = "frame-none";
-        let fBadge = "✨";
-        if (it.item_code === "frame_gold") { fClass = "frame-gold"; fBadge = "👑"; }
-        else if (it.item_code === "frame_headman") { fClass = "frame-headman"; fBadge = "🎓"; }
-        else if (it.item_code === "frame_neon") { fClass = "frame-neon"; fBadge = "⚡"; }
+        const fm = getFrameMeta(it.item_code);
         iconHtml = `
-          <div class="shop-frame-avatar-preview ${fClass}" style="width:38px;height:38px;" title="Примерка рамки">
-            <img src="${userAvatar}" class="shop-frame-avatar-img" alt="" onerror="this.onerror=null;this.src='/static/webapp/assets/default_avatar.jpg';" />
-            <span class="shop-frame-badge" style="width:14px;height:14px;font-size:9px;">${fBadge}</span>
+          <div class="shop-frame-avatar-preview ${fm.cls}" style="width:38px;height:38px;" title="Примерка рамки">
+            <img src="${escapeHtml(userAvatar)}" class="shop-frame-avatar-img" alt="" onerror="this.onerror=null;this.src='/static/webapp/assets/default_avatar.jpg';" />
+            <span class="shop-frame-badge" style="width:14px;height:14px;font-size:9px;">${fm.badge}</span>
           </div>
         `;
       } else {
-        iconHtml = it.icon || "⚡";
+        iconHtml = escapeHtml(it.icon || "⚡");
       }
 
       let subHtml = "";
@@ -10084,7 +10458,7 @@
         }
         renderShopInventory();
         updateStoriesRowFrame(normCode);
-        if (state.currentTab === "profile" && typeof loadProfile === "function") {
+        if (state.activeTab === "profile" && typeof loadProfile === "function") {
           loadProfile();
         }
         await loadShopData();
@@ -10178,7 +10552,7 @@
     const btnPaid = document.getElementById("btnSpinWheelPaid");
     const paidSub = document.getElementById("spinPaidSubText");
 
-    const userCredits = shopState.overview?.credits_balance || 0;
+    const userCredits = statusData.credits_balance ?? shopState.overview?.credits_balance ?? state.currentUser?.credits_balance ?? 0;
 
     if (indicator) {
       indicator.className = `fortune-status-indicator ${wheelState.canSpinFree ? "ready" : "waiting"}`;
@@ -10447,9 +10821,14 @@
     const descEl = document.getElementById("fortuneWinDesc");
     const pillEl = document.getElementById("fortuneWinRewardPill");
     if (emojiEl) {
-      if (sector?.sector_type === "gift") {
-        const giftCode = sector?.bonus_code || "gift_bear";
-        emojiEl.innerHTML = `<img src="${getGiftImgUrl(giftCode)}" class="tg-gift-win-img" alt="" onerror="this.onerror=null;this.parentElement.textContent='${sector?.sector_icon || "🧸"}';" />`;
+      const isGiftReward = (
+        sector?.reward_type === "gift_item" ||
+        sector?.sector_type === "gift" ||
+        String(sector?.sector_code || "").startsWith("gift_")
+      );
+      if (isGiftReward) {
+        const giftCode = sector?.sector_code || sector?.bonus_code || "gift_bear";
+        emojiEl.innerHTML = `<img src="${escapeHtml(getGiftImgUrl(giftCode))}" class="tg-gift-win-img" alt="" data-fallback-icon="${escapeHtml(sector?.sector_icon || '🧸')}" onerror="this.onerror=null;this.parentElement.textContent=this.dataset.fallbackIcon||'🧸';" />`;
       } else {
         emojiEl.textContent = sector?.sector_icon || "🎉";
       }
@@ -10730,7 +11109,7 @@
     if (recipient) {
       if (recRow) recRow.style.display = "flex";
       if (recSelectBox) recSelectBox.style.display = "none";
-      const photo = (recipient.photos && recipient.photos[0]) || recipient.avatar || "/static/webapp/assets/default_avatar.jpg";
+      const photo = recipient.photo_url || recipient.avatar_url || (recipient.photos && recipient.photos[0]) || recipient.avatar || DEFAULT_FALLBACK_AVATAR;
       if (recAvatar) recAvatar.src = photo;
       if (recName) recName.textContent = recipient.name || recipient.first_name || "Студент";
     } else {
@@ -10813,7 +11192,7 @@
         <div class="gift-picker-item ${isSelected ? 'selected' : ''} ${isCollectible ? 'is-collectible-picker' : ''}" data-gift-code="${g.code}" role="button" tabindex="0">
           ${isCollectible ? '<span class="picker-collectible-star">💎</span>' : ''}
           <div class="gift-picker-icon">
-            <img src="${imgUrl}" class="tg-gift-picker-img" alt="${escapeHtml(g.title)}" onerror="this.onerror=null;this.parentElement.textContent='${g.icon || "🎁"}';" />
+            <img src="${escapeHtml(imgUrl)}" class="tg-gift-picker-img" alt="${escapeHtml(g.title)}" data-fallback-icon="${escapeHtml(g.icon || '🎁')}" onerror="this.onerror=null;this.parentElement.textContent=this.dataset.fallbackIcon||'🎁';" />
           </div>
           <div class="gift-picker-name">${escapeHtml(g.title)}</div>
           <div class="gift-picker-price">${g.price_credits} 🎓</div>
@@ -10848,7 +11227,7 @@
     const btnText = document.getElementById("btnSubmitGiftText");
     if (btnIcon) {
       if (imgUrl) {
-        btnIcon.innerHTML = `<img src="${imgUrl}" class="tg-gift-btn-img" alt="" onerror="this.onerror=null;this.parentElement.textContent='${icon}';" />`;
+        btnIcon.innerHTML = `<img src="${escapeHtml(imgUrl)}" class="tg-gift-btn-img" alt="" data-fallback-icon="${escapeHtml(icon)}" onerror="this.onerror=null;this.parentElement.textContent=this.dataset.fallbackIcon||'🎁';" />`;
       } else {
         btnIcon.textContent = icon;
       }
@@ -10888,7 +11267,7 @@
       it => it.item_code === giftsState.selectedGiftCode && (it.quantity || 0) > 0
     );
     const hasInInventory = Boolean(inventoryItem);
-    const currentBal = shopState.overview?.credits_balance || 0;
+    const currentBal = shopState.overview?.credits_balance ?? state.currentUser?.credits_balance ?? 0;
 
     if (!hasInInventory && currentBal < gift.price_credits) {
       triggerHaptic("warning");
@@ -10912,7 +11291,7 @@
     const isAnonymous = Boolean(document.getElementById("giftAnonymousToggle")?.checked);
 
     showSpendConfirmModal({
-      icon: gift.emoji || "🎁",
+      icon: gift.icon || gift.emoji || "🎁",
       title: `Подарить «${gift.title}»?`,
       desc: hasInInventory
         ? `Использовать 1 предмет из инвентаря для отправки ${isAnonymous ? "анонимно" : "со своим именем"}.`
@@ -10953,8 +11332,31 @@
           if (state.currentUser) state.currentUser.credits_balance = resp.new_balance;
           updateEconomyHeaderBadges(resp.new_balance, shopState.overview?.streak_days);
         }
+        // FE-H8: если сейчас открыт чат с этим получателем — сразу добавляем подарочную карточку в чат
+        if (
+          resp.chat_message &&
+          isElementVisible(chatScreenModal) &&
+          currentChatPartner &&
+          String(currentChatPartner.id) === String(recipientId) &&
+          chatMessagesInner
+        ) {
+          const msgId = resp.chat_message.id;
+          if (!msgId || !chatMessagesInner.querySelector(`[data-msg-id="${CSS.escape(String(msgId))}"]`)) {
+            if (!chatMessagesInner.querySelector(".chat-msg-row") && !chatMessagesInner.querySelector(".chat-system-card")) {
+              chatMessagesInner.innerHTML = "";
+            }
+            chatMessagesInner.insertAdjacentHTML("beforeend", renderMessageHtml({
+              ...resp.chat_message,
+              is_mine: true,
+            }));
+            scrollChatToBottom(true);
+          }
+        }
         await loadShopData();
-        loadAndRenderProfileGifts(recipientId, false);
+        // FE-H8: обновляем полку подарков в detailsSheet только если она реально открыта для этого пользователя
+        if (isElementVisible(detailsSheetOverlay) && String(currentDetailsSheetUserId) === String(recipientId)) {
+          loadAndRenderProfileGifts(recipientId, false);
+        }
       } else {
         triggerHaptic("error");
         showAppToast(resp?.detail || resp?.message || "Не удалось отправить подарок");
@@ -11007,7 +11409,7 @@
             ${g.is_pinned ? '<span class="profile-gift-pin-badge">📌</span>' : ''}
             ${isCollectible ? '<span class="profile-gift-badge-nft">💎 NFT</span>' : ''}
             <div class="profile-gift-card-icon">
-              <img src="${imgUrl}" class="tg-gift-shelf-img" alt="${escapeHtml(g.gift_title)}" onerror="this.onerror=null;this.parentElement.textContent='${g.gift_icon || "🎁"}';" />
+              <img src="${escapeHtml(imgUrl)}" class="tg-gift-shelf-img" alt="${escapeHtml(g.gift_title)}" data-fallback-icon="${escapeHtml(g.gift_icon || '🎁')}" onerror="this.onerror=null;this.parentElement.textContent=this.dataset.fallbackIcon||'🎁';" />
             </div>
             <div class="profile-gift-card-title">${escapeHtml(g.gift_title)}</div>
             <div class="profile-gift-card-sender">${escapeHtml(g.sender_name || "От друга")}</div>
@@ -11144,12 +11546,37 @@
       await buyShopItem(boostItem.code, boostItem.title, boostItem.price_credits);
     });
 
-    // Fortune Wheel Triggers
+    // Fortune Wheel Triggers (FE-M9: платный спин всегда через подтверждение расхода)
+    const confirmPaidWheelSpin = () => {
+      const bal = shopState.overview?.credits_balance ?? state.currentUser?.credits_balance ?? 0;
+      const cost = wheelState.paidPrice || 25;
+      if (bal < cost) {
+        triggerHaptic("warning");
+        showAppToast(`Недостаточно зачётов (нужно ${cost} 🎓, у вас ${bal} 🎓)`);
+        return;
+      }
+      showSpendConfirmModal({
+        icon: "🎡",
+        title: "Крутить Колесо Фортуны?",
+        desc: `С баланса будет списано ${cost} 🎓 за дополнительный розыгрыш студенческого гранта.`,
+        cost: cost,
+        costLabel: `-${cost} 🎓`,
+        curBalanceLabel: `${bal} 🎓`,
+        remainingLabel: `${bal - cost} 🎓`,
+        submitText: `Крутить за ${cost} 🎓`,
+        onConfirm: async () => {
+          await spinFortuneWheel(true);
+        },
+      });
+    };
     document.getElementById("btnOpenFortuneWheel")?.addEventListener("click", () => openFortuneWheelModal());
     document.getElementById("closeFortuneWheelBtn")?.addEventListener("click", () => closeFortuneWheelModal());
-    document.getElementById("wheelCenterCapBtn")?.addEventListener("click", () => spinFortuneWheel(!wheelState.canSpinFree));
+    document.getElementById("wheelCenterCapBtn")?.addEventListener("click", () => {
+      if (wheelState.canSpinFree) spinFortuneWheel(false);
+      else confirmPaidWheelSpin();
+    });
     document.getElementById("btnSpinWheelFree")?.addEventListener("click", () => spinFortuneWheel(false));
-    document.getElementById("btnSpinWheelPaid")?.addEventListener("click", () => spinFortuneWheel(true));
+    document.getElementById("btnSpinWheelPaid")?.addEventListener("click", () => confirmPaidWheelSpin());
     document.getElementById("closeFortuneWinBtn")?.addEventListener("click", () => closeFortuneWinPopup());
 
     // Send Gift Triggers
@@ -11228,21 +11655,19 @@
       });
     }
 
-    // Streak Stipend Claim Button
-    document.getElementById("btnClaimDailyStreak")?.addEventListener("click", async () => {
+    // Streak Stipend Claim Button (блокируем на время запроса — FE-M9)
+    const claimStreakBtn = document.getElementById("btnClaimDailyStreak");
+    claimStreakBtn?.addEventListener("click", async () => {
+      if (claimStreakBtn.disabled) return;
+      claimStreakBtn.disabled = true;
       triggerHaptic("medium");
       try {
         const resp = await apiFetch("/api/webapp/economy/streak/claim", { method: "POST" });
         const isOk = resp && (resp.status === "ok" || resp.status === "success" || resp.ok);
         if (isOk) {
           triggerHaptic("success");
-          const btn = document.getElementById("btnClaimDailyStreak");
-          if (btn) {
-            const rect = btn.getBoundingClientRect();
-            fireRewardConfetti(rect.left + rect.width / 2, rect.top);
-          } else {
-            fireRewardConfetti();
-          }
+          const rect = claimStreakBtn.getBoundingClientRect();
+          fireRewardConfetti(rect.left + rect.width / 2, rect.top);
           showAppToast(`🔥 Стипендия получена: +${resp.reward_credits} 🎓! Серия: ${resp.new_streak || resp.streak_days} дн.`);
           await loadShopData();
         } else {
@@ -11253,6 +11678,8 @@
       } catch (e) {
         triggerHaptic("error");
         showAppToast(e.message || "Ошибка");
+      } finally {
+        claimStreakBtn.disabled = false;
       }
     });
 
@@ -11260,11 +11687,6 @@
     if (shopModal) {
       shopModal.addEventListener("click", (e) => {
         if (e.target === shopModal) closeShopModal();
-      });
-      document.addEventListener("keydown", (e) => {
-        if (e.key === "Escape" && shopModal.style.display !== "none") {
-          closeShopModal();
-        }
       });
     }
   }
@@ -11626,15 +12048,15 @@
     try {
       const res = await apiFetch("/api/webapp/streak/repair", { method: "POST" });
       if (res && res.status === "success") {
-        showToast(res.message || "🔥 Серия восстановлена!", "success");
+        showAppToast(res.message || "🔥 Серия восстановлена!");
         triggerHaptic("success");
         await loadStreakHubData(true);
       } else {
-        showToast(res?.message || res?.detail || "Ошибка восстановления серии", "error");
+        showAppToast(res?.message || res?.detail || "Ошибка восстановления серии");
         triggerHaptic("error");
       }
     } catch (e) {
-      showToast("Ошибка сети при восстановлении", "error");
+      showAppToast("Ошибка сети при восстановлении");
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -11647,15 +12069,15 @@
     try {
       const res = await apiFetch("/api/webapp/streak/freeze/buy", { method: "POST" });
       if (res && res.status === "success") {
-        showToast(res.message || "🩺 «Справка от врача» добавлена в слот защиты!", "success");
+        showAppToast(res.message || "🩺 «Справка от врача» добавлена в слот защиты!");
         triggerHaptic("success");
         await loadStreakHubData(true);
       } else {
-        showToast(res?.message || res?.detail || "Не удалось купить справку", "error");
+        showAppToast(res?.message || res?.detail || "Не удалось купить справку");
         triggerHaptic("error");
       }
     } catch (e) {
-      showToast("Ошибка сети при покупке", "error");
+      showAppToast("Ошибка сети при покупке");
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -11668,7 +12090,7 @@
         body: JSON.stringify({ milestone_day: day }),
       });
       if (res && res.status === "success") {
-        showToast(res.message || "🎉 Награда за веху получена!", "success");
+        showAppToast(res.message || "🎉 Награда за веху получена!");
         triggerHaptic("success");
         try {
           if (typeof confetti === "function") {
@@ -11681,11 +12103,11 @@
         } catch (e) {}
         await loadStreakHubData(true);
       } else {
-        showToast(res?.message || res?.detail || "Ошибка получения награды", "error");
+        showAppToast(res?.message || res?.detail || "Ошибка получения награды");
         triggerHaptic("error");
       }
     } catch (e) {
-      showToast("Ошибка соединения", "error");
+      showAppToast("Ошибка соединения");
     }
   }
 
@@ -11756,7 +12178,6 @@
     setupShopListeners();
     setupStreakListeners();
     initDesktopKeyboardNavigation();
-    loadStories();
     if (window.MAINTENANCE_DATA) {
       updateMaintenanceUI(window.MAINTENANCE_DATA);
     }

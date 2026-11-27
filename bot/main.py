@@ -3,6 +3,7 @@
 """
 import asyncio
 import logging
+import os
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
@@ -24,7 +25,33 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+_WEAK_SECRET_DEFAULTS = {
+    "",
+    "change_me",
+    "change_me_in_production",
+    "super-secret-change-in-production",
+    "secret",
+}
+
+
+def _validate_production_secret_key() -> None:
+    """Проверяет явную настройку SECRET_KEY в production при старте бота (ADM-H11)."""
+    is_dev_or_test = (
+        getattr(settings, "DEBUG", False)
+        or os.getenv("DEBUG", "false").lower() == "true"
+        or os.getenv("TESTING", "").lower() in ("1", "true")
+        or str(getattr(settings, "DATABASE_URL", "")).startswith("sqlite")
+    )
+    if is_dev_or_test:
+        return
+    env_secret = os.getenv("SECRET_KEY", "").strip()
+    if not env_secret or env_secret in _WEAK_SECRET_DEFAULTS or len(env_secret) < 16:
+        logger.critical("FATAL: SECRET_KEY must be explicitly configured (>= 16 chars) in production!")
+        raise RuntimeError("SECRET_KEY must be explicitly set to a strong persistent secret in production")
+
+
 async def main() -> None:
+    _validate_production_secret_key()
     # Синхронизируем схему базы данных (добавление новых колонок)
     from database.session import engine
     from database.migrations import ensure_database_schema
@@ -51,13 +78,13 @@ async def main() -> None:
     )
     dp = Dispatcher(storage=storage)
 
-    # Middleware (порядок важен)
-    dp.message.middleware(MaintenanceMiddleware())
-    dp.callback_query.middleware(MaintenanceMiddleware())
+    # Middleware (порядок важен: антифлуд ПЕРЕД maintenance, чтобы щит не вызывал само-DoS)
     dp.message.middleware(MediaGroupMiddleware())
     dp.message.middleware(ThrottlingMiddleware(rate_limit=1.0))
+    dp.message.middleware(MaintenanceMiddleware())
     dp.message.middleware(AuthMiddleware())
     dp.callback_query.middleware(CallbackThrottlingMiddleware(rate_limit=0.5))  # Защита кнопок от спама (#19)
+    dp.callback_query.middleware(MaintenanceMiddleware())
     dp.callback_query.middleware(AuthMiddleware())
 
     # Роутеры
@@ -109,18 +136,27 @@ async def main() -> None:
 
     logger.info("🚀 СтудМэч запущен!")
 
+    # Храним сильные ссылки на фоновые задачи (защита от GC в Python 3.12+)
+    background_tasks: set[asyncio.Task] = set()
+
+    def _spawn(coro):
+        t = asyncio.create_task(coro)
+        background_tasks.add(t)
+        t.add_done_callback(background_tasks.discard)
+        return t
+
     # Запускаем фоновую стартовую рассылку об обновлении платформы
     from bot.services.update_broadcast import run_startup_update_broadcast
-    asyncio.create_task(run_startup_update_broadcast(bot))
+    _spawn(run_startup_update_broadcast(bot))
 
     # Запускаем фоновый планировщик отложенных рассылок (каждые 30 сек)
     from bot.services.scheduler import broadcast_scheduler_loop, streak_reminders_loop
-    asyncio.create_task(broadcast_scheduler_loop(bot))
-    asyncio.create_task(streak_reminders_loop(bot))
+    _spawn(broadcast_scheduler_loop(bot))
+    _spawn(streak_reminders_loop(bot))
 
     # Запускаем фоновый мониторинг здоровья системы (раз в час)
     from bot.services.health_checker import hourly_health_monitor
-    asyncio.create_task(hourly_health_monitor(bot))
+    _spawn(hourly_health_monitor(bot))
 
     # Установка постоянной кнопки запуска WebApp в меню бота
     try:

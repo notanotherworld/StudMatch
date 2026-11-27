@@ -2,22 +2,25 @@
 Роутер Telegram Mini App (WebApp) для StudMatch.
 Полнофункциональный SPA: авторизация через initData, свайпы, мэтчи, профиль, медиа-прокси.
 """
+import asyncio
 import hmac
 import hashlib
 import json
 import logging
+import re
 from datetime import datetime, timezone, timedelta
 from typing import Optional, List, Dict, Any, Set, Tuple, Union
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, quote
 
 import os
+import aiofiles
 import aiohttp
 from fastapi import APIRouter, Request, Depends, HTTPException, Header, Response, Query, WebSocket, WebSocketDisconnect, File, UploadFile, Form
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse, Response, FileResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, field_validator, Field
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, and_, or_, desc, func
+from sqlalchemy import select, and_, or_, desc, func, case
 from sqlalchemy.orm import selectinload
 
 import html
@@ -44,12 +47,13 @@ from database.crud import (
     create_project, get_project, get_user_projects, update_project, delete_project,
     get_projects_feed, get_project_candidates, founder_swipe_candidate,
     record_user_daily_activity, get_streak_hub_data, repair_broken_streak,
-    buy_streak_freeze, claim_streak_milestone,
+    buy_streak_freeze, claim_streak_milestone, track_daily_quest_event,
 )
 from bot.services.economy_service import get_frame_title
 
 logger = logging.getLogger(__name__)
 _DEBUG = getattr(settings, "DEBUG", False) or os.getenv("DEBUG", "false").lower() == "true"
+_bg_tasks: Set[asyncio.Task] = set()
 
 router = APIRouter()
 templates = Jinja2Templates(directory="web/templates")
@@ -222,7 +226,7 @@ async def check_webapp_rate_limit(
             rkey = f"ratelimit:webapp:{user_id}:{action}"
             pipe = redis.pipeline()
             pipe.zremrangebyscore(rkey, 0, now - window_seconds)
-            pipe.zadd(rkey, {f"{now}": now})
+            pipe.zadd(rkey, {f"{now}:{uuid.uuid4().hex[:8]}": now})
             pipe.zcard(rkey)
             pipe.expire(rkey, int(window_seconds) + 3)
             results = await pipe.execute()
@@ -338,6 +342,9 @@ async def webapp_auth(
     from database.crud import get_or_create_user
     user = await get_or_create_user(db, user_id=user_id, tg_username=tg_username)
 
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="Аккаунт заблокирован администрацией.")
+
     now = datetime.now(timezone.utc)
     # Промо-акция: 2 месяца (60 дней) бесплатного Премиума всем новым пользователям до 10 октября 2026
     promo_until = datetime(2026, 10, 10, 23, 59, 59, tzinfo=timezone.utc)
@@ -364,6 +371,10 @@ async def webapp_auth(
         secure=True,
     )
 
+    # Загружаем профиль с eager loading для защиты от MissingGreenlet
+    user_loaded = await get_user(db, user.id)
+    if user_loaded:
+        user = user_loaded
     profile = user.profile
     photo_urls = []
     if profile:
@@ -398,6 +409,7 @@ async def webapp_auth(
             "is_verified": user.is_verified,
             "superlike_balance": user.superlike_balance,
             "credits_balance": user.credits_balance or 0,
+            "streak_days": user.streak_days or 0,
             "equipped_frame": user.equipped_frame,
             "equipped_frame_title": get_frame_title(user.equipped_frame),
             "mode": user.mode.value if user.mode else "dating",
@@ -577,6 +589,25 @@ async def webapp_swipe(
     user_mode = getattr(student, "mode", ModeEnum.dating) or ModeEnum.dating
     student_id = student.id
 
+    if payload.target_id == student_id:
+        raise HTTPException(status_code=400, detail="Нельзя свайпать самого себя")
+
+    # Проверяем существующий свайп ДО списания суперлайка и трекинга дейликов (API-H8, API-C2)
+    existing_swipe = await db.scalar(
+        select(Swipe)
+        .where(
+            and_(
+                Swipe.from_user_id == student_id,
+                Swipe.to_user_id == payload.target_id,
+                Swipe.mode == user_mode,
+                Swipe.to_project_id.is_(None),
+            )
+        )
+        .limit(1)
+    )
+    if existing_swipe and action == SwipeAction.superlike and existing_swipe.action == SwipeAction.superlike:
+        raise HTTPException(status_code=400, detail="Ты уже отправил(а) суперлайк этому пользователю")
+
     # Проверка баланса суперлайков
     if action == SwipeAction.superlike:
         if current_superlike_balance <= 0:
@@ -601,6 +632,15 @@ async def webapp_swipe(
         mode=user_mode,
         comment=swipe_comment,
     )
+
+    # API-C2: Трекинг ежедневных заданий в WebApp (только для новых свайпов)
+    if existing_swipe is None:
+        try:
+            await track_daily_quest_event(db, student_id, "swipes_15")
+            if action in (SwipeAction.like, SwipeAction.superlike):
+                await track_daily_quest_event(db, student_id, "likes_5")
+        except Exception as qe:
+            logger.debug(f"Failed to track daily swipe quest: {qe}")
 
     match_data = None
     if is_match:
@@ -629,6 +669,7 @@ async def webapp_swipe(
             }
 
             # Отправка Telegram-уведомления партнеру в фоновом режиме без раскрытия Telegram
+            bot = None
             try:
                 from aiogram import Bot
                 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
@@ -649,9 +690,11 @@ async def webapp_swipe(
                     parse_mode="HTML",
                     reply_markup=kb,
                 )
-                await bot.session.close()
             except Exception as e:
                 logger.warning(f"Failed to notify match partner via bot: {e}")
+            finally:
+                if bot is not None:
+                    await bot.session.close()
 
     # Регистрируем активность для стрика (5 свайпов продлевают стрик)
     streak_event = await record_user_daily_activity(db, student_id, action_type="swipe")
@@ -736,6 +779,7 @@ async def notify_partner_about_message(
 
     _chat_notify_timestamps[cache_key] = now
 
+    bot = None
     try:
         from aiogram import Bot
         from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
@@ -756,9 +800,11 @@ async def notify_partner_about_message(
             parse_mode="HTML",
             reply_markup=kb,
         )
-        await bot.session.close()
     except Exception as e:
         logger.warning(f"Failed to send chat bot notification to {recipient_id}: {e}")
+    finally:
+        if bot is not None:
+            await bot.session.close()
 
 
 @router.get("/api/webapp/matches")
@@ -1055,6 +1101,12 @@ async def webapp_send_message(
 
     msg = await create_chat_message(db, match_uuid, student.id, text, msg_type="text")
 
+    # API-C2: Трекинг ежедневного задания "Написать в чат"
+    try:
+        await track_daily_quest_event(db, student.id, "chat_1")
+    except Exception as qe:
+        logger.debug(f"Failed to track daily chat quest: {qe}")
+
     # Транслируем новое сообщение через WebSocket
     msg_data = {
         "id": str(msg.id),
@@ -1119,6 +1171,7 @@ async def webapp_request_telegram(
             msg_type="tg_approved",
         )
         # Уведомляем обоих участников через бота о разблокировке Telegram!
+        bot = None
         try:
             from aiogram import Bot
             from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
@@ -1126,7 +1179,7 @@ async def webapp_request_telegram(
 
             # Уведомляем собеседника
             if student.tg_username:
-                clean_my_tg = student.tg_username.lstrip("@")
+                clean_my_tg = student.tg_username.lstrip("@").strip()
                 kb_partner = InlineKeyboardMarkup(inline_keyboard=[[
                     InlineKeyboardButton(text="💬 Написать в Telegram", url=f"https://t.me/{clean_my_tg}")
                 ]])
@@ -1135,7 +1188,7 @@ async def webapp_request_telegram(
                     text=(
                         f"🎉 <b>Взаимное согласие получено!</b>\n\n"
                         f"Вы с <b>{html.escape(student_name)}</b> открыли контакты в Telegram!\n"
-                        f"Telegram: <b>@{clean_my_tg}</b>"
+                        f"Telegram: <b>@{html.escape(clean_my_tg)}</b>"
                     ),
                     parse_mode="HTML",
                     reply_markup=kb_partner,
@@ -1143,7 +1196,7 @@ async def webapp_request_telegram(
 
             # Уведомляем инициатора
             if partner.tg_username:
-                clean_partner_tg = partner.tg_username.lstrip("@")
+                clean_partner_tg = partner.tg_username.lstrip("@").strip()
                 kb_me = InlineKeyboardMarkup(inline_keyboard=[[
                     InlineKeyboardButton(text="💬 Написать в Telegram", url=f"https://t.me/{clean_partner_tg}")
                 ]])
@@ -1152,18 +1205,20 @@ async def webapp_request_telegram(
                     text=(
                         f"🎉 <b>Взаимное согласие получено!</b>\n\n"
                         f"Вы с <b>{html.escape(partner_name)}</b> открыли контакты в Telegram!\n"
-                        f"Telegram: <b>@{clean_partner_tg}</b>"
+                        f"Telegram: <b>@{html.escape(clean_partner_tg)}</b>"
                     ),
                     parse_mode="HTML",
                     reply_markup=kb_me,
                 )
-            await bot.session.close()
         except Exception as e:
             logger.warning(f"Failed to send unlock bot notifications: {e}")
+        finally:
+            if bot is not None:
+                await bot.session.close()
     else:
         sys_msg = await create_chat_message(
             db, match_uuid, student.id,
-            f"✨ {html.escape(student_name)} предлагает перейти в Telegram! Нажми кнопку выше, чтобы открыть контакты взаимно.",
+            f"✨ {student_name} предлагает перейти в Telegram! Нажми кнопку выше, чтобы открыть контакты взаимно.",
             msg_type="tg_request",
         )
 
@@ -1237,21 +1292,37 @@ async def webapp_report_from_chat(
 
     partner_id = match.user2_id if match.user1_id == student.id else match.user1_id
 
-    # Фиксируем жалобу
+    # Фиксируем жалобу (без краша на повторной жалобе — API-H5)
     report_reason = f"[Чат {match_id}] {payload.reason}"
     if payload.details:
         report_reason += f": {payload.details}"
 
-    db.add(
-        Report(
-            id=uuid.uuid4(),
-            reporter_id=student.id,
-            reported_id=partner_id,
-            reason=report_reason[:500],
-            status=ReportStatus.pending,
-        )
+    from sqlalchemy.exc import IntegrityError
+    existing_rep = await db.scalar(
+        select(Report)
+        .where(and_(Report.reporter_id == student.id, Report.reported_id == partner_id))
+        .limit(1)
     )
-    await db.commit()
+    if existing_rep:
+        existing_rep.reason = report_reason[:500]
+        existing_rep.status = ReportStatus.pending
+        await db.commit()
+    else:
+        try:
+            async with db.begin_nested():
+                db.add(
+                    Report(
+                        id=uuid.uuid4(),
+                        reporter_id=student.id,
+                        reported_id=partner_id,
+                        reason=report_reason[:500],
+                        status=ReportStatus.pending,
+                    )
+                )
+                await db.flush()
+            await db.commit()
+        except IntegrityError:
+            await db.rollback()
 
     # Удаляем мэтч
     await delete_match_by_id(db, match_uuid, student.id)
@@ -1318,6 +1389,10 @@ async def websocket_chat_endpoint(websocket: WebSocket, match_id: str):
         return
 
     async with AsyncSessionLocal() as db:
+        ws_user = await get_user(db, user_id)
+        if not ws_user or not ws_user.is_active:
+            await websocket.close(code=1008)
+            return
         match = await get_match_by_id(db, match_uuid)
         if not match or user_id not in (match.user1_id, match.user2_id):
             await websocket.close(code=1008)
@@ -1397,17 +1472,22 @@ async def webapp_incoming_likes(
             superlikes_count += 1
 
         is_unlocked = is_prem or (c.id in unlocked_ids)
+        # BUG-08 FIX: Надежное серверное маскирование для пользователей без разблокировки/Premium
+        masked_name = (p.name if (p and p.name) else "Студент") if is_unlocked else "Студент"
+        masked_uni = (c.university.short_name if c.university else (c.university.name if c.university else "")) if is_unlocked else "Вуз скрыт 🎓"
+        masked_photo = (resolve_photo_url(first_p) or DEFAULT_FALLBACK_AVATAR) if is_unlocked else "/static/webapp/assets/default_avatar.jpg"
+
         likes_list.append({
             "user_id": c.id,
-            "name": p.name if (p and p.name) else "Студент",
-            "age": p.age if p else None,
-            "year": p.year if p else None,
-            "university": c.university.short_name if c.university else (c.university.name if c.university else ""),
-            "major": p.major if p else None,
-            "faculty": getattr(p, "faculty", None),
-            "is_verified": bool(c.is_verified),
-            "is_premium": bool(c.is_premium),
-            "photo_url": resolve_photo_url(first_p) or DEFAULT_FALLBACK_AVATAR,
+            "name": masked_name,
+            "age": p.age if (p and is_unlocked) else None,
+            "year": p.year if (p and is_unlocked) else None,
+            "university": masked_uni,
+            "major": p.major if (p and is_unlocked) else None,
+            "faculty": getattr(p, "faculty", None) if is_unlocked else None,
+            "is_verified": bool(c.is_verified) if is_unlocked else False,
+            "is_premium": bool(c.is_premium) if is_unlocked else False,
+            "photo_url": masked_photo,
             "is_superlike": is_super,
             "comment": lk.comment if is_unlocked else (lk.comment[:12] + "..." if lk.comment else None),
             "has_comment": bool(lk.comment),
@@ -1433,19 +1513,42 @@ async def webapp_incoming_likes_unlock(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Разблокировка конкретной входящей симпатии за 50 зачётов.
+    Разблокировка конкретной входящей симпатии за 50 зачётов (с блокировкой и проверкой реального лайка).
     """
+    await check_webapp_rate_limit(student.id, "like_unlock", limit=2, window_seconds=2.0)
+
     target_id = payload.target_user_id
     if target_id == student.id:
         raise HTTPException(status_code=400, detail="Нельзя разблокировать самого себя")
 
-    is_prem = bool(student.is_premium)
-    if is_prem:
+    # Проверяем, что реальный входящий лайк от target_id к student.id существует (API-H4)
+    incoming_exists = await db.scalar(
+        select(Swipe.id)
+        .where(
+            and_(
+                Swipe.from_user_id == target_id,
+                Swipe.to_user_id == student.id,
+                Swipe.action.in_([SwipeAction.like, SwipeAction.superlike]),
+            )
+        )
+        .limit(1)
+    )
+    if not incoming_exists:
+        raise HTTPException(status_code=404, detail="Входящая симпатия не найдена")
+
+    # Атомарная блокировка пользователя для защиты от двойного списания (API-H4)
+    locked_user = (
+        await db.execute(select(User).where(User.id == student.id).with_for_update())
+    ).scalar_one_or_none()
+    if not locked_user or not locked_user.is_active:
+        raise HTTPException(status_code=403, detail="Аккаунт недоступен")
+
+    if bool(locked_user.is_premium):
         return {
             "status": "ok",
             "is_unlocked": True,
             "message": "У вас активен Премиум!",
-            "credits_balance": getattr(student, "credits_balance", 0) or 0,
+            "credits_balance": locked_user.credits_balance or 0,
             "target_user_id": target_id,
         }
 
@@ -1455,7 +1558,7 @@ async def webapp_incoming_likes_unlock(
             "status": "ok",
             "is_unlocked": True,
             "message": "Уже разблокировано",
-            "credits_balance": getattr(student, "credits_balance", 0) or 0,
+            "credits_balance": locked_user.credits_balance or 0,
             "target_user_id": target_id,
         }
 
@@ -1467,13 +1570,16 @@ async def webapp_incoming_likes_unlock(
         tx_type="like_unlock",
         description="Разблокировка входящей симпатии",
         reference_id=str(target_id),
+        auto_commit=False,
     )
     if not ok:
+        await db.rollback()
         raise HTTPException(
             status_code=400,
             detail=f"Недостаточно зачётов (требуется {COST} 🎓, у вас {new_balance})"
         )
 
+    await db.commit()
     return {
         "status": "ok",
         "is_unlocked": True,
@@ -1650,6 +1756,8 @@ async def webapp_stories(
             and_(
                 User.id != student.id,
                 User.is_active.is_(True),
+                Profile.is_visible.is_(True),
+                Profile.is_complete.is_(True),
                 User.premium_until.isnot(None),
                 User.premium_until > now,
             )
@@ -1671,6 +1779,8 @@ async def webapp_stories(
                 and_(
                     User.id.notin_(existing_ids),
                     User.is_active.is_(True),
+                    Profile.is_visible.is_(True),
+                    Profile.is_complete.is_(True),
                 )
             )
             .order_by(desc(User.last_active_at), desc(User.created_at))
@@ -1849,6 +1959,7 @@ async def webapp_profile(
             "rating_score": round(p.rating_score or 0.0, 1) if p else 0.0,
             "is_superadmin": is_superadmin,
             "credits_balance": student.credits_balance or 0,
+            "streak_days": student.streak_days or 0,
             "equipped_frame": student.equipped_frame,
             "equipped_frame_title": get_frame_title(student.equipped_frame),
             "rewind_count": rewind_count,
@@ -1992,8 +2103,8 @@ async def webapp_update_profile(
         p.career_custom_skills = body.career_custom_skills.strip()[:500]
     if body.career_work_format is not None:
         p.career_work_format = body.career_work_format.strip()[:100]
-    if body.career_portfolio_url is not None:
-        p.career_portfolio_url = body.career_portfolio_url.strip()[:500]
+    if "career_portfolio_url" in body.model_fields_set:
+        p.career_portfolio_url = body.career_portfolio_url.strip()[:500] if body.career_portfolio_url else None
 
     if p.career_goal or p.career_custom_skills:
         p.career_is_complete = True
@@ -2357,6 +2468,7 @@ async def webapp_send_rating(
             raise HTTPException(status_code=400, detail="Не удалось отправить рейтинг")
 
     # Отправляем уведомление получателю в Telegram
+    bot = None
     try:
         from aiogram import Bot
         bot = Bot(token=settings.BOT_TOKEN)
@@ -2366,9 +2478,11 @@ async def webapp_send_rating(
             text=f"⭐ <b>{sender_name}</b> отправил(а) тебе суперлайк (+1 к рейтингу)!",
             parse_mode="HTML",
         )
-        await bot.session.close()
     except Exception as e:
         logger.warning(f"Failed to notify recipient of superlike rating gift: {e}")
+    finally:
+        if bot is not None:
+            await bot.session.close()
 
     return {
         "status": "ok",
@@ -2409,8 +2523,8 @@ async def webapp_update_career_profile(
         p.career_goal = payload.career_goal.strip()
     if payload.career_custom_skills is not None:
         p.career_custom_skills = payload.career_custom_skills.strip()
-    if payload.career_portfolio_url is not None:
-        p.career_portfolio_url = payload.career_portfolio_url.strip()
+    if "career_portfolio_url" in payload.model_fields_set:
+        p.career_portfolio_url = payload.career_portfolio_url.strip() if payload.career_portfolio_url else None
     if payload.career_work_format is not None:
         p.career_work_format = payload.career_work_format.strip()
     if payload.career_avatar_file_id is not None:
@@ -2452,12 +2566,13 @@ async def webapp_career_feed(
 
     query = (
         select(User)
-        .options(selectinload(User.profile), selectinload(User.university))
+        .options(selectinload(User.profile), selectinload(User.university), selectinload(User.privacy))
         .join(Profile, Profile.user_id == User.id)
         .where(
             and_(
                 User.id != student.id,
                 User.is_active.is_(True),
+                Profile.is_visible.is_(True),
                 or_(
                     Profile.career_is_complete.is_(True),
                     Profile.career_custom_skills.isnot(None),
@@ -2506,10 +2621,19 @@ async def webapp_career_feed(
     if work_format and work_format != "all":
         query = query.where(Profile.career_work_format.ilike(f"%{work_format}%"))
 
-    # Сортировка: сначала премиум, затем буст, затем рейтинг
+    # Сортировка: сначала активный премиум, затем активный буст, затем рейтинг (API-M2)
+    now = datetime.now(timezone.utc)
+    is_prem_expr = case(
+        (and_(User.premium_until.is_not(None), User.premium_until > now), 1),
+        else_=0,
+    )
+    is_boost_expr = case(
+        (and_(User.boost_until.is_not(None), User.boost_until > now), 1),
+        else_=0,
+    )
     query = query.order_by(
-        User.premium_until.desc().nullslast(),
-        User.boost_until.desc().nullslast(),
+        is_prem_expr.desc(),
+        is_boost_expr.desc(),
         Profile.rating_score.desc().nullslast(),
         User.created_at.desc(),
     ).limit(35)
@@ -2640,12 +2764,28 @@ class ProjectCreateRequest(BaseModel):
             return [str(r).strip() for r in v if str(r).strip()]
         return []
 
-    @field_validator("demo_url", "pitchdeck_url", "cover_url", "conditions", mode="before")
+    @field_validator("cover_url", "conditions", mode="before")
     @classmethod
     def clean_empty_strings(cls, v):
         if isinstance(v, str) and not v.strip():
             return None
         return v
+
+    @field_validator("demo_url", "pitchdeck_url", mode="before")
+    @classmethod
+    def validate_project_links(cls, v):
+        if not v or not isinstance(v, str) or not v.strip():
+            return None
+        v = v.strip()
+        lower = v.lower()
+        if lower.startswith(("javascript:", "data:", "vbscript:", "file:", "blob:")):
+            raise HTTPException(status_code=400, detail="Недопустимый формат ссылки (разрешены только http:// и https://)")
+        # Разрешаем внутренние загруженные презентации/файлы проектов (API-H6)
+        if v.startswith("/static/uploads/projects/") and ".." not in v and not any(ch.isspace() for ch in v):
+            return v[:500]
+        if not (lower.startswith("http://") or lower.startswith("https://")):
+            v = f"https://{v}"
+        return v[:500]
 
 
 class ProjectSwipeRequest(BaseModel):
@@ -2798,6 +2938,18 @@ async def webapp_projects_swipe(
     }
     action = action_map.get(payload.action.lower(), SwipeAction.skip)
 
+    existing_proj_swipe = await db.scalar(
+        select(Swipe.id)
+        .where(
+            and_(
+                Swipe.from_user_id == student.id,
+                Swipe.to_project_id == p_uuid,
+                Swipe.mode == ModeEnum.projects,
+            )
+        )
+        .limit(1)
+    )
+
     await create_swipe(
         db,
         from_id=student.id,
@@ -2807,6 +2959,14 @@ async def webapp_projects_swipe(
         comment=payload.comment,
         to_project_id=p_uuid,
     )
+
+    if existing_proj_swipe is None:
+        try:
+            await track_daily_quest_event(db, student.id, "swipes_15")
+            if action in (SwipeAction.like, SwipeAction.superlike):
+                await track_daily_quest_event(db, student.id, "likes_5")
+        except Exception as qe:
+            logger.debug(f"Failed to track project swipe daily quest: {qe}")
 
     if action in (SwipeAction.like, SwipeAction.superlike):
         cand_name = student.profile.name if student.profile and student.profile.name else "Студент"
@@ -2818,13 +2978,16 @@ async def webapp_projects_swipe(
             f"хочет присоединиться к вашей команде.{note}\n\n"
             f"👉 Откройте раздел «Мои проекты» в WebApp или боте, чтобы посмотреть анкету и принять отклик!"
         )
+        bot = None
         try:
             from aiogram import Bot
             bot = Bot(token=settings.BOT_TOKEN)
             await bot.send_message(project.user_id, msg, parse_mode="HTML")
-            await bot.session.close()
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(f"Failed to notify founder of project swipe: {e}")
+        finally:
+            if bot is not None:
+                await bot.session.close()
 
     return {"status": "ok", "action": action.value}
 
@@ -2942,14 +3105,39 @@ async def webapp_upload_project_deck(
     file: UploadFile = File(...),
     student: User = Depends(get_current_student),
 ):
-    """Загрузка PDF-питчдека или презентации для проекта."""
+    """Загрузка PDF-питчдека или презентации для проекта (чанками + проверка magic bytes)."""
     raw_ext = file.filename.rsplit(".", 1)[-1].lower() if file.filename and "." in file.filename else "pdf"
     if raw_ext not in ("pdf", "png", "jpg", "jpeg"):
         raise HTTPException(status_code=400, detail="Поддерживаются форматы PDF, PNG, JPG")
 
-    file_bytes = await file.read()
-    if len(file_bytes) > 20 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="Максимальный размер файла — 20 МБ")
+    max_deck_bytes = 20 * 1024 * 1024
+    chunks = []
+    total_size = 0
+    while True:
+        chunk = await file.read(64 * 1024)
+        if not chunk:
+            break
+        total_size += len(chunk)
+        if total_size > max_deck_bytes:
+            raise HTTPException(status_code=400, detail="Максимальный размер файла — 20 МБ")
+        chunks.append(chunk)
+
+    if total_size == 0:
+        raise HTTPException(status_code=400, detail="Пустой файл")
+
+    file_bytes = b"".join(chunks)
+
+    # Проверка magic bytes (API-H6)
+    is_valid_magic = False
+    if raw_ext == "pdf":
+        is_valid_magic = file_bytes[:5] == b"%PDF-"
+    elif raw_ext == "png":
+        is_valid_magic = file_bytes[:8] == b"\x89PNG\r\n\x1a\n"
+    elif raw_ext in ("jpg", "jpeg"):
+        is_valid_magic = file_bytes[:3] == b"\xff\xd8\xff"
+
+    if not is_valid_magic:
+        raise HTTPException(status_code=400, detail="Содержимое файла не соответствует формату PDF, PNG или JPG")
 
     try:
         from bot.utils.minio_client import upload_document
@@ -2961,8 +3149,8 @@ async def webapp_upload_project_deck(
         os.makedirs(local_dir, exist_ok=True)
         fname = f"{student.id}_{uuid.uuid4().hex[:8]}.{raw_ext}"
         local_path = os.path.join(local_dir, fname)
-        with open(local_path, "wb") as f:
-            f.write(file_bytes)
+        async with aiofiles.open(local_path, "wb") as f:
+            await f.write(file_bytes)
         return {"status": "ok", "url": f"/static/uploads/projects/{fname}"}
 
 
@@ -2988,15 +3176,31 @@ async def webapp_get_project_candidates(
         p = cand_user.profile
         if not p:
             continue
+        cand_privacy = await get_or_create_user_privacy(db, cand_user.id)
+        hide_age = bool(getattr(cand_privacy, "hide_age", False))
+        hide_course = bool(getattr(cand_privacy, "hide_course", False))
+        priv_photos_set = set(cand_privacy.private_photos or [])
+
         c_photos = list(p.photos) if p.photos else ([p.avatar_file_id] if p.avatar_file_id else [])
-        photo_urls = [resolve_photo_url(pid) for pid in c_photos if resolve_photo_url(pid)] or [DEFAULT_FALLBACK_AVATAR]
+        photo_urls = []
+        for idx, pid in enumerate(c_photos):
+            u_url = resolve_photo_url(pid)
+            if not u_url:
+                continue
+            if idx > 0 and str(pid).strip() in priv_photos_set:
+                continue
+            photo_urls.append(u_url)
+        if not photo_urls:
+            photo_urls = [DEFAULT_FALLBACK_AVATAR]
         uni_name = (cand_user.university.short_name or cand_user.university.name) if cand_user.university else ""
 
         data.append({
             "user_id": cand_user.id,
             "name": p.name or "Студент",
-            "age": p.age,
-            "year": p.year,
+            "age": None if hide_age else p.age,
+            "year": None if hide_course else p.year,
+            "hide_age": hide_age,
+            "hide_course": hide_course,
             "major": p.major or "",
             "university": uni_name,
             "avatar_url": photo_urls[0],
@@ -3046,11 +3250,11 @@ async def webapp_founder_swipe_candidate(
 
     match_id_str = None
     if is_match:
-        m = await get_match_between_users(db, student.id, cand_id, ModeEnum.projects)
+        m = await get_match_between_users(db, student.id, cand_id, ModeEnum.projects, project_id=p_uuid)
         if m:
             match_id_str = str(m.id)
 
-        # Уведомление кандидату в Telegram с кнопками
+        # Уведомление кандидату в Telegram с кнопками (FE-H1: startapp=chat_{match_id_str})
         cand = await get_user(db, cand_id)
         founder_name = student.profile.name if student.profile and student.profile.name else "Фаундер"
         if cand:
@@ -3059,24 +3263,29 @@ async def webapp_founder_swipe_candidate(
                 f"Фаундер <b>{html.escape(founder_name)}</b> ответил взаимностью на ваш отклик.\n"
                 f"Чат команды уже открыт в WebApp СтудМэч! 🚀"
             )
+            bot = None
             try:
                 from aiogram import Bot
                 from aiogram.utils.keyboard import InlineKeyboardBuilder
                 from aiogram.types import WebAppInfo
                 bot = Bot(token=settings.BOT_TOKEN)
                 kb_builder = InlineKeyboardBuilder()
-                if student.tg_username:
-                    clean_u = student.tg_username.lstrip("@")
-                    kb_builder.button(text=f"✈️ Telegram фаундера (@{clean_u})", url=f"https://t.me/{clean_u}")
+                if m and m.is_tg_unlocked and student.tg_username:
+                    clean_u = student.tg_username.lstrip("@").strip()
+                    if clean_u and not any(ch.isspace() for ch in clean_u):
+                        kb_builder.button(text=f"✈️ Telegram фаундера (@{clean_u})", url=f"https://t.me/{clean_u}")
+                chat_url = f"{settings.webapp_url}?startapp=chat_{match_id_str}" if match_id_str else settings.webapp_url
                 kb_builder.button(
                     text="💬 Открыть чат в приложении",
-                    web_app=WebAppInfo(url=f"{settings.webapp_url}?startapp=chat_{student.id}")
+                    web_app=WebAppInfo(url=chat_url)
                 )
                 kb_builder.adjust(1)
                 await bot.send_message(cand.id, msg, parse_mode="HTML", reply_markup=kb_builder.as_markup())
-                await bot.session.close()
             except Exception as e:
                 logger.warning(f"Failed to send candidate acceptance message: {e}")
+            finally:
+                if bot is not None:
+                    await bot.session.close()
 
     return {
         "status": "ok",
@@ -3256,43 +3465,49 @@ async def webapp_get_user_details(
     if not target or not target.is_active:
         raise HTTPException(status_code=404, detail="Пользователь не найден")
 
+    # BUG-08 FIX: Защита от прямого обхода пейвола через GET /api/webapp/user/{user_id}
+    # Если запрашивается профиль пользователя, который поставил студенту лайк, но студент еще не разблокировал
+    # симпатию и не имеет Premium, блокируем прямой просмотр детального профиля
+    if target.id != student.id and not getattr(student, "is_premium", False):
+        from database.models import Match, Swipe, SwipeAction
+        # Проверяем наличие взаимного мэтча
+        m_check = await db.execute(
+            select(Match.id).where(
+                or_(
+                    and_(Match.user1_id == student.id, Match.user2_id == target.id),
+                    and_(Match.user1_id == target.id, Match.user2_id == student.id),
+                )
+            ).limit(1)
+        )
+        if not m_check.scalar_one_or_none():
+            # Проверяем, есть ли входящий лайк
+            in_like = await db.execute(
+                select(Swipe.id).where(
+                    Swipe.from_user_id == target.id,
+                    Swipe.to_user_id == student.id,
+                    Swipe.action.in_([SwipeAction.like, SwipeAction.superlike]),
+                ).limit(1)
+            )
+            if in_like.scalar_one_or_none():
+                # Проверяем, разблокирован ли он
+                unlocked_ids = await get_unlocked_like_target_ids(db, student.id)
+                if target.id not in unlocked_ids:
+                    # Проверяем, свайпал ли студент в ответ
+                    my_swipe = await db.execute(
+                        select(Swipe.id).where(
+                            Swipe.from_user_id == student.id,
+                            Swipe.to_user_id == target.id,
+                        ).limit(1)
+                    )
+                    if not my_swipe.scalar_one_or_none():
+                        raise HTTPException(
+                            status_code=403,
+                            detail="Анкета заблокирована. Разблокируйте входящую симпатию за 50 зачётов или оформите Premium."
+                        )
+
     p = target.profile
     if not p:
         p = await get_profile(db, target.id)
-
-    raw_photos = p.photos if p else None
-    if isinstance(raw_photos, str):
-        try:
-            import json
-            parsed = json.loads(raw_photos)
-            photos = list(parsed) if isinstance(parsed, (list, tuple)) else [parsed]
-        except Exception:
-            photos = [raw_photos]
-    elif isinstance(raw_photos, (list, tuple)):
-        photos = list(raw_photos)
-    elif p and p.avatar_file_id:
-        photos = [p.avatar_file_id]
-    else:
-        photos = []
-    photos = [x for x in photos if x]
-
-    career_avatar_url = resolve_photo_url(p.career_avatar_file_id) if (p and p.career_avatar_file_id) else None
-    career_photos = [career_avatar_url] if career_avatar_url else [resolve_photo_url(x) for x in photos if resolve_photo_url(x)]
-    career_photos = [u for u in career_photos if u]
-    if not career_photos:
-        career_photos = [DEFAULT_FALLBACK_AVATAR]
-
-    tags = []
-    tag_ids = p.interest_ids if (p and p.interest_ids) else []
-    if isinstance(tag_ids, str):
-        try:
-            tag_ids = json.loads(tag_ids)
-        except Exception:
-            tag_ids = []
-    if tag_ids:
-        tag_res = await db.execute(select(InterestTag).where(InterestTag.id.in_(tag_ids)))
-        for t in tag_res.scalars().all():
-            tags.append({"id": t.id, "name": t.name, "emoji": t.emoji})
 
     # Проверяем обоюдное открытие контактов и наличие мэтча
     is_me = (student.id == target.id)
@@ -3311,6 +3526,38 @@ async def webapp_get_user_details(
             match_id = str(m.id)
             if m.is_tg_unlocked:
                 is_tg_unlocked = True
+
+    # API-H2: скрытый профиль недоступен по прямому ID, если это не сам пользователь и нет взаимного мэтча
+    if not is_me and not has_match and (not p or not p.is_visible):
+        raise HTTPException(status_code=404, detail="Анкета скрыта или не найдена")
+
+    raw_photos = p.photos if p else None
+    if isinstance(raw_photos, str):
+        try:
+            import json
+            parsed = json.loads(raw_photos)
+            photos = list(parsed) if isinstance(parsed, (list, tuple)) else [parsed]
+        except Exception:
+            photos = [raw_photos]
+    elif isinstance(raw_photos, (list, tuple)):
+        photos = list(raw_photos)
+    elif p and p.avatar_file_id:
+        photos = [p.avatar_file_id]
+    else:
+        photos = []
+    photos = [x for x in photos if x]
+
+    tags = []
+    tag_ids = p.interest_ids if (p and p.interest_ids) else []
+    if isinstance(tag_ids, str):
+        try:
+            tag_ids = json.loads(tag_ids)
+        except Exception:
+            tag_ids = []
+    if tag_ids:
+        tag_res = await db.execute(select(InterestTag).where(InterestTag.id.in_(tag_ids)))
+        for t in tag_res.scalars().all():
+            tags.append({"id": t.id, "name": t.name, "emoji": t.emoji})
 
     target_privacy = target.privacy if (target and "privacy" in target.__dict__) else None
     if not target_privacy and target:
@@ -3336,6 +3583,17 @@ async def webapp_get_user_details(
     if not photos_meta:
         photos_meta = [{"id": "fallback", "url": DEFAULT_FALLBACK_AVATAR, "is_main": True, "is_private": False}]
     photo_urls = [pm["url"] for pm in photos_meta]
+
+    # API-C3: career_photos формируются только из career_avatar_url или НЕ-приватных фото!
+    career_avatar_url = resolve_photo_url(p.career_avatar_file_id) if (p and p.career_avatar_file_id) else None
+    career_photos = (
+        [career_avatar_url]
+        if career_avatar_url
+        else [pm["url"] for pm in photos_meta if not pm["is_private"]]
+    )
+    career_photos = [u for u in career_photos if u]
+    if not career_photos:
+        career_photos = [DEFAULT_FALLBACK_AVATAR]
 
     msg_perm = target_privacy.message_permission or "matches"
     can_send_message = True
@@ -3386,6 +3644,10 @@ async def webapp_get_user_details(
             "career_custom_skills": p.career_custom_skills if p else None,
             "career_portfolio_url": p.career_portfolio_url if p else None,
             "career_work_format": p.career_work_format if p else None,
+            # Проектные параметры (API-H2 / FE-M4)
+            "project_role": p.project_role if p else None,
+            "project_skills": p.project_skills if p else None,
+            "project_bio": p.project_bio if p else None,
         }
     }
 
@@ -3422,7 +3684,7 @@ async def webapp_get_hall_of_fame(
     query = (
         select(Profile, User)
         .join(User, Profile.user_id == User.id)
-        .options(selectinload(User.university))
+        .options(selectinload(User.university), selectinload(User.privacy))
         .where(
             User.is_active.is_(True),
             Profile.is_complete.is_(True),
@@ -3462,14 +3724,20 @@ async def webapp_get_hall_of_fame(
         if u.university:
             u_univ_name = u.university.short_name or u.university.name or ""
 
+        u_priv = u.privacy if (u and "privacy" in u.__dict__) else None
+        hide_age = bool(getattr(u_priv, "hide_age", False)) if (u_priv and not is_me) else False
+        hide_course = bool(getattr(u_priv, "hide_course", False)) if (u_priv and not is_me) else False
+
         leaderboard.append({
             "rank": rank,
             "user_id": u.id,
             "name": p.name or "Студент",
-            "age": p.age,
+            "age": None if hide_age else p.age,
             "university_name": u_univ_name,
             "faculty": p.major,
-            "course": p.year,
+            "course": None if hide_course else p.year,
+            "hide_age": hide_age,
+            "hide_course": hide_course,
             "avatar_url": photo_url,
             "rating_score": round(p.rating_score or 0.0, 1),
             "is_verified": bool(u.email_verified),
@@ -3540,6 +3808,7 @@ async def request_bot_achievement_upload(
             "status": "need_profile",
             "message": "Сначала заполни анкету в боте, чтобы прикреплять дипломы и повышать рейтинг!",
         }
+    bot = None
     try:
         from aiogram import Bot
         from bot.keyboards.swipe import achievement_type_keyboard
@@ -3555,11 +3824,13 @@ async def request_bot_achievement_upload(
             parse_mode="HTML",
             reply_markup=achievement_type_keyboard(),
         )
-        await bot.session.close()
         return {"status": "ok"}
     except Exception as e:
         logger.error(f"Failed to send achievement prompt to student {student.id}: {e}")
-        return {"status": "error", "message": str(e)}
+        return {"status": "error", "message": "Не удалось отправить диалог в Telegram. Попробуйте позже."}
+    finally:
+        if bot is not None:
+            await bot.session.close()
 
 
 @router.post("/api/webapp/reset_swipes")
@@ -3779,8 +4050,10 @@ async def webapp_admin_resolve_report(
     db: AsyncSession = Depends(get_db),
 ):
     """Модерация жалобы: бан нарушителя или отклонение."""
-    import uuid
-    rep_uuid = uuid.UUID(report_id)
+    try:
+        rep_uuid = uuid.UUID(report_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Неверный ID жалобы")
     report = await db.get(Report, rep_uuid)
     if not report:
         raise HTTPException(status_code=404, detail="Жалоба не найдена")
@@ -3847,10 +4120,12 @@ async def webapp_create_support_ticket(
     device_info = None
     screenshot_url = None
 
+    ALLOWED_SUPPORT_CATEGORIES = {"bug", "feature", "question", "account", "other"}
+
     content_type = request.headers.get("content-type", "")
     if "multipart/form-data" in content_type:
         form = await request.form()
-        category = str(form.get("category", "other") or "other")
+        category = str(form.get("category", "other") or "other").strip().lower()
         subject = str(form.get("subject", "") or "") or None
         message = str(form.get("message", "") or "").strip()
         device_info = str(form.get("device_info", "") or "") or None
@@ -3861,15 +4136,32 @@ async def webapp_create_support_ticket(
     else:
         try:
             body = await request.json()
-            category = body.get("category", "other") or "other"
+            category = str(body.get("category", "other") or "other").strip().lower()
             subject = body.get("subject")
             message = str(body.get("message", "") or "").strip()
             device_info = body.get("device_info")
             if isinstance(device_info, dict):
                 device_info = json.dumps(device_info, ensure_ascii=False)
-            screenshot_url = body.get("screenshot_url")
+            raw_screenshot = body.get("screenshot_url")
+            if raw_screenshot:
+                s_url = str(raw_screenshot).strip()
+                s_lower = s_url.lower()
+                if (
+                    not (s_lower.startswith("http://") or s_lower.startswith("https://") or s_lower.startswith("/static/"))
+                    or any(ch in s_url for ch in ('"', "'", "<", ">"))
+                    or any(ch.isspace() for ch in s_url)
+                ):
+                    raise HTTPException(status_code=400, detail="Недопустимый формат ссылки на скриншот (разрешены только http://, https:// и /static/)")
+                screenshot_url = s_url[:500]
+            else:
+                screenshot_url = None
+        except HTTPException:
+            raise
         except Exception:
             raise HTTPException(status_code=400, detail="Некорректный формат запроса")
+
+    if category not in ALLOWED_SUPPORT_CATEGORIES:
+        raise HTTPException(status_code=400, detail="Недопустимая категория обращения")
 
     if not message or len(message) < 5:
         raise HTTPException(status_code=400, detail="Сообщение должно содержать не менее 5 символов")
@@ -3905,10 +4197,10 @@ async def webapp_create_support_ticket(
                 "account": "👤 Профиль / ВУЗ",
                 "other": "💬 Другое обращение",
             }
-            cat_title = cat_names.get(ticket.category, ticket.category)
+            cat_title = html.escape(cat_names.get(ticket.category, ticket.category or "other"))
             user_name = user_p.name if (user_p and user_p.name) else f"Студент {user_id}"
-            username_part = f" (@{user_tg_username})" if user_tg_username else ""
-            univer_part = f"\n🏫 ВУЗ: {user_p.major or 'Не указан'}" if user_p else ""
+            username_part = f" (@{html.escape(str(user_tg_username))})" if user_tg_username else ""
+            univer_part = f"\n🏫 ВУЗ: {html.escape(user_p.major or 'Не указан')}" if user_p else ""
 
             dev_text = "Не определено"
             if device_info:
@@ -4036,7 +4328,7 @@ async def webapp_admin_reply_support_ticket(
                     "account": "👤 Профиль / ВУЗ",
                     "other": "💬 Другое обращение",
                 }
-                cat_title = cat_names.get(ticket.category, ticket.category)
+                cat_title = html.escape(cat_names.get(ticket.category, ticket.category or "other"))
                 status_labels = {
                     "open": "🟡 Открыто",
                     "in_progress": "🔵 В работе",
@@ -4086,19 +4378,23 @@ _MAX_PHOTO_BYTES: int = 10 * 1024 * 1024  # 10 MB
 _STATIC_BASE: str = os.path.abspath("web/static")
 
 
+_TG_FILE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,256}$")
+
+
 # ─── Медиа-прокси: отдача фото из Telegram Bot API ───────────
 @router.get("/api/webapp/photo/{file_id:path}")
-async def webapp_photo_proxy(file_id: str):
+async def webapp_photo_proxy(file_id: str, request: Request):
     """
-    Безопасный медиа-прокси с дисковым кэшированием.
-    Исправлены: SSRF, Path Traversal, Content-Type sniffing, OOM.
-    - Внешние URL: разрешены только хосты Telegram CDN (allowlist)
-    - Локальные пути: проверяется, что путь остаётся внутри web/static/
-    - Content-Type: только image/*, никогда text/html
-    - Размер файла: не более 10 MB
+    Безопасный медиа-прокси с дисковым кэшированием и rate limiting (API-H3).
+    Исправлены: SSRF, Path Traversal, Content-Type sniffing, OOM, URL injection.
     """
     if not file_id or file_id.strip().lower() in ("none", "null", "undefined", ""):
         return RedirectResponse(DEFAULT_FALLBACK_AVATAR, status_code=307)
+
+    # Rate limit по IP (60 запросов за 10 секунд)
+    client_ip = (request.client.host if request.client else "unknown")
+    ip_bucket = int(hashlib.md5(client_ip.encode("utf-8")).hexdigest()[:8], 16)
+    await check_webapp_rate_limit(ip_bucket, "photo_proxy", limit=60, window_seconds=10.0)
 
     # ── 1. Внешняя ссылка: строгий allowlist хостов (SSRF-защита) ──
     if file_id.startswith(("http://", "https://")):
@@ -4130,8 +4426,13 @@ async def webapp_photo_proxy(file_id: str):
                                 headers={"Cache-Control": "public, max-age=604800"})
         return RedirectResponse(DEFAULT_FALLBACK_AVATAR, status_code=307)
 
-    # ── 3. Telegram file_id: проверяем дисковый кэш ───────────────
-    file_hash = hashlib.md5(file_id.encode("utf-8")).hexdigest()
+    # ── 3. Валидация формата Telegram file_id (отсеиваем мусор до обращения к Telegram API) ──
+    clean_file_id = file_id.strip()
+    if not _TG_FILE_ID_RE.match(clean_file_id):
+        return RedirectResponse(DEFAULT_FALLBACK_AVATAR, status_code=307)
+
+    # Проверяем дисковый кэш
+    file_hash = hashlib.md5(clean_file_id.encode("utf-8")).hexdigest()
     cached_file = os.path.join(PHOTO_CACHE_DIR, f"{file_hash}.jpg")
 
     if os.path.exists(cached_file) and os.path.getsize(cached_file) > 0:
@@ -4141,17 +4442,18 @@ async def webapp_photo_proxy(file_id: str):
             headers={"Cache-Control": "public, max-age=604800"},
         )
 
-    # ── 4. Запрашиваем у Telegram Bot API ─────────────────────────
-    get_file_url = f"https://api.telegram.org/bot{settings.BOT_TOKEN}/getFile?file_id={file_id}"
+    # ── 4. Запрашиваем у Telegram Bot API с URL-экранированием ───
+    encoded_file_id = quote(clean_file_id, safe="")
+    get_file_url = f"https://api.telegram.org/bot{settings.BOT_TOKEN}/getFile?file_id={encoded_file_id}"
     try:
         async with aiohttp.ClientSession() as session:
             async with session.get(get_file_url, timeout=aiohttp.ClientTimeout(total=5)) as resp:
                 if resp.status != 200:
-                    logger.warning(f"Telegram getFile HTTP {resp.status} for file_id={file_id!r}")
+                    logger.warning(f"Telegram getFile HTTP {resp.status} for file_id={clean_file_id!r}")
                     return RedirectResponse(DEFAULT_FALLBACK_AVATAR, status_code=307)
                 data = await resp.json()
                 if not data.get("ok") or not data.get("result", {}).get("file_path"):
-                    logger.warning(f"Telegram getFile not ok for file_id={file_id!r}: {data}")
+                    logger.warning(f"Telegram getFile not ok for file_id={clean_file_id!r}: {data}")
                     return RedirectResponse(DEFAULT_FALLBACK_AVATAR, status_code=307)
                 tg_file_path = data["result"]["file_path"]
 
@@ -4177,10 +4479,10 @@ async def webapp_photo_proxy(file_id: str):
                 raw_ct = img_resp.headers.get("Content-Type", "image/jpeg").split(";")[0].strip().lower()
                 safe_ct = raw_ct if raw_ct in _SAFE_IMAGE_TYPES else "image/jpeg"
 
-                # Сохраняем в дисковый кэш
+                # Сохраняем в дисковый кэш асинхронно (API-H3)
                 try:
-                    with open(cached_file, "wb") as f:
-                        f.write(content)
+                    async with aiofiles.open(cached_file, "wb") as f:
+                        await f.write(content)
                 except Exception as save_err:
                     logger.warning(f"Failed to write cache file {cached_file}: {save_err}")
 
@@ -4190,7 +4492,7 @@ async def webapp_photo_proxy(file_id: str):
                     headers={"Cache-Control": "public, max-age=604800"},
                 )
     except Exception as e:
-        logger.warning(f"Error proxying telegram image file_id={file_id!r}: {e}")
+        logger.warning(f"Error proxying telegram image file_id={clean_file_id!r}: {e}")
         return RedirectResponse(DEFAULT_FALLBACK_AVATAR, status_code=307)
 
 
@@ -4203,7 +4505,7 @@ _economy_rate_limiter: Dict[Tuple[int, str], float] = {}
 
 def check_economy_rate_limit(user_id: int, action: str, min_interval: float = 0.5) -> bool:
     """
-    Проверяет частоту запросов пользователя для экономических действий (анти-спам / rate limit).
+    Проверяет частоту запросов пользователя для экономических действий (in-memory fallback / unit tests).
     Возвращает True если запрос разрешен, False если слишком частый.
     """
     if os.environ.get("PYTEST_CURRENT_TEST") or os.getenv("TESTING", "false").lower() == "true":
@@ -4220,6 +4522,24 @@ def check_economy_rate_limit(user_id: int, action: str, min_interval: float = 0.
             if _economy_rate_limiter[k] < cutoff:
                 del _economy_rate_limiter[k]
     return True
+
+
+async def check_economy_rate_limit_async(user_id: int, action: str, min_interval: float = 0.5) -> bool:
+    """
+    API-M4: Распределённый Redis rate limiter для экономических эндпоинтов с fallback на in-memory.
+    """
+    if os.environ.get("PYTEST_CURRENT_TEST") or os.getenv("TESTING", "false").lower() == "true":
+        return True
+    try:
+        from bot.utils.dynamic_settings import get_redis_client
+        r = get_redis_client()
+        if r is not None:
+            px_ms = max(100, int(min_interval * 1000))
+            acquired = await r.set(f"ratelimit:econ:{user_id}:{action}", "1", px=px_ms, nx=True)
+            return bool(acquired)
+    except Exception:
+        pass
+    return check_economy_rate_limit(user_id, action, min_interval)
 
 
 class BuyShopItemRequest(BaseModel):
@@ -4460,7 +4780,7 @@ async def webapp_claim_streak(
     db: AsyncSession = Depends(get_db),
 ):
     """Забрать ежедневную стипендию."""
-    if not check_economy_rate_limit(student.id, "streak_claim", 1.0):
+    if not await check_economy_rate_limit_async(student.id, "streak_claim", 1.0):
         return {"status": "error", "ok": False, "message": "Слишком много запросов. Попробуйте через секунду.", "detail": "Rate limit exceeded"}
 
     from database.crud import claim_daily_streak
@@ -4498,7 +4818,7 @@ async def webapp_streak_repair(
     db: AsyncSession = Depends(get_db),
 ):
     """Отработка долга: восстановление сгоревшей серии за 25 🎓 в течение 48ч."""
-    if not check_economy_rate_limit(student.id, "streak_repair", 1.0):
+    if not await check_economy_rate_limit_async(student.id, "streak_repair", 1.0):
         return {"status": "error", "ok": False, "message": "Слишком много запросов. Попробуйте через секунду.", "detail": "Rate limit exceeded"}
 
     success, msg, streak_days = await repair_broken_streak(db, student.id)
@@ -4514,7 +4834,7 @@ async def webapp_streak_freeze_buy(
     db: AsyncSession = Depends(get_db),
 ):
     """Покупка «Справки от врача» 🩺 в слот защиты (макс 2 шт., 15 🎓)."""
-    if not check_economy_rate_limit(student.id, "streak_freeze_buy", 1.0):
+    if not await check_economy_rate_limit_async(student.id, "streak_freeze_buy", 1.0):
         return {"status": "error", "ok": False, "message": "Слишком много запросов. Попробуйте через секунду.", "detail": "Rate limit exceeded"}
 
     success, msg, freeze_count = await buy_streak_freeze(db, student.id)
@@ -4531,7 +4851,7 @@ async def webapp_streak_milestone_claim(
     db: AsyncSession = Depends(get_db),
 ):
     """Получение награды за веху Клуба ударников (3, 7, 14, 30 дней)."""
-    if not check_economy_rate_limit(student.id, f"streak_milestone_{req.milestone_day}", 1.0):
+    if not await check_economy_rate_limit_async(student.id, f"streak_milestone_{req.milestone_day}", 1.0):
         return {"status": "error", "ok": False, "message": "Слишком много запросов. Попробуйте через секунду.", "detail": "Rate limit exceeded"}
 
     success, msg, reward_data = await claim_streak_milestone(db, student.id, req.milestone_day)
@@ -4548,7 +4868,7 @@ async def webapp_claim_quest(
     db: AsyncSession = Depends(get_db),
 ):
     """Забрать награду за выполненный дейлик."""
-    if not check_economy_rate_limit(student.id, f"quest_{req.quest_key}", 0.5):
+    if not await check_economy_rate_limit_async(student.id, f"quest_{req.quest_key}", 0.5):
         return {"status": "error", "ok": False, "message": "Слишком много запросов. Попробуйте через секунду.", "detail": "Rate limit exceeded"}
 
     from database.crud import claim_daily_quest, get_user
@@ -4573,7 +4893,7 @@ async def webapp_claim_permanent_quest(
     db: AsyncSession = Depends(get_db),
 ):
     """Забрать награду за выполненное постоянное задание (ачивку)."""
-    if not check_economy_rate_limit(student.id, f"perm_quest_{req.quest_key}", 0.5):
+    if not await check_economy_rate_limit_async(student.id, f"perm_quest_{req.quest_key}", 0.5):
         return {"status": "error", "ok": False, "message": "Слишком много запросов. Попробуйте через секунду.", "detail": "Rate limit exceeded"}
 
     from database.crud import claim_permanent_quest, get_user
@@ -4631,7 +4951,7 @@ async def webapp_shop_buy(
     db: AsyncSession = Depends(get_db),
 ):
     """Покупка товара в магазине через WebApp за «Зачёты» 🎓."""
-    if not check_economy_rate_limit(student.id, "shop_buy", 0.5):
+    if not await check_economy_rate_limit_async(student.id, "shop_buy", 0.5):
         return {"status": "error", "ok": False, "message": "Слишком много запросов. Попробуйте через секунду.", "detail": "Rate limit exceeded"}
 
     from database.crud import buy_shop_item_with_credits, get_user, get_shop_item
@@ -4666,6 +4986,20 @@ async def webapp_equip_frame(
     return {"status": "success", "ok": True, "equipped_frame": req.frame_code}
 
 
+async def _notify_gift_recipient_bg(recipient_id: int, text: str) -> None:
+    """Отправляет Telegram-уведомление о подарке в фоне с обязательным закрытием Bot.session."""
+    bot = None
+    try:
+        from aiogram import Bot
+        bot = Bot(token=settings.BOT_TOKEN)
+        await bot.send_message(chat_id=recipient_id, text=text, parse_mode="HTML")
+    except Exception as e:
+        logger.warning(f"Failed to send gift Telegram notification to {recipient_id}: {e}")
+    finally:
+        if bot is not None:
+            await bot.session.close()
+
+
 @router.post("/api/webapp/economy/payments/create-pack")
 async def webapp_create_pack_payment(
     req: CreatePackPaymentRequest,
@@ -4676,12 +5010,12 @@ async def webapp_create_pack_payment(
     Создать ссылку на оплату пакета зачётов за рубли через ЮКассу.
     Строго валидирует лимит на покупку стартового набора (не более 1 раза).
     """
-    import asyncio
+    await check_webapp_rate_limit(student.id, "create_pack_payment", limit=3, window_seconds=10.0)
+
     import functools
     from bot.keyboards.shop import CREDIT_PACKAGES
     from database.crud import create_payment, check_user_can_buy_starter_pack, confirm_payment
     from database.models import PaymentProduct, Payment
-    from bot.config import settings
     from yookassa import Configuration, Payment as YKPayment
 
     pack = next((p for p in CREDIT_PACKAGES if p["code"] == req.pack_code), None)
@@ -4698,16 +5032,17 @@ async def webapp_create_pack_payment(
                 "message": "⚠️ Стартовый набор первокурсника уже был приобретён. Он доступен только 1 раз на аккаунт.",
             }
 
-    prod_enum = getattr(PaymentProduct, req.pack_code, None) or (
-        PaymentProduct.starter_pack_99 if req.pack_code == "starter_pack_99" else PaymentProduct.premium_1m
-    )
+    prod_enum = getattr(PaymentProduct, req.pack_code, None)
+    if prod_enum is None:
+        return {"status": "error", "ok": False, "message": "Неизвестный код пакета оплаты."}
 
-    # Создаём запись платежа в статусе pending
+    # Создаём запись платежа в статусе pending с явным product_code
     payment = await create_payment(
         db,
         user_id=student.id,
         product=prod_enum,
         amount_rub=float(pack["price"]),
+        product_code=req.pack_code,
     )
 
     # Проверяем, настроена ли боевая/тестовая интеграция ЮКассы (исключая плейсхолдеры)
@@ -4748,7 +5083,7 @@ async def webapp_create_pack_payment(
         }
 
         try:
-            loop = asyncio.get_event_loop()
+            loop = asyncio.get_running_loop()
             yk_payment = await loop.run_in_executor(
                 None,
                 functools.partial(YKPayment.create, payment_data, idempotency_key=str(payment.id)),
@@ -4791,7 +5126,7 @@ async def webapp_create_pack_payment(
             return {
                 "status": "error",
                 "ok": False,
-                "message": f"⚠️ Ошибка связи с платёжным шлюзом: {e}",
+                "message": "⚠️ Ошибка связи с платёжным шлюзом. Попробуйте позже.",
             }
     else:
         if not is_dev_or_test:
@@ -4828,10 +5163,11 @@ async def webapp_check_payment_status(
     student: User = Depends(get_current_student),
     db: AsyncSession = Depends(get_db),
 ):
-    """Проверить статус платежа после возврата из платёжного шлюза."""
+    """Проверить статус платежа после возврата из платёжного шлюза (с fallback-синхронизацией ЮКассы)."""
     import uuid as _uuid
+    import functools
     from database.models import Payment, PaymentStatus
-    from sqlalchemy import select, and_
+    from database.crud import confirm_payment
 
     try:
         p_uuid = _uuid.UUID(req.payment_id)
@@ -4844,6 +5180,39 @@ async def webapp_check_payment_status(
     p = res.scalar_one_or_none()
     if not p:
         return {"status": "error", "ok": False, "message": "Платёж не найден"}
+
+    # API-M3: если вебхук задержался, проверяем статус напрямую в ЮКассе
+    if p.status == PaymentStatus.pending and p.yookassa_payment_id and not str(p.yookassa_payment_id).startswith("demo_yk_"):
+        shop_id_val = str(getattr(settings, "YOOKASSA_SHOP_ID", "") or "").strip()
+        secret_key_val = str(getattr(settings, "YOOKASSA_SECRET_KEY", "") or "").strip()
+        has_yk = bool(
+            shop_id_val
+            and secret_key_val
+            and not shop_id_val.startswith("your_")
+            and not secret_key_val.startswith("your_")
+        )
+        if has_yk:
+            try:
+                from yookassa import Configuration, Payment as YKPayment
+                Configuration.account_id = shop_id_val
+                Configuration.secret_key = secret_key_val
+                loop = asyncio.get_running_loop()
+                yk_p = await loop.run_in_executor(
+                    None,
+                    functools.partial(YKPayment.find_one, p.yookassa_payment_id),
+                )
+                if yk_p and getattr(yk_p, "status", None) == "succeeded":
+                    yk_amount = float(yk_p.amount.value) if getattr(yk_p, "amount", None) else -1.0
+                    if abs(yk_amount - float(p.amount_rub)) < 0.01:
+                        await confirm_payment(db, p.yookassa_payment_id)
+                        await db.refresh(p)
+                    else:
+                        logger.error(
+                            f"[SECURITY] Payment amount mismatch in check-status for {p.id}: "
+                            f"yk={yk_amount} vs db={p.amount_rub}"
+                        )
+            except Exception as sync_err:
+                logger.warning(f"YooKassa check-status sync failed for {p.id}: {sync_err}")
 
     return {
         "status": "success",
@@ -4879,7 +5248,7 @@ async def webapp_wheel_spin(
     db: AsyncSession = Depends(get_db),
 ):
     """Крутить Колесо Фортуны."""
-    if not check_economy_rate_limit(student.id, "wheel_spin", 1.0):
+    if not await check_economy_rate_limit_async(student.id, "wheel_spin", 1.0):
         return {"status": "error", "ok": False, "message": "Слишком много запросов. Попробуйте через секунду.", "detail": "Rate limit exceeded"}
 
     from database.crud import spin_fortune_wheel, get_user
@@ -4926,10 +5295,10 @@ async def webapp_send_gift(
     db: AsyncSession = Depends(get_db),
 ):
     """Отправить подарок другому студенту."""
-    if not check_economy_rate_limit(student.id, "send_gift", 0.5):
+    if not await check_economy_rate_limit_async(student.id, "send_gift", 0.5):
         return {"status": "error", "ok": False, "message": "Слишком много запросов. Попробуйте через секунду.", "detail": "Rate limit exceeded"}
 
-    from database.crud import send_campus_gift, get_user
+    from database.crud import send_campus_gift, get_user, get_gift_image_url
     success, msg, gift = await send_campus_gift(
         db,
         sender_id=student.id,
@@ -4941,37 +5310,101 @@ async def webapp_send_gift(
     if not success:
         return {"status": "error", "ok": False, "message": msg, "detail": msg}
 
+    # API-C1 & FE-H8: транслируем карточку подарка в открытый WebSocket чат, если есть мэтч
+    chat_message_payload = None
+    match_id_str = None
     try:
-        from bot.main import bot
-        if bot:
-            recipient = await get_user(db, req.recipient_id)
-            if recipient and recipient.telegram_id:
-                sender_display = "Скрытый отправитель 🤫" if req.is_anonymous else html.escape(student.first_name or "Студент")
-                safe_title = html.escape(gift.gift_title or "")
-                text = (
-                    f"🎁 <b>Вам пришёл подарок в StudMatch!</b>\n\n"
-                    f"{gift.gift_icon} <b>{safe_title}</b> от {sender_display}\n"
+        match_res = await db.execute(
+            select(Match)
+            .where(
+                or_(
+                    and_(Match.user1_id == student.id, Match.user2_id == req.recipient_id),
+                    and_(Match.user1_id == req.recipient_id, Match.user2_id == student.id),
                 )
-                if gift.message:
-                    safe_msg = html.escape(gift.message.strip())
-                    text += f"💬 <i>«{safe_msg}»</i>\n\n"
-                text += "Загляните в свой профиль в приложении, чтобы посмотреть подарки!"
-                import asyncio
-                asyncio.create_task(bot.send_message(chat_id=recipient.telegram_id, text=text, parse_mode="HTML"))
+            )
+            .order_by(Match.created_at.desc())
+            .limit(1)
+        )
+        match_obj = match_res.scalar_one_or_none()
+        if match_obj:
+            match_id_str = str(match_obj.id)
+            chat_msg_res = await db.execute(
+                select(ChatMessage)
+                .where(
+                    and_(
+                        ChatMessage.match_id == match_obj.id,
+                        ChatMessage.sender_id == student.id,
+                        ChatMessage.msg_type == "gift",
+                    )
+                )
+                .order_by(ChatMessage.created_at.desc())
+                .limit(1)
+            )
+            chat_msg = chat_msg_res.scalar_one_or_none()
+            if chat_msg:
+                parsed_gift_data = None
+                try:
+                    parsed_gift_data = json.loads(chat_msg.text)
+                except Exception:
+                    pass
+                chat_message_payload = {
+                    "id": str(chat_msg.id),
+                    "sender_id": chat_msg.sender_id,
+                    "text": chat_msg.text,
+                    "msg_type": "gift",
+                    "gift_data": parsed_gift_data,
+                    "is_read": False,
+                    "created_at": chat_msg.created_at.strftime("%H:%M") if chat_msg.created_at else "",
+                    "date": chat_msg.created_at.strftime("%d.%m.%Y") if chat_msg.created_at else "",
+                }
+                await chat_manager.broadcast_to_match(match_id_str, {
+                    "type": "new_message",
+                    "message": chat_message_payload,
+                })
+    except Exception as ws_err:
+        logger.warning(f"Failed to broadcast gift message to chat: {ws_err}")
+
+    # API-C1: уведомление в Telegram через Bot(token=settings.BOT_TOKEN) + recipient.id + profile.name
+    try:
+        recipient = await get_user(db, req.recipient_id)
+        if recipient and recipient.is_active:
+            raw_sender_name = (
+                (student.profile.name if (getattr(student, "profile", None) and student.profile.name) else None)
+                or getattr(student, "first_name", None)
+                or student.tg_username
+                or "Студент"
+            )
+            sender_display = "Скрытый отправитель 🤫" if req.is_anonymous else html.escape(raw_sender_name)
+            safe_title = html.escape(gift.gift_title or "") if gift else ""
+            gift_icon = gift.gift_icon if gift else "🎁"
+            text = (
+                f"🎁 <b>Вам пришёл подарок в StudMatch!</b>\n\n"
+                f"{gift_icon} <b>{safe_title}</b> от {sender_display}\n"
+            )
+            if gift and gift.message:
+                safe_msg = html.escape(gift.message.strip())
+                text += f"💬 <i>«{safe_msg}»</i>\n\n"
+            text += "Загляните в свой профиль в приложении, чтобы посмотреть подарки!"
+            task = asyncio.create_task(_notify_gift_recipient_bg(recipient.id, text))
+            _bg_tasks.add(task)
+            task.add_done_callback(_bg_tasks.discard)
     except Exception as e:
-        logger.warning(f"Failed to notify recipient about gift: {e}")
+        logger.warning(f"Failed to schedule recipient gift notification: {e}")
 
     u = await get_user(db, student.id)
+    gift_code_val = gift.gift_code if gift else req.gift_code
     return {
         "status": "success",
         "ok": True,
         "message": msg,
+        "match_id": match_id_str,
+        "chat_message": chat_message_payload,
         "gift": {
             "id": str(gift.id) if gift else None,
-            "gift_code": gift.gift_code if gift else req.gift_code,
+            "gift_code": gift_code_val,
             "gift_title": gift.gift_title if gift else "",
             "gift_icon": gift.gift_icon if gift else "🎁",
-            "image_url": f"/static/webapp/gifts/{gift.gift_code if gift else req.gift_code}.webp",
+            "image_url": get_gift_image_url(gift_code_val),
             "message": gift.message if gift else None,
             "is_anonymous": gift.is_anonymous if gift else req.is_anonymous,
             "created_at": gift.created_at.isoformat() if gift and gift.created_at else None,
@@ -4995,14 +5428,19 @@ async def webapp_get_user_gifts(
         sender_name = "Скрытый отправитель 🤫" if g.is_anonymous else "Студент"
         sender_avatar = None
         if not g.is_anonymous and g.sender:
-            sender_name = g.sender.first_name or "Студент"
-            if getattr(g.sender, "profile", None):
-                if getattr(g.sender.profile, "name", None):
-                    sender_name = g.sender.profile.name
-                if getattr(g.sender.profile, "photos", None) and len(g.sender.profile.photos) > 0:
-                    first_p = g.sender.profile.photos[0]
-                    raw_avatar = getattr(first_p, "photo_url", first_p)
-                    sender_avatar = resolve_photo_url(raw_avatar) if raw_avatar else None
+            sender_prof = getattr(g.sender, "profile", None)
+            sender_name = (
+                (sender_prof.name if (sender_prof and getattr(sender_prof, "name", None)) else None)
+                or getattr(g.sender, "first_name", None)
+                or getattr(g.sender, "tg_username", None)
+                or "Студент"
+            )
+            if sender_prof and getattr(sender_prof, "photos", None) and len(sender_prof.photos) > 0:
+                first_p = sender_prof.photos[0]
+                raw_avatar = getattr(first_p, "photo_url", first_p)
+                sender_avatar = resolve_photo_url(raw_avatar) if raw_avatar else None
+            elif sender_prof and getattr(sender_prof, "avatar_file_id", None):
+                sender_avatar = resolve_photo_url(sender_prof.avatar_file_id)
 
         gift_meta = next((gm for gm in DEFAULT_CAMPUS_GIFTS if gm["code"] == g.gift_code), None) or LEGACY_GIFTS_MAP.get(g.gift_code)
         is_collectible = bool(gift_meta.get("is_collectible", False)) if gift_meta else False
@@ -5062,7 +5500,7 @@ async def webapp_convert_gift(
     db: AsyncSession = Depends(get_db),
 ):
     """Обменять подарок из профиля обратно на зачёты 🎓 (кэшаут 80-85%)."""
-    if not check_economy_rate_limit(student.id, f"convert_gift_{gift_id}", 0.5):
+    if not await check_economy_rate_limit_async(student.id, f"convert_gift_{gift_id}", 0.5):
         return {"status": "error", "ok": False, "message": "Слишком много запросов. Попробуйте через секунду.", "detail": "Rate limit exceeded"}
 
     from database.crud import convert_user_gift_to_credits, get_user
@@ -5086,7 +5524,7 @@ async def webapp_economy_rewind(
     db: AsyncSession = Depends(get_db),
 ):
     """Откат последнего свайпа («Шпора» 🔄)."""
-    if not check_economy_rate_limit(student.id, "swipe_rewind", 1.0):
+    if not await check_economy_rate_limit_async(student.id, "swipe_rewind", 1.0):
         return {"status": "error", "ok": False, "message": "Слишком много запросов. Подождите секунду.", "detail": "Rate limit exceeded"}
 
     from database.crud import rewind_last_swipe, get_user, get_project
@@ -5102,10 +5540,57 @@ async def webapp_economy_rewind(
         return {"status": "error", "ok": False, "message": msg, "detail": msg}
 
     reverted_profile = None
-    if reverted_id:
+    # API-C4: проверяем reverted_project_id ПЕРВЫМ (у проектных свайпов заполнены и to_user_id, и to_project_id!)
+    if reverted_project_id:
+        try:
+            p_uuid = uuid.UUID(str(reverted_project_id))
+            proj = await get_project(db, p_uuid)
+            if proj:
+                founder = proj.user
+                f_profile = founder.profile if founder else None
+                f_photo = None
+                if f_profile:
+                    if f_profile.photos:
+                        f_photo = resolve_photo_url(f_profile.photos[0])
+                    elif f_profile.avatar_file_id:
+                        f_photo = resolve_photo_url(f_profile.avatar_file_id)
+
+                cover_url = resolve_photo_url(proj.cover_url) if proj.cover_url else None
+                stage_val = proj.stage.value if hasattr(proj.stage, "value") else (proj.stage or "idea")
+                founder_uni = (founder.university.short_name or founder.university.name) if (founder and founder.university) else ""
+
+                reverted_profile = {
+                    "id": str(proj.id),
+                    "user_id": proj.user_id,
+                    "founder_id": proj.user_id,
+                    "title": proj.title,
+                    "pitch": proj.pitch or "",
+                    "description": proj.description or "",
+                    "stage": stage_val,
+                    "conditions": proj.conditions or "",
+                    "required_roles": proj.required_roles or [],
+                    "demo_url": proj.demo_url,
+                    "pitchdeck_url": proj.pitchdeck_url,
+                    "cover_url": cover_url or f_photo or DEFAULT_FALLBACK_AVATAR,
+                    "founder_name": f_profile.name if f_profile else "Фаундер",
+                    "founder_university": founder_uni,
+                    "founder_avatar": f_photo or DEFAULT_FALLBACK_AVATAR,
+                    "founder": {
+                        "id": founder.id if founder else None,
+                        "name": f_profile.name if f_profile else "Фаундер",
+                        "avatar_url": f_photo or DEFAULT_FALLBACK_AVATAR,
+                        "university": founder_uni,
+                        "year": f_profile.year if f_profile else None,
+                    },
+                    "is_project": True,
+                }
+        except Exception as e:
+            logger.warning(f"Error loading reverted project {reverted_project_id}: {e}")
+    elif reverted_id:
         target_user = await get_user(db, reverted_id)
-        if target_user and target_user.profile:
-            p = target_user.profile
+        from database.crud import get_profile
+        p = (target_user.profile if target_user else None) or (await get_profile(db, reverted_id) if reverted_id else None)
+        if target_user and p:
             u = target_user
 
             if user_mode == ModeEnum.career:
@@ -5176,43 +5661,6 @@ async def webapp_economy_rewind(
                 "career_portfolio_url": p.career_portfolio_url if user_mode == ModeEnum.career else None,
                 "career_work_format": p.career_work_format if user_mode == ModeEnum.career else None,
             }
-    elif reverted_project_id:
-        try:
-            p_uuid = uuid.UUID(reverted_project_id)
-            proj = await get_project(db, p_uuid)
-            if proj:
-                founder = proj.user
-                f_profile = founder.profile if founder else None
-                f_photo = None
-                if f_profile:
-                    if f_profile.photos:
-                        f_photo = resolve_photo_url(f_profile.photos[0])
-                    elif f_profile.avatar_file_id:
-                        f_photo = resolve_photo_url(f_profile.avatar_file_id)
-
-                cover_url = resolve_photo_url(proj.cover_file_id) if proj.cover_file_id else None
-
-                reverted_profile = {
-                    "id": str(proj.id),
-                    "user_id": f"proj_{proj.id}",
-                    "title": proj.title,
-                    "pitch": proj.pitch or "",
-                    "description": proj.description or "",
-                    "stage": proj.stage.value if proj.stage else "idea",
-                    "conditions": proj.conditions or "",
-                    "required_roles": proj.required_roles or [],
-                    "cover_url": cover_url,
-                    "founder": {
-                        "id": founder.id if founder else None,
-                        "name": f_profile.name if f_profile else "Фаундер",
-                        "avatar_url": f_photo or DEFAULT_FALLBACK_AVATAR,
-                        "university": founder.university.short_name if (founder and founder.university) else "",
-                        "year": f_profile.year if f_profile else None,
-                    },
-                    "is_project": True,
-                }
-        except Exception as e:
-            logger.warning(f"Error loading reverted project {reverted_project_id}: {e}")
 
     # Подсчитываем оставшиеся шпоры
     inv_res = await db.execute(

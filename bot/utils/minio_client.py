@@ -1,13 +1,17 @@
 """MinIO клиент для загрузки документов (дипломы, справки)."""
 from __future__ import annotations
+import asyncio
 import io
 import uuid
+from typing import Any
 try:
     from minio import Minio
     from minio.error import S3Error
+    import urllib3
 except ImportError:
     Minio = None
     S3Error = Exception
+    urllib3 = None
 
 from bot.config import settings
 
@@ -19,20 +23,28 @@ def get_minio_client() -> Minio:
     if Minio is None:
         raise RuntimeError("Пакет minio не установлен. Установите 'pip install minio'.")
     if _client is None:
+        http_client = None
+        if urllib3 is not None:
+            http_client = urllib3.PoolManager(
+                timeout=urllib3.Timeout(connect=5.0, read=15.0),
+                retries=urllib3.Retry(total=2, backoff_factor=0.3),
+            )
         _client = Minio(
             endpoint=settings.MINIO_ENDPOINT,
             access_key=settings.MINIO_ACCESS_KEY,
             secret_key=settings.MINIO_SECRET_KEY,
             secure=settings.MINIO_SECURE,
+            http_client=http_client,
         )
     return _client
 
 
 async def ensure_bucket(bucket: str) -> None:
-    """Создать бакет если не существует."""
+    """Создать бакет если не существует (без блокировки event loop)."""
     client = get_minio_client()
-    if not client.bucket_exists(bucket):
-        client.make_bucket(bucket)
+    exists = await asyncio.to_thread(client.bucket_exists, bucket)
+    if not exists:
+        await asyncio.to_thread(client.make_bucket, bucket)
 
 
 async def upload_document(
@@ -41,8 +53,8 @@ async def upload_document(
     user_id: int,
 ) -> str:
     """
-    Загрузить документ в MinIO.
-    Возвращает URL вида: /documents/{user_id}/{uuid}.{ext}
+    Загрузить документ в MinIO без блокировки event loop.
+    Возвращает URL вида: {bucket}/{user_id}/{uuid}.{ext}
     """
     client = get_minio_client()
     bucket = settings.MINIO_BUCKET_DOCUMENTS
@@ -54,7 +66,8 @@ async def upload_document(
     ext = raw_ext if raw_ext in ALLOWED_EXTENSIONS else "pdf"
     object_name = f"{user_id}/{uuid.uuid4()}.{ext}"
 
-    client.put_object(
+    await asyncio.to_thread(
+        client.put_object,
         bucket_name=bucket,
         object_name=object_name,
         data=io.BytesIO(file_bytes),

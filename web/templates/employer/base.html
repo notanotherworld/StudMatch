@@ -611,6 +611,7 @@
           <div class="company-recruiter">{{ employer.contact_name or 'Рекрутер' }}</div>
         </div>
         <form method="POST" action="/employer/logout" style="margin:0;">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token or request.state.csrf_token or '' }}">
           <button type="submit" class="btn btn-outline btn-sm" style="padding:4px 8px;" title="Выйти">
             🚪
           </button>

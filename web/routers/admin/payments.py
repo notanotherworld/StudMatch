@@ -138,10 +138,17 @@ async def payments_page(
         .group_by("day")
         .order_by("day")
     )
-    daily_revenue = [
-        {"day": row[0].strftime("%d.%m"), "revenue": float(row[1] or 0)}
-        for row in daily_result.all()
-    ]
+    daily_revenue = []
+    for row in daily_result.all():
+        raw_day = row[0]
+        if hasattr(raw_day, "strftime"):
+            day_label = raw_day.strftime("%d.%m")
+        elif isinstance(raw_day, str) and len(raw_day) >= 10:
+            parts = raw_day[:10].split("-")
+            day_label = f"{parts[2]}.{parts[1]}" if len(parts) == 3 else raw_day[:10]
+        else:
+            day_label = str(raw_day or "—")
+        daily_revenue.append({"day": day_label, "revenue": float(row[1] or 0)})
 
     # Запросы на выгрузку данных (фича #10)
     export_result = await db.execute(
@@ -213,19 +220,31 @@ async def send_user_data(
     admin=Depends(get_current_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    """Сформировать и отправить студенту его данные через бот."""
+    """Сформировать и отправить студенту его данные через бот (ADM-H1)."""
     import uuid as _uuid
+    from urllib.parse import quote_plus
+
+    try:
+        req_uuid = _uuid.UUID(str(request_id).strip())
+    except ValueError:
+        return RedirectResponse(
+            f"/admin/payments?error={quote_plus('Некорректный ID запроса на выгрузку')}",
+            status_code=302,
+        )
+
     req_result = await db.execute(
         select(DataExportRequest)
         .options(selectinload(DataExportRequest.user))
-        .where(DataExportRequest.id == _uuid.UUID(request_id))
+        .where(DataExportRequest.id == req_uuid)
     )
     export_req = req_result.scalar_one_or_none()
-    if not export_req:
-        return RedirectResponse("/admin/payments", status_code=302)
+    if not export_req or not export_req.user:
+        return RedirectResponse(
+            f"/admin/payments?error={quote_plus('Запрос или пользователь не найден')}",
+            status_code=302,
+        )
 
     user = export_req.user
-    from database.models import Achievement, Swipe, Match, Payment as Pay
     from sqlalchemy.orm import selectinload as sil
 
     # Собираем данные
@@ -255,11 +274,12 @@ async def send_user_data(
 
     json_str = json.dumps(data, ensure_ascii=False, indent=2)
 
+    from aiogram import Bot
+    from aiogram.types import BufferedInputFile
+
+    bot = Bot(token=settings.BOT_TOKEN)
+    sent_ok = False
     try:
-        from aiogram import Bot
-        from aiogram.types import BufferedInputFile
-        from bot.config import settings
-        bot = Bot(token=settings.BOT_TOKEN)
         await bot.send_document(
             user.id,
             BufferedInputFile(json_str.encode("utf-8"), filename="my_data_studmatch.json"),
@@ -270,9 +290,17 @@ async def send_user_data(
             ),
             parse_mode="HTML",
         )
+        sent_ok = True
+    except Exception as send_err:
+        logger.error(f"[DATA_EXPORT] Failed to deliver export {export_req.id} to user {user.id}: {send_err}")
+    finally:
         await bot.session.close()
-    except Exception:
-        pass
+
+    if not sent_ok:
+        return RedirectResponse(
+            f"/admin/payments?error={quote_plus('Не удалось отправить файл пользователю в Telegram. Запрос остался в очереди.')}",
+            status_code=302,
+        )
 
     await db.execute(
         update(DataExportRequest)
@@ -280,7 +308,7 @@ async def send_user_data(
         .values(status=ExportStatus.sent, sent_at=datetime.now(timezone.utc))
     )
     await db.commit()
-    return RedirectResponse("/admin/payments", status_code=302)
+    return RedirectResponse("/admin/payments?exported=1", status_code=302)
 
 
 # ─── YooKassa Webhook (Безопасная обработка) ─────────────────
@@ -345,11 +373,56 @@ async def yookassa_webhook(request: Request, db: AsyncSession = Depends(get_db))
     event = body.get("event")
     obj = body.get("object", {})
 
-    # C5: Обработка возвратов и отмен (refund.succeeded / payment.canceled)
+    has_yk = bool(
+        getattr(settings, "YOOKASSA_SHOP_ID", None)
+        and getattr(settings, "YOOKASSA_SECRET_KEY", None)
+        and str(settings.YOOKASSA_SHOP_ID).strip() != ""
+    )
+
+    # C5 / ADM-H8: Обработка возвратов и отмен (refund.succeeded / payment.canceled) с верификацией через SDK ЮKassa
     if event in ("refund.succeeded", "payment.canceled"):
         yk_id = obj.get("payment_id") or obj.get("id")
         if not yk_id:
             return JSONResponse({"status": "error", "detail": "Missing payment id"}, status_code=400)
+
+        if has_yk:
+            try:
+                from yookassa import Configuration, Payment as YKPayment, Refund as YKRefund
+                Configuration.account_id = settings.YOOKASSA_SHOP_ID
+                Configuration.secret_key = settings.YOOKASSA_SECRET_KEY
+
+                loop = asyncio.get_running_loop()
+                if event == "refund.succeeded":
+                    refund_id = obj.get("id")
+                    if refund_id and refund_id != yk_id:
+                        verified_ref = await loop.run_in_executor(None, functools.partial(YKRefund.find_one, refund_id))
+                        if (
+                            not verified_ref
+                            or getattr(verified_ref, "status", None) != "succeeded"
+                            or (getattr(verified_ref, "payment_id", None) and str(verified_ref.payment_id) != str(yk_id))
+                        ):
+                            logger.warning(f"[SECURITY] YooKassa refund webhook rejected for refund_id={refund_id}, yk_id={yk_id}")
+                            return JSONResponse({"status": "rejected", "detail": "Refund verification mismatch"}, status_code=400)
+                    else:
+                        verified_pay = await loop.run_in_executor(None, functools.partial(YKPayment.find_one, yk_id))
+                        refunded_amt = float(getattr(getattr(verified_pay, "refunded_amount", None), "value", 0) or 0) if verified_pay else 0.0
+                        if not verified_pay or (getattr(verified_pay, "status", None) != "canceled" and refunded_amt <= 0):
+                            logger.warning(f"[SECURITY] YooKassa refund payment check failed for yk_id={yk_id}")
+                            return JSONResponse({"status": "rejected", "detail": "Refund payment status mismatch"}, status_code=400)
+                else:
+                    verified_pay = await loop.run_in_executor(None, functools.partial(YKPayment.find_one, yk_id))
+                    if not verified_pay or getattr(verified_pay, "status", None) != "canceled":
+                        logger.warning(
+                            f"[SECURITY] YooKassa cancel webhook rejected for yk_id={yk_id}: "
+                            f"status={getattr(verified_pay, 'status', None)}"
+                        )
+                        return JSONResponse({"status": "rejected", "detail": "Canceled payment status mismatch"}, status_code=400)
+            except Exception as ver_err:
+                logger.error(f"[SECURITY] Error verifying {event} for yk_id={yk_id}: {ver_err}", exc_info=True)
+                return JSONResponse({"status": "error", "detail": "Upstream verification failed"}, status_code=502)
+        elif not is_dev_or_test:
+            logger.error(f"[SECURITY] YooKassa {event} received in production without credentials!")
+            return JSONResponse({"status": "error", "detail": "Payment gateway not configured"}, status_code=503)
 
         from database.crud import process_payment_refund
         reason = "refund" if "refund" in event else "canceled"
@@ -357,10 +430,10 @@ async def yookassa_webhook(request: Request, db: AsyncSession = Depends(get_db))
 
         if refunded_payment:
             logger.info(f"[PAYMENTS] Payment {yk_id} processed for {event} (user={refunded_payment.user_id})")
-            try:
+            if settings.SUPERADMIN_ID:
                 from aiogram import Bot
                 bot = Bot(token=settings.BOT_TOKEN)
-                if settings.SUPERADMIN_ID:
+                try:
                     await bot.send_message(
                         settings.SUPERADMIN_ID,
                         f"⚠️ <b>Возврат платежа / Chargeback</b> ({event})\n\n"
@@ -372,9 +445,10 @@ async def yookassa_webhook(request: Request, db: AsyncSession = Depends(get_db))
                         f"Все начисленные услуги/зачёты автоматически отозваны.",
                         parse_mode="HTML",
                     )
-                await bot.session.close()
-            except Exception as notify_err:
-                logger.warning(f"Failed to notify admin about refund: {notify_err}")
+                except Exception as notify_err:
+                    logger.warning(f"Failed to notify admin about refund: {notify_err}")
+                finally:
+                    await bot.session.close()
 
         return {"status": "ok", "event": event, "processed": bool(refunded_payment)}
 
@@ -394,19 +468,13 @@ async def yookassa_webhook(request: Request, db: AsyncSession = Depends(get_db))
         return JSONResponse({"status": "not_found", "detail": "Payment not found"}, status_code=404)
 
     # 2. Верификация через официальный API ЮKassa
-    has_yk = bool(
-        getattr(settings, "YOOKASSA_SHOP_ID", None)
-        and getattr(settings, "YOOKASSA_SECRET_KEY", None)
-        and str(settings.YOOKASSA_SHOP_ID).strip() != ""
-    )
-
     if has_yk:
         try:
             from yookassa import Configuration, Payment as YKPayment
             Configuration.account_id = settings.YOOKASSA_SHOP_ID
             Configuration.secret_key = settings.YOOKASSA_SECRET_KEY
 
-            loop = asyncio.get_event_loop()
+            loop = asyncio.get_running_loop()
             verified = await loop.run_in_executor(None, functools.partial(YKPayment.find_one, yk_id))
             if not verified or verified.status != "succeeded" or not getattr(verified, "paid", False):
                 logger.warning(
@@ -447,17 +515,18 @@ async def yookassa_webhook(request: Request, db: AsyncSession = Depends(get_db))
     from database.crud import confirm_payment
     payment = await confirm_payment(db, yk_id)
     if payment:
+        from aiogram import Bot
+        bot = Bot(token=settings.BOT_TOKEN)
         try:
-            from aiogram import Bot
-            bot = Bot(token=settings.BOT_TOKEN)
             await bot.send_message(
                 payment.user_id,
                 "🎉 <b>Оплата прошла успешно!</b>\n\n"
                 "Услуга / тариф успешно активированы на вашем аккаунте. Спасибо за поддержку СтудМэч! 🤲🏻",
                 parse_mode="HTML",
             )
-            await bot.session.close()
         except Exception as notify_err:
             logger.warning(f"Failed to notify user {payment.user_id} about payment: {notify_err}")
+        finally:
+            await bot.session.close()
 
     return {"status": "ok"}

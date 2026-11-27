@@ -18,6 +18,17 @@
   </div>
 </div>
 
+{% if request is defined and request.query_params is defined and request.query_params.get('error') %}
+<div class="card" style="background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.35);color:#fca5a5;padding:12px 16px;margin-bottom:20px;font-size:14px;">
+  ⚠️ {{ request.query_params.get('error') }}
+</div>
+{% endif %}
+{% if request is defined and request.query_params is defined and request.query_params.get('exported') %}
+<div class="card" style="background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.35);color:#6ee7b7;padding:12px 16px;margin-bottom:20px;font-size:14px;">
+  ✅ Данные пользователя успешно выгружены и отправлены в Telegram!
+</div>
+{% endif %}
+
 <!-- Статистика по продуктам -->
 <div class="grid grid-4" style="margin-bottom:24px;">
   {% for ps in product_stats %}
@@ -91,7 +102,7 @@
       </thead>
       <tbody>
         {% for p in payments %}
-        {% set prod_id = p.product.value if hasattr(p.product, 'value') else p.product|string %}
+        {% set prod_id = p.product.value if p.product.value is defined else p.product|string %}
         {% set prod_meta = catalog_map.get(prod_id, None) %}
         <tr>
           <td style="font-size:11px;color:var(--muted);" class="mono">
@@ -158,7 +169,7 @@
           <td>{{ req.user.email if req.user else '—' }}</td>
           <td style="color:var(--muted);font-size:13px;" class="mono">{{ req.created_at.strftime('%d.%m.%Y') }}</td>
           <td>
-            <form method="POST" action="/admin/data-export/{{ req.id }}/process">
+            <form method="POST" action="/admin/payments/export-data/{{ req.id }}/send">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <button type="submit" class="btn btn-primary btn-sm">📤 Выгрузить и отправить</button>
             </form>

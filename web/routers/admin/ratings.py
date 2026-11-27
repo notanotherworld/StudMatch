@@ -30,7 +30,7 @@ async def ratings_page(
     query = (
         select(Profile)
         .join(User, Profile.user_id == User.id)
-        .options(selectinload(Profile.user))
+        .options(selectinload(Profile.user).selectinload(User.university))
         .where(Profile.is_complete == True, User.is_active == True)
     )
     if university_id:

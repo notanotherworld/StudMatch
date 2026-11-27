@@ -1,11 +1,13 @@
 """
 Единый сервис диагностики и проверки работоспособности всех модулей системы.
-Проверяет: PostgreSQL, Redis, MinIO S3, Telegram Bot API, SMTP Mailer, YooKassa Payments.
+Проверяет: PostgreSQL, Redis, MinIO S3, Telegram Bot API, SMTP Mailer, YooKassa Payments, Backups (3-2-1).
 """
 import time
 import asyncio
+import html
 import logging
 import socket
+from urllib.parse import urlsplit, urlunsplit
 from typing import Dict, Any, List, Optional
 from datetime import datetime, timezone
 
@@ -51,12 +53,33 @@ async def check_database(db: AsyncSession) -> Dict[str, Any]:
         }
 
 
+def _redact_url_credentials(raw_url: str) -> str:
+    """Скрывает пароль/учётные данные в URL (например Redis) перед выводом в диагностику."""
+    try:
+        parts = urlsplit(raw_url)
+        if parts.password or parts.username:
+            host = parts.hostname or ""
+            port = f":{parts.port}" if parts.port else ""
+            netloc = f"***@{host}{port}"
+            return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+    except Exception:
+        pass
+    return raw_url
+
+
 async def check_redis() -> Dict[str, Any]:
     """Проверка доступности и производительности Redis."""
     start_time = time.perf_counter()
+    safe_redis_url = _redact_url_credentials(settings.REDIS_URL)
+    r = None
     try:
         import redis.asyncio as aioredis
-        r = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
+        r = aioredis.from_url(
+            settings.REDIS_URL,
+            decode_responses=True,
+            socket_connect_timeout=3.0,
+            socket_timeout=3.0,
+        )
 
         # Выполняем пинг и тестовую запись
         await r.ping()
@@ -64,7 +87,6 @@ async def check_redis() -> Dict[str, Any]:
         await r.setex(test_key, 10, "ok")
         val = await r.get(test_key)
         await r.delete(test_key)
-        await r.aclose()
 
         latency_ms = round((time.perf_counter() - start_time) * 1000, 2)
         if val == "ok":
@@ -72,7 +94,7 @@ async def check_redis() -> Dict[str, Any]:
                 "name": "Redis Cache & FSM",
                 "status": "OK",
                 "latency_ms": latency_ms,
-                "details": f"PING & Read/Write OK ({settings.REDIS_URL})",
+                "details": f"PING & Read/Write OK ({safe_redis_url})",
                 "error": None,
             }
         else:
@@ -89,20 +111,26 @@ async def check_redis() -> Dict[str, Any]:
             "name": "Redis Cache & FSM",
             "status": "ERROR",
             "latency_ms": None,
-            "details": f"Не удалось подключиться к Redis ({settings.REDIS_URL})",
+            "details": f"Не удалось подключиться к Redis ({safe_redis_url})",
             "error": str(e),
         }
+    finally:
+        if r is not None:
+            try:
+                await r.aclose()
+            except Exception:
+                pass
 
 
 async def check_minio() -> Dict[str, Any]:
-    """Проверка доступности S3 хранилища MinIO."""
+    """Проверка доступности S3 хранилища MinIO (без блокировки event loop)."""
     start_time = time.perf_counter()
     try:
         from bot.utils.minio_client import get_minio_client
         client = get_minio_client()
 
         bucket_name = getattr(settings, "MINIO_BUCKET_DOCUMENTS", "documents")
-        bucket_exists = client.bucket_exists(bucket_name)
+        bucket_exists = await asyncio.to_thread(client.bucket_exists, bucket_name)
         latency_ms = round((time.perf_counter() - start_time) * 1000, 2)
 
         if bucket_exists:
@@ -220,6 +248,123 @@ async def check_yookassa() -> Dict[str, Any]:
         }
 
 
+async def check_backups() -> Dict[str, Any]:
+    """Проверка свежести, целостности и офсайт-выгрузки резервных копий."""
+    start_time = time.perf_counter()
+    name = "Backups (3-2-1)"
+    try:
+        from bot.services.backup_service import read_backup_manifest, _format_bytes
+
+        if not getattr(settings, "BACKUP_ENABLED", True):
+            return {
+                "name": name,
+                "status": "WARN",
+                "latency_ms": round((time.perf_counter() - start_time) * 1000, 2),
+                "details": "Бэкапы отключены (BACKUP_ENABLED=false)",
+                "error": "Backups disabled",
+            }
+
+        manifest = read_backup_manifest()
+        is_dev_sqlite = bool(getattr(settings, "DEBUG", False)) or str(
+            getattr(settings, "DATABASE_URL", "")
+        ).startswith("sqlite")
+
+        if manifest is None:
+            latency_ms = round((time.perf_counter() - start_time) * 1000, 2)
+            if is_dev_sqlite:
+                return {
+                    "name": name,
+                    "status": "WARN",
+                    "latency_ms": latency_ms,
+                    "details": "Бэкапы не запускались (локальный dev-режим)",
+                    "error": None,
+                }
+            return {
+                "name": name,
+                "status": "ERROR",
+                "latency_ms": latency_ms,
+                "details": "Нет ни одного выполненного бэкапа! Проверьте контейнер studmatch-backup",
+                "error": "No backup manifest found",
+            }
+
+        raw_ts = manifest.get("timestamp_utc")
+        if not raw_ts:
+            return {
+                "name": name,
+                "status": "ERROR",
+                "latency_ms": round((time.perf_counter() - start_time) * 1000, 2),
+                "details": "Манифест бэкапа не содержит timestamp_utc",
+                "error": "Invalid backup manifest",
+            }
+
+        last_dt = datetime.fromisoformat(str(raw_ts))
+        if last_dt.tzinfo is None:
+            last_dt = last_dt.replace(tzinfo=timezone.utc)
+        age_hours = max(0.0, (datetime.now(timezone.utc) - last_dt).total_seconds() / 3600.0)
+
+        latency_ms = round((time.perf_counter() - start_time) * 1000, 2)
+        status_val = str(manifest.get("status", "error")).lower()
+        if status_val in ("error", "partial"):
+            errs = manifest.get("errors") or []
+            joined_err = "; ".join(str(e) for e in errs) if errs else f"status={status_val}"
+            return {
+                "name": name,
+                "status": "ERROR",
+                "latency_ms": latency_ms,
+                "details": f"Последний бэкап ({age_hours:.1f}ч назад) завершился со статусом {status_val.upper()}",
+                "error": joined_err,
+            }
+
+        max_age_hours = float(getattr(settings, "BACKUP_MAX_AGE_HOURS", 30))
+        if age_hours > max_age_hours:
+            return {
+                "name": name,
+                "status": "ERROR",
+                "latency_ms": latency_ms,
+                "details": f"Последний бэкап устарел ({age_hours:.1f} ч назад, лимит {int(max_age_hours)} ч)",
+                "error": "Backup stale",
+            }
+
+        if not manifest.get("offsite_ok"):
+            return {
+                "name": name,
+                "status": "WARN",
+                "latency_ms": latency_ms,
+                "details": f"Локальный бэкап OK ({age_hours:.1f}ч назад), но НЕ настроена внешняя выгрузка (BACKUP_S3_* / BACKUP_TG_CHAT_ID)!",
+                "error": "No off-site target configured",
+            }
+
+        db_info = manifest.get("db") or {}
+        media_info = manifest.get("media") or {}
+        db_size = _format_bytes(db_info.get("size_bytes", 0))
+        media_size = _format_bytes(media_info.get("size_bytes", 0)) if media_info.get("included", True) else "выкл"
+
+        targets_list = []
+        if (manifest.get("s3") or {}).get("ok"):
+            targets_list.append("S3")
+        if (manifest.get("telegram") or {}).get("ok"):
+            targets_list.append("Telegram")
+        targets = " + ".join(targets_list) if targets_list else "Офсайт"
+        enc = "AES-256" if manifest.get("encrypted") else "без шифрования"
+
+        return {
+            "name": name,
+            "status": "OK",
+            "latency_ms": latency_ms,
+            "details": f"Свежий ({age_hours:.1f}ч назад) · БД {db_size} · Медиа {media_size} · Офсайт: {targets} · {enc}",
+            "error": None,
+        }
+    except Exception as e:
+        logger.error(f"Health check failed for Backups: {e}", exc_info=True)
+        return {
+            "name": name,
+            "status": "ERROR",
+            "latency_ms": None,
+            "details": "Ошибка проверки состояния бэкапов",
+            "error": str(e),
+        }
+
+
 async def run_full_diagnostics(bot, db: Optional[AsyncSession] = None) -> Dict[str, Any]:
     """Запустить полный комплекс проверок всех сервисов системы."""
     start_all = time.perf_counter()
@@ -235,8 +380,9 @@ async def run_full_diagnostics(bot, db: Optional[AsyncSession] = None) -> Dict[s
     bot_res = await check_telegram_bot(bot)
     smtp_res = await check_smtp()
     yookassa_res = await check_yookassa()
+    backup_res = await check_backups()
 
-    services = [db_res, redis_res, minio_res, bot_res, smtp_res, yookassa_res]
+    services = [db_res, redis_res, minio_res, bot_res, smtp_res, yookassa_res, backup_res]
 
     has_error = any(s["status"] == "ERROR" for s in services)
     has_warn = any(s["status"] == "WARN" for s in services)
@@ -263,15 +409,29 @@ async def hourly_health_monitor(bot) -> None:
             if diag["overall_status"] == "ERROR":
                 logger.error(f"🚨 ОБНАРУЖЕН СБОЙ СИСТЕМЫ: {diag}")
 
-                # Находим суперадминов в БД и слаем экстренный алерт
-                async with AsyncSessionLocal() as db:
-                    from database.models import Admin
-                    from sqlalchemy import select
-                    res = await db.execute(select(Admin).where(Admin.tg_user_id.is_not(None)))
-                    admins = res.scalars().all()
+                # Находим суперадминов в БД с обязательным fallback на settings.admin_ids (если БД упала!)
+                admin_tg_ids = set(getattr(settings, "admin_ids", []) or [])
+                try:
+                    async with AsyncSessionLocal() as db:
+                        from database.models import Admin
+                        from sqlalchemy import select
+                        res = await db.execute(
+                            select(Admin.tg_user_id).where(
+                                Admin.tg_user_id.is_not(None),
+                                Admin.is_active == True,
+                            )
+                        )
+                        for tid in res.scalars().all():
+                            if tid:
+                                admin_tg_ids.add(int(tid))
+                except Exception as db_err:
+                    logger.warning(f"Could not query Admin IDs from DB during outage, using settings.admin_ids: {db_err}")
 
                 failed_list = [s for s in diag["services"] if s["status"] == "ERROR"]
-                failed_str = "\n".join(f"• <b>{s['name']}</b>: {s['error']}" for s in failed_list)
+                failed_str = "\n".join(
+                    f"• <b>{html.escape(str(s.get('name', '')))}</b>: {html.escape(str(s.get('error', '')))}"
+                    for s in failed_list
+                )
 
                 alert_text = (
                     f"🚨 <b>ЭКСТРЕННЫЙ АЛЕРТ: СБОЙ СИСТЕМЫ!</b>\n\n"
@@ -280,11 +440,11 @@ async def hourly_health_monitor(bot) -> None:
                     f"👉 Запусти <b>/health</b> в боте или проверь консоль VPS (<code>python check_health.py</code>)."
                 )
 
-                for admin in admins:
+                for admin_tid in admin_tg_ids:
                     try:
-                        await bot.send_message(admin.tg_user_id, alert_text, parse_mode="HTML")
-                    except Exception:
-                        pass
+                        await bot.send_message(admin_tid, alert_text, parse_mode="HTML")
+                    except Exception as send_err:
+                        logger.warning(f"Failed to send health alert to {admin_tid}: {send_err}")
         except Exception as e:
             logger.error(f"Error in hourly_health_monitor: {e}", exc_info=True)
 

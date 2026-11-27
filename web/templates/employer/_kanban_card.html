@@ -14,7 +14,7 @@
           {{ profile.name if profile else '—' }}
         </a>
         <div style="font-size:11px;color:var(--text-muted);">
-          {% if user and user.university %}{{ user.university.short_name }}{% else %}РУДН{% endif %} • {{ profile.year if profile else 1 }} курс
+          {% if user and user.university %}{{ user.university.short_name }}{% else %}РУДН{% endif %} • {% if user and user.privacy and user.privacy.hide_course %}Курс скрыт{% elif profile and profile.year %}{{ profile.year }} курс{% else %}Курс не указан{% endif %}
         </div>
       </div>
     </div>

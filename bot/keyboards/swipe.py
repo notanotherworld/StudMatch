@@ -1,4 +1,5 @@
 """Inline и Reply клавиатуры для свайп-интерфейса."""
+from urllib.parse import urlparse
 from aiogram.types import (
     InlineKeyboardMarkup, InlineKeyboardButton,
     ReplyKeyboardMarkup, KeyboardButton, ReplyKeyboardRemove,
@@ -8,6 +9,17 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder, ReplyKeyboardBuilder
 from typing import List, Optional, Dict, Any, Set
 from database.models import InterestTag, User, ModeEnum
 from bot.config import settings
+
+
+def _is_valid_http_url(url: Optional[str]) -> bool:
+    """Проверяет, что URL безопасен и валиден для Telegram InlineKeyboardButton(url=...)."""
+    if not url or not isinstance(url, str):
+        return False
+    cleaned = url.strip()
+    if not cleaned or len(cleaned) > 300 or any(ch.isspace() for ch in cleaned):
+        return False
+    parsed = urlparse(cleaned)
+    return parsed.scheme in ("http", "https") and bool(parsed.netloc) and "." in parsed.netloc
 
 
 def consent_keyboard() -> InlineKeyboardMarkup:
@@ -127,15 +139,21 @@ def swipe_card_keyboard(profile_user_id: int, superlikes_count: int = 0) -> Inli
     return builder.as_markup()
 
 
-def incoming_like_keyboard(from_user_id: int, portfolio_url: Optional[str] = None) -> InlineKeyboardMarkup:
+def incoming_like_keyboard(
+    from_user_id: int,
+    portfolio_url: Optional[str] = None,
+    mode: Optional[str] = None,
+) -> InlineKeyboardMarkup:
     """Кнопки действий под карточкой входящего лайка или суперлайка."""
     builder = InlineKeyboardBuilder()
-    builder.button(text="❤️ Ответить взаимностью", callback_data=f"incoming:like:{from_user_id}")
-    builder.button(text="⏭ Пропустить", callback_data=f"incoming:skip:{from_user_id}")
-    if portfolio_url:
-        builder.button(text="🔗 Портфолио", url=portfolio_url)
+    suffix = f":{mode}" if mode else ""
+    builder.button(text="❤️ Ответить взаимностью", callback_data=f"incoming:like:{from_user_id}{suffix}")
+    builder.button(text="⏭ Пропустить", callback_data=f"incoming:skip:{from_user_id}{suffix}")
+    has_valid_url = _is_valid_http_url(portfolio_url)
+    if has_valid_url:
+        builder.button(text="🔗 Портфолио", url=portfolio_url.strip())
     builder.button(text="🚨 Пожаловаться", callback_data=f"report:{from_user_id}")
-    if portfolio_url:
+    if has_valid_url:
         builder.adjust(2, 1, 1)
     else:
         builder.adjust(2, 1)
@@ -291,8 +309,9 @@ def career_swipe_card_keyboard(
 ) -> InlineKeyboardMarkup:
     """Кнопки действий под карьерной анкетой студента."""
     builder = InlineKeyboardBuilder()
-    if portfolio_url and portfolio_url.startswith("http"):
-        builder.button(text="🔗 Портфолио / Резюме", url=portfolio_url)
+    has_valid_url = _is_valid_http_url(portfolio_url)
+    if has_valid_url:
+        builder.button(text="🔗 Портфолио / Резюме", url=portfolio_url.strip())
 
     builder.button(text="🤝 Коннект", callback_data=f"swipe:like:{profile_user_id}")
     builder.button(text="⏭ Скип", callback_data=f"swipe:skip:{profile_user_id}")
@@ -303,7 +322,7 @@ def career_swipe_card_keyboard(
     builder.button(text="🔄 Шпора", callback_data="swipe:rewind")
     builder.button(text="🚨 Пожаловаться", callback_data=f"report:{profile_user_id}")
 
-    if portfolio_url and portfolio_url.startswith("http"):
+    if has_valid_url:
         builder.adjust(1, 2, 2, 2)
     else:
         builder.adjust(2, 2, 2)

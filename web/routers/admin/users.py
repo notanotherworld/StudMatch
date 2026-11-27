@@ -2,6 +2,7 @@
 import html
 import io
 import csv
+import logging
 import re
 from typing import Optional, List, Dict, Any, Set
 from fastapi import APIRouter, Request, Depends, Form, Query, Response, HTTPException
@@ -11,11 +12,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update, delete, or_, and_, func, exists
 from sqlalchemy.orm import selectinload
 
-from web.dependencies import get_db, get_current_admin, check_csrf
+from web.dependencies import get_db, get_current_admin, require_superadmin, check_csrf
 from web.utils.audit import log_admin_action
 from web.utils.csv_export import sanitize_csv_row
 from database.models import User, Profile, Swipe, Match, SwipeAction, ModeEnum, Report
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 templates = Jinja2Templates(directory="web/templates")
 
@@ -707,7 +709,7 @@ async def toggle_user_complete(
 @router.post("/users/restore-all-visibility", dependencies=[Depends(check_csrf)])
 async def restore_all_visibility(
     request: Request,
-    admin=Depends(get_current_admin),
+    admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -789,7 +791,7 @@ async def restore_all_visibility(
 @router.post("/users/hide-empty-profiles", dependencies=[Depends(check_csrf)])
 async def hide_empty_profiles_admin(
     request: Request,
-    admin=Depends(get_current_admin),
+    admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
     """Скрыть и снять заполненность со всех анкет-пустышек (где нет фото или имени)."""
@@ -831,7 +833,7 @@ async def hide_empty_profiles_admin(
 @router.post("/users/reset-all-swipes", dependencies=[Depends(check_csrf)])
 async def reset_all_swipes_admin(
     request: Request,
-    admin=Depends(get_current_admin),
+    admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
     """Сбросить историю свайпов и взаимных мэтчей для ВСЕХ пользователей (для тестирования)."""
@@ -924,7 +926,7 @@ async def set_user_premium_admin(
     request: Request,
     days: int = Form(default=30),
     action: str = Form(default="set"),
-    admin=Depends(get_current_admin),
+    admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
     """Выдать или отозвать Premium-статус пользователя администратором."""
@@ -985,7 +987,7 @@ async def adjust_superlikes(
     request: Request,
     delta: int = Form(...),
     reason: str = Form(default="Начисление администратором"),
-    admin=Depends(get_current_admin),
+    admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
     """Начислить или списать суперлайки."""
@@ -1049,7 +1051,7 @@ async def reset_user_swipes_admin(
 async def reset_user_all_interactions_admin(
     user_id: int,
     request: Request,
-    admin=Depends(get_current_admin),
+    admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
     """Сбросить ВСЕ свайпы (и исходящие, и входящие) и взаимные мэтчи пользователя."""
@@ -1254,35 +1256,63 @@ async def user_swipes(
     )
 
 
+async def _execute_in_savepoint(db: AsyncSession, stmt, params: Optional[dict] = None) -> None:
+    """Выполняет SQL в savepoint (защита от InFailedSQLTransactionError в PostgreSQL)."""
+    nested = db.begin_nested() if hasattr(db, "begin_nested") else None
+    if nested is not None and hasattr(nested, "__aenter__"):
+        async with nested:
+            if params is not None:
+                await db.execute(stmt, params)
+            else:
+                await db.execute(stmt)
+    else:
+        if params is not None:
+            await db.execute(stmt, params)
+        else:
+            await db.execute(stmt)
+
+
 @router.post("/users/delete-all-test", dependencies=[Depends(check_csrf)])
 async def delete_all_test_users(
-    admin=Depends(get_current_admin),
+    admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
-    """Удаляет все тестовые и фейковые анкеты из базы данных."""
+    """Удаляет все тестовые и фейковые анкеты из базы данных (ADM-C4)."""
     from sqlalchemy import text
+
+    fake_subq = "SELECT id FROM users WHERE is_fake = TRUE OR id BETWEEN 900000001 AND 900000100"
     statements = [
-        "UPDATE users SET referrer_id = NULL WHERE is_fake = TRUE OR id BETWEEN 900000001 AND 900000100;",
-        "DELETE FROM swipes WHERE from_user_id IN (SELECT id FROM users WHERE is_fake = TRUE OR id BETWEEN 900000001 AND 900000100) OR to_user_id IN (SELECT id FROM users WHERE is_fake = TRUE OR id BETWEEN 900000001 AND 900000100);",
-        "DELETE FROM matches WHERE user1_id IN (SELECT id FROM users WHERE is_fake = TRUE OR id BETWEEN 900000001 AND 900000100) OR user2_id IN (SELECT id FROM users WHERE is_fake = TRUE OR id BETWEEN 900000001 AND 900000100);",
-        "DELETE FROM achievements WHERE user_id IN (SELECT id FROM users WHERE is_fake = TRUE OR id BETWEEN 900000001 AND 900000100);",
-        "DELETE FROM payments WHERE user_id IN (SELECT id FROM users WHERE is_fake = TRUE OR id BETWEEN 900000001 AND 900000100);",
-        "DELETE FROM reports WHERE reporter_id IN (SELECT id FROM users WHERE is_fake = TRUE OR id BETWEEN 900000001 AND 900000100) OR reported_id IN (SELECT id FROM users WHERE is_fake = TRUE OR id BETWEEN 900000001 AND 900000100);",
-        "DELETE FROM data_export_requests WHERE user_id IN (SELECT id FROM users WHERE is_fake = TRUE OR id BETWEEN 900000001 AND 900000100);",
-        "DELETE FROM email_tokens WHERE user_id IN (SELECT id FROM users WHERE is_fake = TRUE OR id BETWEEN 900000001 AND 900000100);",
-        "DELETE FROM promo_activations WHERE user_id IN (SELECT id FROM users WHERE is_fake = TRUE OR id BETWEEN 900000001 AND 900000100);",
-        "DELETE FROM profiles WHERE user_id IN (SELECT id FROM users WHERE is_fake = TRUE OR id BETWEEN 900000001 AND 900000100);",
+        f"UPDATE users SET referrer_id = NULL WHERE referrer_id IN ({fake_subq});",
+        f"DELETE FROM employer_profile_access WHERE profile_id IN (SELECT id FROM profiles WHERE user_id IN ({fake_subq}));",
+        f"DELETE FROM chat_messages WHERE sender_id IN ({fake_subq}) OR match_id IN (SELECT id FROM matches WHERE user1_id IN ({fake_subq}) OR user2_id IN ({fake_subq}) OR project_id IN (SELECT id FROM projects WHERE user_id IN ({fake_subq})));",
+        f"DELETE FROM swipes WHERE from_user_id IN ({fake_subq}) OR to_user_id IN ({fake_subq}) OR to_project_id IN (SELECT id FROM projects WHERE user_id IN ({fake_subq}));",
+        f"DELETE FROM matches WHERE user1_id IN ({fake_subq}) OR user2_id IN ({fake_subq}) OR project_id IN (SELECT id FROM projects WHERE user_id IN ({fake_subq}));",
+        f"DELETE FROM achievements WHERE user_id IN ({fake_subq});",
+        f"DELETE FROM payments WHERE user_id IN ({fake_subq});",
+        f"DELETE FROM reports WHERE reporter_id IN ({fake_subq}) OR reported_id IN ({fake_subq});",
+        f"DELETE FROM data_export_requests WHERE user_id IN ({fake_subq});",
+        f"DELETE FROM email_tokens WHERE user_id IN ({fake_subq});",
+        f"DELETE FROM promo_activations WHERE user_id IN ({fake_subq});",
+        f"DELETE FROM user_privacy_settings WHERE user_id IN ({fake_subq});",
+        f"DELETE FROM support_tickets WHERE user_id IN ({fake_subq});",
+        f"DELETE FROM economy_transactions WHERE user_id IN ({fake_subq});",
+        f"DELETE FROM user_daily_quests WHERE user_id IN ({fake_subq});",
+        f"DELETE FROM user_permanent_quests WHERE user_id IN ({fake_subq});",
+        f"DELETE FROM user_inventory WHERE user_id IN ({fake_subq});",
+        f"DELETE FROM user_received_gifts WHERE sender_id IN ({fake_subq}) OR recipient_id IN ({fake_subq});",
+        f"DELETE FROM projects WHERE user_id IN ({fake_subq});",
+        f"DELETE FROM profiles WHERE user_id IN ({fake_subq});",
         "DELETE FROM users WHERE is_fake = TRUE OR id BETWEEN 900000001 AND 900000100;",
     ]
     for stmt in statements:
         try:
-            await db.execute(text(stmt))
-        except Exception:
-            pass
+            await _execute_in_savepoint(db, text(stmt))
+        except Exception as e:
+            logger.warning(f"[delete_all_test_users] Statement skipped/failed: {stmt[:80]}... err={e}")
     await db.commit()
 
     await log_admin_action(
-        db, admin, action="delete_all_test_users", target_type="user",
+        db=db, admin=admin, action="delete_all_test_users", target_type="user",
         details="Удалены все тестовые и фейковые анкеты",
     )
     return RedirectResponse("/admin/users", status_code=302)
@@ -1291,33 +1321,44 @@ async def delete_all_test_users(
 @router.post("/users/{user_id}/delete", dependencies=[Depends(check_csrf)])
 async def delete_single_user(
     user_id: int,
-    admin=Depends(get_current_admin),
+    admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
-    """Каскадное удаление конкретного пользователя."""
+    """Каскадное удаление конкретного пользователя (ADM-C4)."""
     from sqlalchemy import text
+
     statements = [
         "UPDATE users SET referrer_id = NULL WHERE referrer_id = :uid;",
-        "DELETE FROM swipes WHERE from_user_id = :uid OR to_user_id = :uid;",
-        "DELETE FROM matches WHERE user1_id = :uid OR user2_id = :uid;",
+        "DELETE FROM employer_profile_access WHERE profile_id IN (SELECT id FROM profiles WHERE user_id = :uid);",
+        "DELETE FROM chat_messages WHERE sender_id = :uid OR match_id IN (SELECT id FROM matches WHERE user1_id = :uid OR user2_id = :uid OR project_id IN (SELECT id FROM projects WHERE user_id = :uid));",
+        "DELETE FROM swipes WHERE from_user_id = :uid OR to_user_id = :uid OR to_project_id IN (SELECT id FROM projects WHERE user_id = :uid);",
+        "DELETE FROM matches WHERE user1_id = :uid OR user2_id = :uid OR project_id IN (SELECT id FROM projects WHERE user_id = :uid);",
         "DELETE FROM achievements WHERE user_id = :uid;",
         "DELETE FROM payments WHERE user_id = :uid;",
         "DELETE FROM reports WHERE reporter_id = :uid OR reported_id = :uid;",
         "DELETE FROM data_export_requests WHERE user_id = :uid;",
         "DELETE FROM email_tokens WHERE user_id = :uid;",
         "DELETE FROM promo_activations WHERE user_id = :uid;",
+        "DELETE FROM user_privacy_settings WHERE user_id = :uid;",
+        "DELETE FROM support_tickets WHERE user_id = :uid;",
+        "DELETE FROM economy_transactions WHERE user_id = :uid;",
+        "DELETE FROM user_daily_quests WHERE user_id = :uid;",
+        "DELETE FROM user_permanent_quests WHERE user_id = :uid;",
+        "DELETE FROM user_inventory WHERE user_id = :uid;",
+        "DELETE FROM user_received_gifts WHERE sender_id = :uid OR recipient_id = :uid;",
+        "DELETE FROM projects WHERE user_id = :uid;",
         "DELETE FROM profiles WHERE user_id = :uid;",
         "DELETE FROM users WHERE id = :uid;",
     ]
     for stmt in statements:
         try:
-            await db.execute(text(stmt), {"uid": user_id})
-        except Exception:
-            pass
+            await _execute_in_savepoint(db, text(stmt), {"uid": user_id})
+        except Exception as e:
+            logger.warning(f"[delete_single_user uid={user_id}] Statement skipped/failed: {stmt[:80]}... err={e}")
     await db.commit()
 
     await log_admin_action(
-        db, admin, action="delete_user", target_type="user", target_id=str(user_id),
+        db=db, admin=admin, action="delete_user", target_type="user", target_id=str(user_id),
         details=f"Удален пользователь #{user_id}",
     )
     return RedirectResponse("/admin/users", status_code=302)

@@ -4,6 +4,7 @@ Webhook обрабатывается в web/routers/admin/payments.py
 """
 import asyncio
 import functools
+import html
 import logging
 import os
 import uuid
@@ -34,8 +35,19 @@ async def initiate_payment(callback: CallbackQuery, user: User, db: AsyncSession
         await callback.answer("Этот тариф временно недоступен.", show_alert=True)
         return
 
-    # Подбираем enum PaymentProduct если есть, иначе fallback
-    enum_prod = getattr(PaymentProduct, product_key, None) or PaymentProduct.premium_1m
+    # Определяем enum PaymentProduct без опасной подмены кастомных тарифов на premium_1m;
+    # реальный код товара фиксируется в Payment.product_code.
+    btype_to_enum = {
+        "superlikes": PaymentProduct.superlike_1,
+        "boost": PaymentProduct.boost_24h,
+        "premium": PaymentProduct.premium_1m,
+        "credits": PaymentProduct.credits_100,
+    }
+    enum_prod = getattr(PaymentProduct, product_key, None) or btype_to_enum.get(product_item.get("bonus_type"))
+    if enum_prod is None:
+        await callback.answer("Некорректная конфигурация тарифа. Обратитесь в поддержку.", show_alert=True)
+        return
+
     price_val = float(product_item.get("price", 199))
     label_val = f"{product_item.get('emoji', '💎')} {product_item.get('name', 'Тариф')}"
 
@@ -45,12 +57,13 @@ async def initiate_payment(callback: CallbackQuery, user: User, db: AsyncSession
         "product": enum_prod,
     }
 
-    # Создаём запись платежа в БД
+    # Создаём запись платежа в БД с сохранением точного product_code
     payment = await create_payment(
         db,
         user_id=user.id,
         product=product_info["product"],
         amount_rub=product_info["amount"],
+        product_code=product_key,
     )
 
     has_yk = bool(
@@ -113,9 +126,10 @@ async def initiate_payment(callback: CallbackQuery, user: User, db: AsyncSession
         builder.button(text="💳 Оплатить", url=confirmation_url)
         builder.adjust(1)
 
+        safe_label = html.escape(product_info["label"])
         await callback.answer()
         await callback.message.answer(
-            f"💳 <b>Оплата: {product_info['label']}</b>\n\n"
+            f"💳 <b>Оплата: {safe_label}</b>\n\n"
             f"Сумма: <b>{product_info['amount']} ₽</b>\n\n"
             f"Нажми кнопку ниже для перехода к безопасной оплате через ЮKassa.\n"
             f"После оплаты товар будет начислен автоматически! ✅",
@@ -137,10 +151,11 @@ async def initiate_payment(callback: CallbackQuery, user: User, db: AsyncSession
         # Подтверждаем платёж и начисляем премиум/услугу
         confirmed_payment = await confirm_payment(db, test_yk_id)
 
+        safe_label = html.escape(product_info["label"])
         await callback.answer("🛠 [Dev Mode] Оплата симулирована!", show_alert=False)
         await callback.message.answer(
             f"🎉 <b>[Тестовый режим] Оплата успешно симулирована!</b>\n\n"
-            f"Тариф: <b>{product_info['label']}</b> ({product_info['amount']} ₽)\n"
+            f"Тариф: <b>{safe_label}</b> ({product_info['amount']} ₽)\n"
             f"Статус: <b>Успешно активирован</b> на твоём аккаунте! ✅\n\n"
             f"<i>(При указании YOOKASSA_SHOP_ID и YOOKASSA_SECRET_KEY в .env здесь будет сформирована реальная кнопка оплаты картой / СБП)</i>",
             parse_mode="HTML",

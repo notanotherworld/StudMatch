@@ -80,25 +80,25 @@ async def is_email_verification_enabled() -> bool:
 
 async def set_system_setting(key: str, value: str, description: Optional[str] = None) -> None:
     """
-    Сохранить системную настройку в БД и мгновенно обновить/сбросить Redis cache.
+    Сохранить системную настройку в БД (совместимо с PostgreSQL и SQLite) и обновить Redis cache.
     """
     async with AsyncSessionLocal() as db:
-        stmt = (
-            insert(SystemSetting)
-            .values(key=key, value=value, description=description)
-            .on_conflict_do_update(
-                index_elements=[SystemSetting.key],
-                set_={"value": value},
-            )
-        )
-        await db.execute(stmt)
+        res = await db.execute(select(SystemSetting).where(SystemSetting.key == key))
+        existing = res.scalar_one_or_none()
+        if existing:
+            existing.value = value
+            if description is not None:
+                existing.description = description
+        else:
+            db.add(SystemSetting(key=key, value=value, description=description))
         await db.commit()
 
     cache_key = f"sys_setting:{key}"
     try:
         r = get_redis_client()
-        await r.delete(cache_key)
-        await r.setex(cache_key, 300, value)
+        if r is not None:
+            await r.delete(cache_key)
+            await r.setex(cache_key, 300, value)
     except Exception:
         pass
 

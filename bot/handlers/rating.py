@@ -31,10 +31,15 @@ async def _send_hall_of_fame(target_message: Message, user: User, db: AsyncSessi
         from sqlalchemy.orm import selectinload
         result = await db.execute(
             select(Profile)
+            .join(User, Profile.user_id == User.id)
             .options(
                 selectinload(Profile.user).selectinload(User.university)
             )
-            .where(Profile.is_complete == True)
+            .where(
+                Profile.is_complete == True,
+                Profile.is_visible == True,
+                User.is_active == True,
+            )
             .order_by(Profile.rating_score.desc().nullslast())
             .limit(12)
         )
@@ -62,12 +67,12 @@ async def _send_hall_of_fame(target_message: Message, user: User, db: AsyncSessi
 
         builder = InlineKeyboardBuilder()
 
-        # Кнопки быстрого открытия анкеты каждого студента из Зала славы
+        # Кнопки быстрого открытия анкеты каждого студента из Зала славы (plain text, без html.escape)
         for idx, p in enumerate(profiles, start=1):
-            name = html.escape(p.name or "Студент")
+            raw_btn_name = (p.name or "Студент").strip()[:24]
             medal = "🥇" if idx == 1 else ("🥈" if idx == 2 else ("🥉" if idx == 3 else f"{idx}."))
             u = p.user
-            p_label = f"{medal} 💎 {name}" if (u and getattr(u, "is_premium", False)) else f"{medal} {name}"
+            p_label = f"{medal} 💎 {raw_btn_name}" if (u and getattr(u, "is_premium", False)) else f"{medal} {raw_btn_name}"
             builder.button(text=p_label, callback_data=f"profile:open:{p.user_id}")
 
         profile_count = len(profiles)
@@ -88,7 +93,7 @@ async def _send_hall_of_fame(target_message: Message, user: User, db: AsyncSessi
         await target_message.answer("⚠️ Не удалось загрузить Зал славы. Попробуй ещё раз.")
 
 
-@router.message(StateFilter("*"), F.text.func(lambda t: bool(t and ("Зал славы" in t or "Топ" in t or "halloffame" in t.lower()))))
+@router.message(StateFilter("*"), F.text.in_({"🏅 Зал славы", "Зал славы", "🏆 Топ", "Топ"}))
 @router.message(StateFilter("*"), Command("halloffame"))
 @router.message(StateFilter("*"), Command("top"))
 async def cmd_hall_of_fame(message: Message, user: User, db: AsyncSession, state: FSMContext):
@@ -137,7 +142,7 @@ async def show_achievements(callback: CallbackQuery, user: User, db: AsyncSessio
         for a in achievements:
             status_icon = {"pending": "⏳", "approved": "✅", "rejected": "❌"}.get(a.verified.value, "?")
             label = ACHIEVEMENT_LABELS.get(a.type.value, a.type.value)
-            lines.append(f"{status_icon} {label}: {a.title}")
+            lines.append(f"{status_icon} {label}: {html.escape(a.title or '')}")
         text = "🏆 <b>Мои достижения:</b>\n\n" + "\n".join(lines)
     else:
         text = "🏆 <b>Достижений пока нет.</b>\n\nДобавь первое!"
@@ -288,7 +293,7 @@ async def process_document(message: Message, state: FSMContext, user: User, db: 
     await message.answer(
         "✅ <b>Достижение отправлено на проверку!</b>\n\n"
         f"📋 <b>{ACHIEVEMENT_LABELS.get(data['ach_type'], '')}</b>\n"
-        f"🏷 {data['title']}\n\n"
+        f"🏷 {html.escape(str(data['title']))}\n\n"
         "⏳ Модератор проверит документ в течение 1–3 дней.\n"
         "После подтверждения очки будут начислены в рейтинг автоматически.",
         parse_mode="HTML",

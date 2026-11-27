@@ -4,7 +4,7 @@
 import html
 from typing import Optional, List, Dict, Any, Set
 from aiogram import Router, F
-from aiogram.filters import StateFilter
+from aiogram.filters import Command, StateFilter
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
 from sqlalchemy import select, update, delete
@@ -97,10 +97,10 @@ async def change_mode_prompt(callback: CallbackQuery):
 
 @router.callback_query(F.data == "settings:edit_interests")
 async def edit_interests_prompt(callback: CallbackQuery, user: User, state: FSMContext, db: AsyncSession):
-    await callback.answer()
     if not user.profile:
         await callback.answer("Сначала заполни анкету!", show_alert=True)
         return
+    await callback.answer()
 
     selected = list(user.profile.interest_ids or [])
     custom_interests = user.profile.custom_interests
@@ -113,7 +113,11 @@ async def edit_interests_prompt(callback: CallbackQuery, user: User, state: FSMC
 
     result = await db.execute(select(InterestTag).order_by(InterestTag.id))
     tags = list(result.scalars().all())
-    custom_note = f"\n\n✍️ <i>Текущий свой интерес: {user.profile.custom_interests}</i>" if user.profile.custom_interests else ""
+    custom_note = (
+        f"\n\n✍️ <i>Текущий свой интерес: {html.escape(user.profile.custom_interests)}</i>"
+        if user.profile.custom_interests
+        else ""
+    )
     await callback.message.answer(
         f"Выбери интересующие теги или нажми <b>✍️ Написать свой</b>:{custom_note}",
         parse_mode="HTML",
@@ -552,15 +556,14 @@ async def reset_user_swipes(event, user: User, db: AsyncSession):
 
 
 # ─── Фильтры поиска анкет ─────────────────────────────────────
-@router.callback_query(F.data == "settings:filters")
-async def show_search_filters(callback: CallbackQuery, user: User):
-    await callback.answer()
+async def _render_search_filters(callback: CallbackQuery, user: User):
+    """Отрисовка экрана фильтров поиска без вызова callback.answer()."""
     prof = user.profile
     min_a = prof.filter_min_age if prof and prof.filter_min_age else 17
     max_a = prof.filter_max_age if prof and prof.filter_max_age else 30
     min_y = prof.filter_min_year if prof and prof.filter_min_year else 1
     max_y = prof.filter_max_year if prof and prof.filter_max_year else 6
-    major = prof.filter_major if prof and prof.filter_major and prof.filter_major != "all" else "✨ Любой"
+    major = html.escape(prof.filter_major) if (prof and prof.filter_major and prof.filter_major != "all") else "✨ Любой"
 
     text = (
         "🎯 <b>Настройки фильтров поиска анкет</b>\n\n"
@@ -574,6 +577,12 @@ async def show_search_filters(callback: CallbackQuery, user: User):
         await callback.message.edit_text(text, parse_mode="HTML", reply_markup=search_filters_keyboard(prof))
     except Exception:
         await callback.message.answer(text, parse_mode="HTML", reply_markup=search_filters_keyboard(prof))
+
+
+@router.callback_query(F.data == "settings:filters")
+async def show_search_filters(callback: CallbackQuery, user: User):
+    await callback.answer()
+    await _render_search_filters(callback, user)
 
 
 @router.callback_query(F.data == "filter:edit_age")
@@ -612,7 +621,7 @@ async def filter_set_age_callback(callback: CallbackQuery, user: User, state: FS
     await callback.answer(f"Возраст: {min_a}–{max_a} лет", show_alert=True)
     prof_res = await db.execute(select(Profile).where(Profile.user_id == user.id))
     user.profile = prof_res.scalar_one_or_none()
-    await show_search_filters(callback, user)
+    await _render_search_filters(callback, user)
 
 
 @router.message(FilterState.waiting_custom_age_range)
@@ -624,7 +633,7 @@ async def process_custom_age_range(message: Message, state: FSMContext, user: Us
     import re
     match = re.match(r"^(\d{2})[-–—](\d{2})$", text_val)
     if not match:
-        await message.answer("⚠️ Пожалуйста, укажи диапазон в формате <code>18-24</code>:")
+        await message.answer("⚠️ Пожалуйста, укажи диапазон в формате <code>18-24</code>:", parse_mode="HTML")
         return
 
     min_a, max_a = int(match.group(1)), int(match.group(2))
@@ -647,9 +656,9 @@ async def process_custom_age_range(message: Message, state: FSMContext, user: Us
     user.profile = prof_res.scalar_one_or_none()
 
     await message.answer(f"✅ Фильтр возраста установлен: <b>{min_a}–{max_a} лет</b>!", parse_mode="HTML")
-    min_y = user.profile.filter_min_year if user.profile.filter_min_year else 1
-    max_y = user.profile.filter_max_year if user.profile.filter_max_year else 6
-    major = user.profile.filter_major if user.profile.filter_major and user.profile.filter_major != "all" else "✨ Любой"
+    min_y = user.profile.filter_min_year if (user.profile and user.profile.filter_min_year) else 1
+    max_y = user.profile.filter_max_year if (user.profile and user.profile.filter_max_year) else 6
+    major = html.escape(user.profile.filter_major) if (user.profile and user.profile.filter_major and user.profile.filter_major != "all") else "✨ Любой"
     text = (
         "🎯 <b>Настройки фильтров поиска анкет</b>\n\n"
         "Укажи параметры студентов, которых ты хочешь встречать при свайпах:\n\n"
@@ -688,7 +697,7 @@ async def filter_set_year_callback(callback: CallbackQuery, user: User, db: Asyn
     await callback.answer(f"Курс: {min_y}–{max_y}", show_alert=True)
     prof_res = await db.execute(select(Profile).where(Profile.user_id == user.id))
     user.profile = prof_res.scalar_one_or_none()
-    await show_search_filters(callback, user)
+    await _render_search_filters(callback, user)
 
 
 @router.callback_query(F.data == "filter:edit_major")
@@ -724,7 +733,7 @@ async def filter_set_major_callback(callback: CallbackQuery, user: User, db: Asy
     await callback.answer(alert_text, show_alert=True)
     prof_res = await db.execute(select(Profile).where(Profile.user_id == user.id))
     user.profile = prof_res.scalar_one_or_none()
-    await show_search_filters(callback, user)
+    await _render_search_filters(callback, user)
 
 
 @router.callback_query(F.data == "filter:reset")
@@ -738,7 +747,7 @@ async def filter_reset_callback(callback: CallbackQuery, user: User, db: AsyncSe
     await callback.answer("Все фильтры поиска сброшены к стандартным!", show_alert=True)
     prof_res = await db.execute(select(Profile).where(Profile.user_id == user.id))
     user.profile = prof_res.scalar_one_or_none()
-    await show_search_filters(callback, user)
+    await _render_search_filters(callback, user)
 
 
 async def send_buy_menu(target: Message | CallbackQuery, user: User):
@@ -750,10 +759,10 @@ async def send_buy_menu(target: Message | CallbackQuery, user: User):
 
     lines = ["💎 <b>Тарифы, суперлайки и услуги СтудМэч</b>\n"]
     for p in active_products:
-        emoji = p.get("emoji", "💎")
-        name = p.get("name", "Услуга")
+        emoji = html.escape(str(p.get("emoji", "💎")))
+        name = html.escape(str(p.get("name", "Услуга")))
         price = p.get("price", 0)
-        desc = p.get("description", "")
+        desc = html.escape(str(p.get("description", "")))
         desc_str = f"\n<i>{desc}</i>" if desc else ""
         lines.append(f"{emoji} <b>{name}</b> — <b>{price} ₽</b>{desc_str}")
 
@@ -775,7 +784,16 @@ async def show_buy(callback: CallbackQuery, user: User):
     await send_buy_menu(callback, user)
 
 
-@router.message(StateFilter("*"), F.text.func(lambda t: bool(t and ("Пригласить" in t or "ref" in t.lower()))))
+@router.message(
+    StateFilter("*"),
+    F.text.in_({
+        "🪢 Пригласить друга (+50 🎓)",
+        "🪢 Пригласить друзей (+3 ⭐️)",
+        "Пригласить друга",
+        "Пригласить друзей",
+    }),
+)
+@router.message(StateFilter("*"), Command("ref"))
 @router.callback_query(F.data == "settings:ref_link")
 async def show_referral_link(event, user: User, state: FSMContext = None):
     if state:
@@ -827,7 +845,7 @@ async def show_my_profile(
     major = html.escape(profile.major or "")
     email_str = html.escape(user.email or "не указан")
 
-    univ_str = user.university.short_name if user.university else "РУДН"
+    univ_str = html.escape(user.university.short_name if (user.university and user.university.short_name) else "РУДН")
 
     age_val = getattr(profile, "age", None)
     if not age_val:
@@ -971,8 +989,11 @@ async def show_my_profile(
 
     reply_kb = my_profile_keyboard(user, current_view=current_view_param)
 
-    from bot.handlers.browse import _get_photo_input, DEFAULT_FALLBACK_AVATAR_PATH
+    from bot.handlers.browse import _get_photo_input, _safe_media_caption, DEFAULT_FALLBACK_AVATAR_PATH
     from aiogram.types import InputMediaPhoto, InputMediaVideo
+
+    media_caption = _safe_media_caption(text, 1024)
+    text_safe = _safe_media_caption(text, 4096)
 
     if is_career_view:
         # Для карьеры отправляем деловое фото
@@ -981,7 +1002,7 @@ async def show_my_profile(
             try:
                 await message.answer_photo(
                     photo=photo_input,
-                    caption=text,
+                    caption=media_caption,
                     parse_mode="HTML",
                     reply_markup=reply_kb,
                 )
@@ -1004,7 +1025,7 @@ async def show_my_profile(
                 p_input = _get_photo_input(p_id)
                 if p_input:
                     if is_first:
-                        media_group.append(InputMediaPhoto(media=p_input, caption=text, parse_mode="HTML"))
+                        media_group.append(InputMediaPhoto(media=p_input, caption=media_caption, parse_mode="HTML"))
                         is_first = False
                     else:
                         media_group.append(InputMediaPhoto(media=p_input))
@@ -1013,7 +1034,7 @@ async def show_my_profile(
                 v_input = _get_photo_input(video_id)
                 if v_input:
                     if is_first:
-                        media_group.append(InputMediaVideo(media=v_input, caption=text, parse_mode="HTML"))
+                        media_group.append(InputMediaVideo(media=v_input, caption=media_caption, parse_mode="HTML"))
                         is_first = False
                     else:
                         media_group.append(InputMediaVideo(media=v_input))
@@ -1032,7 +1053,7 @@ async def show_my_profile(
                 try:
                     await message.answer_photo(
                         photo=p_input,
-                        caption=text,
+                        caption=media_caption,
                         parse_mode="HTML",
                         reply_markup=reply_kb,
                     )
@@ -1046,7 +1067,7 @@ async def show_my_profile(
                 try:
                     await message.answer_video(
                         video=v_input,
-                        caption=text,
+                        caption=media_caption,
                         parse_mode="HTML",
                         reply_markup=reply_kb,
                     )
@@ -1054,4 +1075,4 @@ async def show_my_profile(
                 except Exception:
                     pass
 
-    await message.answer(text, parse_mode="HTML", reply_markup=reply_kb)
+    await message.answer(text_safe, parse_mode="HTML", reply_markup=reply_kb)

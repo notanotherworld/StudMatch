@@ -31,6 +31,42 @@ class Settings(BaseSettings):
     MINIO_BUCKET_DOCUMENTS: str = "documents"
     MINIO_SECURE: bool = False
 
+    # Backups (off-site 3-2-1: PostgreSQL + MinIO + uploads)
+    BACKUP_ENABLED: bool = True
+    BACKUP_DIR: str = "backups"
+    BACKUP_SCHEDULE_HOUR_MSK: int = 3
+    BACKUP_SCHEDULE_MINUTE_MSK: int = 0
+    BACKUP_RETENTION_DAYS: int = 7
+    BACKUP_S3_RETENTION_DAYS: int = 30
+    BACKUP_MAX_AGE_HOURS: int = 30
+    BACKUP_INCLUDE_MEDIA: bool = True
+    BACKUP_ENCRYPTION_KEY: str = ""
+    BACKUP_S3_ENDPOINT: str = ""
+    BACKUP_S3_BUCKET: str = ""
+    BACKUP_S3_ACCESS_KEY: str = ""
+    BACKUP_S3_SECRET_KEY: str = ""
+    BACKUP_S3_REGION: str = "ru-central1"
+    BACKUP_S3_PREFIX: str = "studmatch"
+    BACKUP_TG_CHAT_ID: str = ""
+    BACKUP_TG_NOTIFY_SUCCESS: bool = False
+
+    @property
+    def has_s3_backup_target(self) -> bool:
+        return all([
+            str(self.BACKUP_S3_ENDPOINT or "").strip(),
+            str(self.BACKUP_S3_BUCKET or "").strip(),
+            str(self.BACKUP_S3_ACCESS_KEY or "").strip(),
+            str(self.BACKUP_S3_SECRET_KEY or "").strip(),
+        ])
+
+    @property
+    def has_tg_backup_target(self) -> bool:
+        return bool(str(self.BACKUP_TG_CHAT_ID or "").strip() and str(self.BOT_TOKEN or "").strip())
+
+    @property
+    def has_offsite_backup_target(self) -> bool:
+        return self.has_s3_backup_target or self.has_tg_backup_target
+
     # SMTP (Яндекс Почта по умолчанию)
     SMTP_HOST: str = "smtp.yandex.ru"
     SMTP_PORT: int = 465

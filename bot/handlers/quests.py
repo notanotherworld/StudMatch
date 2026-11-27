@@ -26,6 +26,8 @@ from database.crud import (
     claim_daily_quest,
     STREAK_REWARDS_MAP,
     DEFAULT_DAILY_QUESTS_CONFIG,
+    MSK_TZ,
+    _to_utc_aware,
 )
 from database.models import User, Profile
 
@@ -81,11 +83,12 @@ async def _render_quests_main(user: User, db: AsyncSession):
     bal = u.credits_balance or 0
     streak = u.streak_days or 0
 
-    now = datetime.now(timezone.utc)
-    today = now.date()
+    now_msk = datetime.now(timezone.utc).astimezone(MSK_TZ)
+    today = now_msk.date()
 
     can_claim_streak = True
-    if u.last_streak_date and u.last_streak_date.date() == today:
+    last_streak_utc = _to_utc_aware(u.last_streak_date)
+    if last_streak_utc and last_streak_utc.astimezone(MSK_TZ).date() == today:
         can_claim_streak = False
 
     # Расчет награды за сегодня
@@ -171,9 +174,8 @@ async def cb_claim_daily(callback: CallbackQuery, user: User, db: AsyncSession):
     await callback.answer("Награда начислена! 🎓")
 
 
-@router.callback_query(F.data == "quests:onboarding")
-async def cb_quests_onboarding(callback: CallbackQuery, user: User, db: AsyncSession):
-    """Экран разовых заданий новичка («Зачётка первокурсника»)."""
+async def _render_onboarding(callback: CallbackQuery, user: User, db: AsyncSession):
+    """Отрисовка экрана разовых заданий новичка («Зачётка первокурсника») без повторного callback.answer()."""
     u = await get_user(db, user.id) or user
     prof_res = await db.execute(select(Profile).where(Profile.user_id == user.id))
     profile = prof_res.scalar_one_or_none()
@@ -238,7 +240,16 @@ async def cb_quests_onboarding(callback: CallbackQuery, user: User, db: AsyncSes
     builder.button(text="🏪 В Магазин", callback_data="shop:main")
     builder.adjust(1)
 
-    await callback.message.edit_text(text, parse_mode="HTML", reply_markup=builder.as_markup())
+    try:
+        await callback.message.edit_text(text, parse_mode="HTML", reply_markup=builder.as_markup())
+    except Exception:
+        await callback.message.answer(text, parse_mode="HTML", reply_markup=builder.as_markup())
+
+
+@router.callback_query(F.data == "quests:onboarding")
+async def cb_quests_onboarding(callback: CallbackQuery, user: User, db: AsyncSession):
+    """Экран разовых заданий новичка («Зачётка первокурсника»)."""
+    await _render_onboarding(callback, user, db)
     await callback.answer()
 
 
@@ -284,6 +295,9 @@ async def cb_claim_onboarding_reward(callback: CallbackQuery, user: User, db: As
             await callback.answer(f"🎉 +{12 * mult} Зачётов начислено!", show_alert=True)
         else:
             await callback.answer("Награда уже была получена ранее.")
+    else:
+        await callback.answer("Неизвестная награда.", show_alert=True)
+        return
 
-    # Перерисовываем экран онбординга
-    await cb_quests_onboarding(callback, user, db)
+    # Перерисовываем экран онбординга без повторного callback.answer()
+    await _render_onboarding(callback, user, db)

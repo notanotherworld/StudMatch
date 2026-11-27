@@ -19,6 +19,7 @@ from bot.keyboards.swipe import (
     gender_keyboard, target_gender_keyboard,
     career_skills_keyboard, career_work_format_keyboard, CAREER_SKILLS_LIST,
     project_stage_keyboard, project_conditions_keyboard, founder_candidate_keyboard,
+    _is_valid_http_url,
 )
 from database.crud import (
     get_or_create_profile, update_profile, update_career_profile,
@@ -95,6 +96,7 @@ async def cancel_profile_callback(callback: CallbackQuery, state: FSMContext, us
 @router.message(
     StateFilter(
         ProfileState.waiting_name,
+        ProfileState.waiting_age,
         ProfileState.waiting_year,
         ProfileState.waiting_major,
         ProfileState.waiting_interests,
@@ -123,16 +125,16 @@ async def cancel_profile_callback(callback: CallbackQuery, state: FSMContext, us
     ),
     F.text.func(
         lambda t: bool(
-            t and (
-                t in {
-                    "❌ Отмена", "Отмена", "/cancel", "🔍 Смотреть анкеты", "Смотреть анкеты",
-                    "🏅 Зал славы", "🫂 Мои мэтчи", "Мои мэтчи", "🐾 Мой профиль",
-                    "👤 Мой профиль", "Мой профиль", "⚙️ Настройки", "Настройки",
-                }
-                or "Пригласить" in t
-                or "ref" in t.lower()
-                or t.startswith("/")
-            )
+            t and t.strip() in {
+                "❌ Отмена", "Отмена", "/cancel",
+                "🔍 Смотреть анкеты", "Смотреть анкеты",
+                "🏅 Зал славы", "Зал славы", "/halloffame", "/top",
+                "🫂 Мои мэтчи", "Мои мэтчи", "/matches",
+                "🐾 Мой профиль", "👤 Мой профиль", "Мой профиль", "/profile",
+                "⚙️ Настройки", "Настройки", "/settings",
+                "🪢 Пригласить друга (+50 🎓)", "🪢 Пригласить друзей (+3 ⭐️)", "Пригласить друга", "/ref",
+                "/menu", "/start",
+            }
         )
     ),
 )
@@ -164,7 +166,7 @@ async def cancel_or_route_menu_during_profile(message: Message, state: FSMContex
     if text_val in {"🔍 Смотреть анкеты", "Смотреть анкеты"}:
         from bot.handlers.browse import start_swiping
         await start_swiping(message, user, db, state)
-    elif "Зал славы" in text_val or text_val == "/halloffame" or text_val == "/top":
+    elif text_val in {"🏅 Зал славы", "Зал славы", "/halloffame", "/top"}:
         from bot.handlers.rating import cmd_hall_of_fame
         await cmd_hall_of_fame(message, user, db, state)
     elif text_val in {"🫂 Мои мэтчи", "Мои мэтчи", "/matches"}:
@@ -176,7 +178,7 @@ async def cancel_or_route_menu_during_profile(message: Message, state: FSMContex
     elif text_val in {"⚙️ Настройки", "Настройки", "/settings"}:
         from bot.handlers.settings import show_settings
         await show_settings(message, user, state)
-    elif "Пригласить" in text_val or "ref" in text_val.lower():
+    elif text_val in {"🪢 Пригласить друга (+50 🎓)", "🪢 Пригласить друзей (+3 ⭐️)", "Пригласить друга", "/ref"}:
         from bot.handlers.settings import show_referral_link
         await show_referral_link(message, user, state)
     elif text_val == "/menu":
@@ -198,11 +200,10 @@ async def process_name(message: Message, state: FSMContext, user: User, db: Asyn
         await message.answer("Имя должно быть от 2 до 50 символов. Попробуй ещё раз.")
         return
 
-    name = html.escape(raw_name)  # Защищаем от HTML-инъекций (#18)
-    await state.update_data(name=name)
+    await state.update_data(name=raw_name)
     await state.set_state(ProfileState.waiting_age)
     await message.answer(
-        f"👋 Отлично, <b>{name}</b>!\n\n"
+        f"👋 Отлично, <b>{html.escape(raw_name)}</b>!\n\n"
         "<b>Шаг 2 из 8 — Твой возраст</b>\n"
         "Сколько тебе лет? Напиши число (16–35) или выбери кнопку ниже:",
         parse_mode="HTML",
@@ -305,8 +306,7 @@ async def process_major(message: Message, state: FSMContext, db: AsyncSession):
         await message.answer("Направление должно быть от 2 до 100 символов.")
         return
 
-    major = html.escape(raw_major)  # Защищаем от HTML-инъекций (#18)
-    await state.update_data(major=major, selected_interests=[])
+    await state.update_data(major=raw_major, selected_interests=[])
 
     # Загружаем теги
     result = await db.execute(select(InterestTag).order_by(InterestTag.id))
@@ -314,7 +314,7 @@ async def process_major(message: Message, state: FSMContext, db: AsyncSession):
 
     await state.set_state(ProfileState.waiting_interests)
     await message.answer(
-        f"✅ Институт: <b>{html.escape(major)}</b>\n\n"
+        f"✅ Институт: <b>{html.escape(raw_major)}</b>\n\n"
         "<b>Шаг 5 из 8 — Твои интересы</b>\n"
         "Выбери свои интересы (можно несколько).\n"
         "Нажми <b>«✔️ Готово»</b> когда выберешь всё:",
@@ -399,17 +399,16 @@ async def process_custom_interest(message: Message, state: FSMContext, user: Use
         return
 
     raw_custom = message.text.strip()[:100]
-    custom_text = html.escape(raw_custom)  # Защищаем от HTML-инъекций (#18)
     data = await state.get_data()
     selected = data.get("selected_interests", [])
 
-    await update_profile(db, user.id, custom_interests=custom_text)
-    await state.update_data(custom_interests=custom_text)
+    await update_profile(db, user.id, custom_interests=raw_custom)
+    await state.update_data(custom_interests=raw_custom)
 
-    await message.answer(f"✅ Добавлен свой интерес: <b>{custom_text}</b>", parse_mode="HTML")
+    await message.answer(f"✅ Добавлен свой интерес: <b>{html.escape(raw_custom)}</b>", parse_mode="HTML")
 
     if data.get("editing_from_settings"):
-        await update_profile(db, user.id, interest_ids=selected, custom_interests=custom_text)
+        await update_profile(db, user.id, interest_ids=selected, custom_interests=raw_custom)
         await state.clear()
         await message.answer("✅ <b>Интересы обновлены!</b>", parse_mode="HTML", reply_markup=main_menu_keyboard())
     else:
@@ -434,8 +433,7 @@ async def process_goal(message: Message, state: FSMContext):
         await message.answer("Текст о себе должен быть от 10 до 300 символов. Попробуй ещё раз.")
         return
 
-    goal = html.escape(raw_goal)
-    await state.update_data(goal=goal)
+    await state.update_data(goal=raw_goal)
     await state.set_state(ProfileState.waiting_gender)
     from bot.keyboards.swipe import gender_keyboard
     await message.answer(
@@ -769,7 +767,13 @@ async def process_career_skill_callback(callback: CallbackQuery, state: FSMConte
 
 @router.message(CareerProfileState.waiting_career_custom_skills)
 async def process_career_custom_skills(message: Message, state: FSMContext):
-    custom_skills = html.escape(message.text.strip())
+    if not message.text:
+        await message.answer("⚠️ Пожалуйста, отправь навыки текстом через запятую.")
+        return
+    custom_skills = message.text.strip()[:250]
+    if not custom_skills:
+        await message.answer("⚠️ Пожалуйста, отправь навыки текстом через запятую.")
+        return
     data = await state.get_data()
     prev_custom = data.get("custom_skills", "")
     full_custom = f"{prev_custom}, {custom_skills}".strip(", ") if prev_custom else custom_skills
@@ -788,13 +792,15 @@ async def process_career_custom_skills(message: Message, state: FSMContext):
 
 @router.message(CareerProfileState.waiting_career_goal)
 async def process_career_goal(message: Message, state: FSMContext):
+    if not message.text:
+        await message.answer("⚠️ Пожалуйста, опиши карьерную цель текстом (от 5 до 400 символов).")
+        return
     raw_goal = message.text.strip()
     if len(raw_goal) < 5 or len(raw_goal) > 400:
         await message.answer("Карьерная цель должна быть от 5 до 400 символов. Попробуй ещё раз.")
         return
 
-    goal = html.escape(raw_goal)
-    await state.update_data(career_goal=goal)
+    await state.update_data(career_goal=raw_goal)
     await state.set_state(CareerProfileState.waiting_career_portfolio)
 
     builder = InlineKeyboardBuilder()
@@ -827,11 +833,34 @@ async def process_portfolio_skip(callback: CallbackQuery, state: FSMContext):
 
 @router.message(CareerProfileState.waiting_career_portfolio)
 async def process_portfolio_url(message: Message, state: FSMContext):
+    if not message.text:
+        await message.answer("⚠️ Пожалуйста, отправь ссылку текстом или нажми «Пропустить ⏭».")
+        return
     url_text = message.text.strip()
-    if not (url_text.startswith("http://") or url_text.startswith("https://") or "t.me/" in url_text or "github.com" in url_text or "hh.ru" in url_text):
+    lower = url_text.lower()
+    # Защита от небезопасных протоколов и невалидных URL (BOT-H4, BOT-H6)
+    if lower.startswith(("javascript:", "data:", "vbscript:", "file:", "blob:")):
+        await message.answer(
+            "⚠️ <b>Некорректная ссылка!</b>\n\n"
+            "Пожалуйста, отправь ссылку на твоё портфолио или резюме (например, GitHub, Behance, hh.ru). "
+            "Небезопасные протоколы запрещены.",
+            parse_mode="HTML",
+        )
+        return
+
+    if not (lower.startswith("http://") or lower.startswith("https://")):
         url_text = f"https://{url_text}"
 
-    await state.update_data(career_portfolio_url=url_text)
+    if not _is_valid_http_url(url_text):
+        await message.answer(
+            "⚠️ <b>Некорректная ссылка!</b>\n\n"
+            "Отправь валидную ссылку без пробелов (например: <code>https://github.com/username</code>) "
+            "или нажми «Пропустить ⏭».",
+            parse_mode="HTML",
+        )
+        return
+
+    await state.update_data(career_portfolio_url=url_text[:300])
     await state.set_state(CareerProfileState.waiting_career_work_format)
 
     await message.answer(
@@ -1229,8 +1258,24 @@ async def process_project_conditions(callback: CallbackQuery, state: FSMContext)
 async def process_project_demo_url(message: Message, state: FSMContext, user: User, db: AsyncSession):
     text_val = (message.text or "").strip()
     demo_url = None
-    if text_val and text_val not in {"-", "нет", "пропустить", "none"}:
-        demo_url = text_val
+    if text_val and text_val.lower() not in {"-", "нет", "пропустить", "none"}:
+        candidate_url = text_val
+        lower = candidate_url.lower()
+        if lower.startswith(("javascript:", "data:", "vbscript:", "file:", "blob:")):
+            await message.answer(
+                "⚠️ <b>Некорректная ссылка!</b> Разрешены только http:// и https:// ссылки (или отправь <b>-</b>, чтобы пропустить).",
+                parse_mode="HTML",
+            )
+            return
+        if not (lower.startswith("http://") or lower.startswith("https://")):
+            candidate_url = f"https://{candidate_url}"
+        if not _is_valid_http_url(candidate_url):
+            await message.answer(
+                "⚠️ <b>Некорректная ссылка!</b> Укажи валидный URL без пробелов (например: <code>https://example.com</code>) или отправь <b>-</b>, чтобы пропустить.",
+                parse_mode="HTML",
+            )
+            return
+        demo_url = candidate_url[:300]
 
     data = await state.get_data()
     title = data.get("project_title", "Мой проект")
@@ -1272,15 +1317,8 @@ async def process_project_demo_url(message: Message, state: FSMContext, user: Us
 # ─────────────────────────────────────────────────────────────
 # Список "Мои проекты" и кандидаты
 # ─────────────────────────────────────────────────────────────
-@router.callback_query(F.data == "projects:my")
-@router.message(F.text.in_({"/my_projects", "📂 Мои проекты"}))
-async def show_my_projects(event: Message | CallbackQuery, user: User, db: AsyncSession):
-    if isinstance(event, CallbackQuery):
-        await event.answer()
-        message = event.message
-    else:
-        message = event
-
+async def _render_my_projects(message: Message, user: User, db: AsyncSession):
+    """Отрисовка списка проектов без вызова callback.answer()."""
     projects = await get_user_projects(db, user.id)
     if not projects:
         b = InlineKeyboardBuilder()
@@ -1302,7 +1340,7 @@ async def show_my_projects(event: Message | CallbackQuery, user: User, db: Async
         candidates = await get_project_candidates(db, p.id)
         cand_count = len(candidates)
         cand_badge = f"🔥 <b>{cand_count} новых откликов!</b>" if cand_count > 0 else "0 откликов"
-        lines.append(f"{idx}. <b>{html.escape(p.title)}</b> ({p.stage}) — {cand_badge}")
+        lines.append(f"{idx}. <b>{html.escape(p.title)}</b> ({html.escape(str(p.stage or ''))}) — {cand_badge}")
 
         p_hex = p.id.hex
         if cand_count > 0:
@@ -1319,6 +1357,17 @@ async def show_my_projects(event: Message | CallbackQuery, user: User, db: Async
         "\n\n<i>Нажми кнопку ниже для просмотра входящих откликов или управления:</i>"
     )
     await message.answer(text, parse_mode="HTML", reply_markup=builder.as_markup())
+
+
+@router.callback_query(F.data == "projects:my")
+@router.message(F.text.in_({"/my_projects", "📂 Мои проекты"}))
+async def show_my_projects(event: Message | CallbackQuery, user: User, db: AsyncSession):
+    if isinstance(event, CallbackQuery):
+        await event.answer()
+        message = event.message
+    else:
+        message = event
+    await _render_my_projects(message, user, db)
 
 
 @router.callback_query(F.data.startswith("fcand:list:"))
@@ -1352,7 +1401,7 @@ async def view_project_candidates(callback: CallbackQuery, user: User, db: Async
         cand_role = p.project_role if (p and p.project_role) else "Участник"
         cand_skills = p.project_skills if (p and p.project_skills) else "Не указаны"
         cand_bio = p.project_bio if (p and p.project_bio) else ""
-        cand_univ = cand_user.university.short_name if cand_user.university else "РУДН"
+        cand_univ = html.escape(cand_user.university.short_name if (cand_user.university and cand_user.university.short_name) else "РУДН")
         cand_year = f"{p.year} курс" if (p and p.year) else ""
 
         action_badge = "⭐️ <b>Супер-отклик!</b>" if swipe.action == SwipeAction.superlike else "❤️ Отклик"
@@ -1384,5 +1433,5 @@ async def process_project_delete(callback: CallbackQuery, user: User, db: AsyncS
     else:
         await callback.answer("Не удалось удалить проект.", show_alert=True)
 
-    await show_my_projects(callback, user, db)
+    await _render_my_projects(callback.message, user, db)
 

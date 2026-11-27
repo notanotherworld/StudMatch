@@ -136,18 +136,17 @@ def get_media_input(photo_url: Optional[str]):
 
 
 async def execute_broadcast_delivery(bot: Bot, broadcast_id: uuid.UUID) -> dict:
-    """Выполняет непосредственную рассылку по сохраненной записи BroadcastLog."""
+    """Выполняет непосредственную рассылку по сохраненной записи BroadcastLog без удержания DB-сессии во время отправки."""
+    # 1. Загружаем параметры и список получателей, затем ЗАКРЫВАЕМ DB-сессию перед циклом отправки
     async with AsyncSessionLocal() as db:
         res = await db.execute(select(BroadcastLog).where(BroadcastLog.id == broadcast_id))
         blog = res.scalar_one_or_none()
         if not blog:
             return {"sent": 0, "failed": 0}
 
-        # Обновляем статус на processing
         blog.status = "processing"
         await db.commit()
 
-        # Разбираем фильтры
         filters = {}
         if blog.target_filters:
             try:
@@ -159,25 +158,36 @@ async def execute_broadcast_delivery(bot: Bot, broadcast_id: uuid.UUID) -> dict:
         user_res = await db.execute(query)
         user_ids = [row[0] for row in user_res.all()]
 
-        sent = 0
-        failed = 0
-
         kb = build_broadcast_keyboard(blog.button_text, blog.button_url)
         photo_input = get_media_input(blog.photo_url)
         text_content = blog.text
 
-        logger.info(f"📢 Отправка рассылки #{blog.id} для {len(user_ids)} пользователей...")
+    sent = 0
+    failed = 0
+    final_status = "completed"
 
+    logger.info(f"📢 Отправка рассылки #{broadcast_id} для {len(user_ids)} пользователей...")
+
+    try:
         for uid in user_ids:
             try:
                 if photo_input:
-                    await bot.send_photo(
-                        chat_id=uid,
-                        photo=photo_input,
-                        caption=text_content,
-                        parse_mode="HTML",
-                        reply_markup=kb,
-                    )
+                    if len(text_content) <= 1024:
+                        await bot.send_photo(
+                            chat_id=uid,
+                            photo=photo_input,
+                            caption=text_content,
+                            parse_mode="HTML",
+                            reply_markup=kb,
+                        )
+                    else:
+                        await bot.send_photo(chat_id=uid, photo=photo_input)
+                        await bot.send_message(
+                            chat_id=uid,
+                            text=text_content,
+                            parse_mode="HTML",
+                            reply_markup=kb,
+                        )
                 else:
                     await bot.send_message(
                         chat_id=uid,
@@ -191,30 +201,42 @@ async def execute_broadcast_delivery(bot: Bot, broadcast_id: uuid.UUID) -> dict:
                 failed += 1
 
             await asyncio.sleep(0.05)  # 20 msg/s throttle
+    except Exception as fatal_err:
+        logger.error(f"Критическая ошибка рассылки #{broadcast_id}: {fatal_err}", exc_info=True)
+        final_status = "failed"
+    finally:
+        # 2. Обновляем статус и счётчики в новой короткой DB-сессии
+        async with AsyncSessionLocal() as db:
+            res = await db.execute(select(BroadcastLog).where(BroadcastLog.id == broadcast_id))
+            blog_upd = res.scalar_one_or_none()
+            if blog_upd:
+                blog_upd.sent_count = sent
+                blog_upd.failed_count = failed
+                blog_upd.status = final_status
+                await db.commit()
 
-        # Обновляем запись
-        blog.sent_count = sent
-        blog.failed_count = failed
-        blog.status = "completed"
-        await db.commit()
-
-        logger.info(f"✅ Рассылка #{blog.id} завершена: отправлено {sent}, ошибок {failed}")
-        return {"sent": sent, "failed": failed}
+    logger.info(f"✅ Рассылка #{broadcast_id} завершена ({final_status}): отправлено {sent}, ошибок {failed}")
+    return {"sent": sent, "failed": failed}
 
 
 async def broadcast_scheduler_loop(bot: Bot) -> None:
-    """Фоновый воркер: каждые 30 секунд проверяет и запускает запланированные рассылки."""
+    """Фоновый воркер: каждые 30 секунд атомарно забирает и запускает запланированные рассылки."""
+    from sqlalchemy import update as sa_update
     while True:
         try:
             now_utc = datetime.now(timezone.utc)
             async with AsyncSessionLocal() as db:
-                res = await db.execute(
-                    select(BroadcastLog.id).where(
+                claim_res = await db.execute(
+                    sa_update(BroadcastLog)
+                    .where(
                         BroadcastLog.status == "pending",
                         BroadcastLog.scheduled_at <= now_utc,
                     )
+                    .values(status="processing")
+                    .returning(BroadcastLog.id)
                 )
-                pending_ids = [row[0] for row in res.all()]
+                pending_ids = [row[0] for row in claim_res.all()]
+                await db.commit()
 
             for bid in pending_ids:
                 logger.info(f"⏰ Запуск запланированной рассылки #{bid}...")
@@ -226,6 +248,19 @@ async def broadcast_scheduler_loop(bot: Bot) -> None:
         await asyncio.sleep(30)
 
 
+async def _has_daily_job_run(job_key: str, date_str: str) -> bool:
+    """Проверяет, выполнялась ли суточная задача сегодня (персистентно в SystemSetting/Redis)."""
+    from bot.utils.dynamic_settings import get_system_setting
+    last_val = await get_system_setting(f"scheduler_last_run:{job_key}", "")
+    return last_val == date_str
+
+
+async def _mark_daily_job_run(job_key: str, date_str: str) -> None:
+    """Фиксирует выполнение суточной задачи в БД/Redis, защищая от дублей после рестарта."""
+    from bot.utils.dynamic_settings import set_system_setting
+    await set_system_setting(f"scheduler_last_run:{job_key}", date_str, f"Last run date for {job_key}")
+
+
 async def streak_reminders_loop(bot: Bot) -> None:
     """
     Фоновый планировщик напоминаний о сохранении стрика в стиле Duolingo:
@@ -233,107 +268,104 @@ async def streak_reminders_loop(bot: Bot) -> None:
     - 22:30 МСК: срочное напоминание за 1.5 часа до полуночи.
     - 00:05 МСК: списание «Справок от врача» / переход в режим отработки долга на 48ч.
     """
-    last_1800_date = None
-    last_2230_date = None
-    last_0005_date = None
-
     while True:
         try:
             now_utc = datetime.now(timezone.utc)
             now_msk = now_utc.astimezone(MSK_TZ)
             today_date = now_msk.date()
+            today_str = today_date.isoformat()
 
-            # 1. 18:00 МСК - Мягкое напоминание
-            if now_msk.hour == 18 and now_msk.minute >= 0 and last_1800_date != today_date:
-                last_1800_date = today_date
+            # 1. 18:00 МСК - Мягкое напоминание (сессия БД закрывается ДО отправки в Telegram)
+            if now_msk.hour == 18 and not await _has_daily_job_run("streak_1800", today_str):
+                await _mark_daily_job_run("streak_1800", today_str)
                 logger.info("🔥 Запуск рассылки 18:00 МСК для сохранения стриков...")
+                recipients_1800 = []
                 async with AsyncSessionLocal() as db:
                     res = await db.execute(
-                        select(User).where(
+                        select(User.id, User.streak_days, User.last_streak_date, User.last_activity_date, User.today_swipes_count).where(
                             User.is_active == True,
                             User.is_fake == False,
                             User.streak_days >= 2,
                         )
                     )
-                    users = res.scalars().all()
-                    for u in users:
+                    for uid, s_days, last_s, last_a, today_sw in res.all():
                         last_streak_msk = (
-                            u.last_streak_date.astimezone(MSK_TZ).date()
-                            if u.last_streak_date and u.last_streak_date.tzinfo
-                            else (u.last_streak_date.replace(tzinfo=timezone.utc).astimezone(MSK_TZ).date() if u.last_streak_date else None)
+                            last_s.astimezone(MSK_TZ).date()
+                            if last_s and last_s.tzinfo
+                            else (last_s.replace(tzinfo=timezone.utc).astimezone(MSK_TZ).date() if last_s else None)
                         )
                         if last_streak_msk == today_date:
                             continue
-
                         last_act_msk = (
-                            u.last_activity_date.astimezone(MSK_TZ).date()
-                            if u.last_activity_date and u.last_activity_date.tzinfo
-                            else (u.last_activity_date.replace(tzinfo=timezone.utc).astimezone(MSK_TZ).date() if u.last_activity_date else None)
+                            last_a.astimezone(MSK_TZ).date()
+                            if last_a and last_a.tzinfo
+                            else (last_a.replace(tzinfo=timezone.utc).astimezone(MSK_TZ).date() if last_a else None)
                         )
-                        swipes_today = u.today_swipes_count if last_act_msk == today_date else 0
-                        needed = max(1, 5 - swipes_today)
+                        swipes_today = today_sw if last_act_msk == today_date else 0
+                        recipients_1800.append((uid, s_days, max(1, 5 - swipes_today)))
 
-                        kb = InlineKeyboardMarkup(inline_keyboard=[[
-                            InlineKeyboardButton(text="🔥 Зажечь огонёк (лента)", web_app=WebAppInfo(url=settings.webapp_url))
-                        ]])
-                        text = (
-                            f"🔥 <b>Твой огонёк StudMatch ещё не зажжён!</b>\n\n"
-                            f"Твоя серия <b>{u.streak_days} дн.</b> под угрозой ⏳\n"
-                            f"Сделай всего <b>{needed} свайпов</b> в приложении до полуночи, чтобы сохранить огонь и получить стипендию!"
-                        )
-                        try:
-                            await bot.send_message(chat_id=u.id, text=text, parse_mode="HTML", reply_markup=kb)
-                            await asyncio.sleep(0.05)
-                        except Exception as e:
-                            logger.debug(f"Не удалось отправить 18:00 напоминание стрика {u.id}: {e}")
+                for uid, s_days, needed in recipients_1800:
+                    kb = InlineKeyboardMarkup(inline_keyboard=[[
+                        InlineKeyboardButton(text="🔥 Зажечь огонёк (лента)", web_app=WebAppInfo(url=settings.webapp_url))
+                    ]])
+                    text = (
+                        f"🔥 <b>Твой огонёк StudMatch ещё не зажжён!</b>\n\n"
+                        f"Твоя серия <b>{s_days} дн.</b> под угрозой ⏳\n"
+                        f"Сделай всего <b>{needed} свайпов</b> в приложении до полуночи, чтобы сохранить огонь и получить стипендию!"
+                    )
+                    try:
+                        await bot.send_message(chat_id=uid, text=text, parse_mode="HTML", reply_markup=kb)
+                        await asyncio.sleep(0.05)
+                    except Exception as e:
+                        logger.debug(f"Не удалось отправить 18:00 напоминание стрика {uid}: {e}")
 
             # 2. 22:30 МСК - Срочное напоминание за 1.5 часа
-            if now_msk.hour == 22 and now_msk.minute >= 30 and last_2230_date != today_date:
-                last_2230_date = today_date
+            if now_msk.hour == 22 and now_msk.minute >= 30 and not await _has_daily_job_run("streak_2230", today_str):
+                await _mark_daily_job_run("streak_2230", today_str)
                 logger.info("⚡️ Запуск срочной рассылки 22:30 МСК для спасения стриков...")
+                recipients_2230 = []
                 async with AsyncSessionLocal() as db:
                     res = await db.execute(
-                        select(User).where(
+                        select(User.id, User.streak_days, User.last_streak_date, User.last_activity_date, User.today_swipes_count).where(
                             User.is_active == True,
                             User.is_fake == False,
                             User.streak_days >= 2,
                         )
                     )
-                    users = res.scalars().all()
-                    for u in users:
+                    for uid, s_days, last_s, last_a, today_sw in res.all():
                         last_streak_msk = (
-                            u.last_streak_date.astimezone(MSK_TZ).date()
-                            if u.last_streak_date and u.last_streak_date.tzinfo
-                            else (u.last_streak_date.replace(tzinfo=timezone.utc).astimezone(MSK_TZ).date() if u.last_streak_date else None)
+                            last_s.astimezone(MSK_TZ).date()
+                            if last_s and last_s.tzinfo
+                            else (last_s.replace(tzinfo=timezone.utc).astimezone(MSK_TZ).date() if last_s else None)
                         )
                         if last_streak_msk == today_date:
                             continue
-
                         last_act_msk = (
-                            u.last_activity_date.astimezone(MSK_TZ).date()
-                            if u.last_activity_date and u.last_activity_date.tzinfo
-                            else (u.last_activity_date.replace(tzinfo=timezone.utc).astimezone(MSK_TZ).date() if u.last_activity_date else None)
+                            last_a.astimezone(MSK_TZ).date()
+                            if last_a and last_a.tzinfo
+                            else (last_a.replace(tzinfo=timezone.utc).astimezone(MSK_TZ).date() if last_a else None)
                         )
-                        swipes_today = u.today_swipes_count if last_act_msk == today_date else 0
-                        needed = max(1, 5 - swipes_today)
+                        swipes_today = today_sw if last_act_msk == today_date else 0
+                        recipients_2230.append((uid, s_days, max(1, 5 - swipes_today)))
 
-                        kb = InlineKeyboardMarkup(inline_keyboard=[[
-                            InlineKeyboardButton(text="⚡️ Спасти стрик прямо сейчас", web_app=WebAppInfo(url=settings.webapp_url))
-                        ]])
-                        text = (
-                            f"⚠️ <b>Срочно! Твой стрик {u.streak_days} дн. сгорит в полночь!</b> 🔥\n\n"
-                            f"До спасения серии осталось всего <b>{needed} свайпов</b>.\n"
-                            f"Не дай огню угаснуть!"
-                        )
-                        try:
-                            await bot.send_message(chat_id=u.id, text=text, parse_mode="HTML", reply_markup=kb)
-                            await asyncio.sleep(0.05)
-                        except Exception as e:
-                            logger.debug(f"Не удалось отправить 22:30 напоминание стрика {u.id}: {e}")
+                for uid, s_days, needed in recipients_2230:
+                    kb = InlineKeyboardMarkup(inline_keyboard=[[
+                        InlineKeyboardButton(text="⚡️ Спасти стрик прямо сейчас", web_app=WebAppInfo(url=settings.webapp_url))
+                    ]])
+                    text = (
+                        f"⚠️ <b>Срочно! Твой стрик {s_days} дн. сгорит в полночь!</b> 🔥\n\n"
+                        f"До спасения серии осталось всего <b>{needed} свайпов</b>.\n"
+                        f"Не дай огню угаснуть!"
+                    )
+                    try:
+                        await bot.send_message(chat_id=uid, text=text, parse_mode="HTML", reply_markup=kb)
+                        await asyncio.sleep(0.05)
+                    except Exception as e:
+                        logger.debug(f"Не удалось отправить 22:30 напоминание стрика {uid}: {e}")
 
-            # 3. 00:05 МСК - Автоматическая обработка сгорания и заморозок
-            if now_msk.hour == 0 and now_msk.minute >= 5 and last_0005_date != today_date:
-                last_0005_date = today_date
+            # 3. 00:05 МСК - Автоматическая обработка сгорания и заморозок (защищена от повтора после рестарта!)
+            if now_msk.hour == 0 and now_msk.minute >= 5 and not await _has_daily_job_run("streak_0005", today_str):
+                await _mark_daily_job_run("streak_0005", today_str)
                 logger.info("🌙 Обработка сгорания и заморозки стриков в 00:05 МСК...")
                 async with AsyncSessionLocal() as db:
                     res_dict = await process_daily_streak_expiration(db)

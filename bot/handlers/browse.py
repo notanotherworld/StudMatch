@@ -19,6 +19,7 @@ from bot.keyboards.swipe import (
     swipe_card_keyboard, career_swipe_card_keyboard, main_menu_keyboard,
     letter_received_keyboard, match_keyboard, incoming_like_keyboard,
     project_swipe_card_keyboard, founder_candidate_keyboard,
+    _is_valid_http_url,
 )
 from bot.states.fsm import LetterState
 from database.crud import (
@@ -54,12 +55,12 @@ def _build_project_caption(project: Project) -> str:
     """Формирует привлекательный и информативный текст карточки проекта."""
     founder = getattr(project, "user", None)
     founder_name = html.escape(founder.profile.name if (founder and founder.profile and founder.profile.name) else "Фаундер")
-    founder_univ = founder.university.short_name if (founder and founder.university) else "РУДН"
+    founder_univ = html.escape((founder.university.short_name if (founder and founder.university and founder.university.short_name) else "РУДН"))
     founder_year = f"{founder.profile.year} курс" if (founder and founder.profile and founder.profile.year) else ""
     founder_info = f"{founder_name} ({founder_univ}{f', {founder_year}' if founder_year else ''})"
 
-    stage_str = STAGE_LABELS.get(project.stage, project.stage or "💡 Идея")
-    cond_str = CONDITIONS_LABELS.get(project.conditions, project.conditions or "Не указаны")
+    stage_str = html.escape(STAGE_LABELS.get(project.stage, project.stage or "💡 Идея"))
+    cond_str = html.escape(CONDITIONS_LABELS.get(project.conditions, project.conditions or "Не указаны"))
 
     parts = [
         f"💡 <b>{html.escape(project.title)}</b>",
@@ -134,6 +135,7 @@ async def _build_profile_caption(
         univ = user_obj.__dict__.get("university") if hasattr(user_obj, "__dict__") else getattr(user_obj, "university", None)
         if univ:
             univ_str = getattr(univ, "short_name", None) or getattr(univ, "name", "РУДН")
+    univ_str = html.escape(univ_str or "РУДН")
 
     age_val = getattr(profile, "age", None)
     if not age_val:
@@ -291,12 +293,52 @@ def _get_photo_input(photo_id: Optional[str]):
 
 
 def _safe_media_caption(caption: str, max_len: int = 1024) -> str:
-    """Безопасная обрезка подписи медиа для соблюдения лимита Telegram API (1024 символа)."""
-    if len(caption) <= max_len:
+    import re
+    """
+    Безопасная обрезка подписи медиа для соблюдения лимита Telegram API (1024 символа).
+    Гарантирует, что итоговая длина со всеми тегами и суффиксом не превысит max_len,
+    а все незакрытые HTML-теги корректно закрываются.
+    """
+    if not caption or len(caption) <= max_len:
         return caption
-    # Обрезаем так, чтобы не сломать незакрытый тег, если возможно
-    trimmed = caption[: max_len - 10]
-    return trimmed + "...\n<i>(анкета сокращена)</i>"
+
+    suffix = "\n<i>(анкета сокращена)</i>"
+    target_len = max_len - len(suffix) - 5
+    if target_len <= 10:
+        return caption[:max_len]
+
+    candidate = caption[:target_len]
+    last_lt = candidate.rfind("<")
+    last_gt = candidate.rfind(">")
+    if last_lt > last_gt:
+        candidate = candidate[:last_lt]
+
+    tag_pattern = re.compile(r"</?([a-zA-Z0-9]+)(?:\s+[^>]*)?>")
+
+    def get_closing_tags(text: str) -> str:
+        open_tags = []
+        for match in tag_pattern.finditer(text):
+            full_tag = match.group(0)
+            tag_name = match.group(1).lower()
+            if full_tag.startswith("</"):
+                if open_tags and open_tags[-1] == tag_name:
+                    open_tags.pop()
+                elif tag_name in open_tags:
+                    open_tags.remove(tag_name)
+            elif not full_tag.endswith("/>"):
+                open_tags.append(tag_name)
+        return "".join(f"</{t}>" for t in reversed(open_tags))
+
+    closing = get_closing_tags(candidate)
+    while len(candidate) + len(closing) + len(suffix) > max_len and len(candidate) > 10:
+        candidate = candidate[:-10]
+        last_lt = candidate.rfind("<")
+        last_gt = candidate.rfind(">")
+        if last_lt > last_gt:
+            candidate = candidate[:last_lt]
+        closing = get_closing_tags(candidate)
+
+    return candidate + closing + suffix
 
 
 async def send_next_card(
@@ -582,19 +624,39 @@ async def callback_swipe_next(callback: CallbackQuery, user: User, db: AsyncSess
     await send_next_card(callback.bot, callback.message.chat.id, user, db)
 
 
+@router.callback_query(F.data == "settings:main_menu")
+async def show_main_menu_callback(callback: CallbackQuery, state: FSMContext = None):
+    """Возврат в главное меню бота из инлайн-кнопок."""
+    if state:
+        await state.clear()
+    await callback.answer()
+    try:
+        await callback.message.delete()
+    except Exception:
+        pass
+    await callback.message.answer(
+        "📋 <b>Главное меню:</b>",
+        parse_mode="HTML",
+        reply_markup=main_menu_keyboard(),
+    )
+
+
 @router.callback_query(F.data.startswith("profile:open:"))
 async def open_user_profile(callback: CallbackQuery, user: User, db: AsyncSession, state: FSMContext = None):
     """Открыть анкету выбранного студента из Зала славы или мэтча."""
     if state:
         await state.clear()
+    answered = False
     try:
         target_id = int(callback.data.split(":")[2])
         target = await get_user(db, target_id)
-        if not target or not target.profile:
-            await callback.answer("Анкета пользователя не найдена.", show_alert=True)
+        if not target or not target.is_active or not target.profile or not target.profile.is_visible:
+            await callback.answer("Анкета пользователя не найдена или скрыта.", show_alert=True)
+            answered = True
             return
 
         await callback.answer()
+        answered = True
 
         tags_map = {}
         if target.profile.interest_ids:
@@ -638,7 +700,11 @@ async def open_user_profile(callback: CallbackQuery, user: User, db: AsyncSessio
             )
     except Exception as e:
         logger.error(f"Error opening profile: {e}", exc_info=True)
-        await callback.answer("Не удалось открыть анкету.", show_alert=True)
+        if not answered:
+            try:
+                await callback.answer("Не удалось открыть анкету.", show_alert=True)
+            except Exception:
+                pass
 
 
 @router.callback_query(F.data == "none")
@@ -647,6 +713,7 @@ async def dummy_callback(callback: CallbackQuery):
 
 
 @router.callback_query(F.data == "match:list")
+@router.callback_query(F.data.startswith("match:list:page:"))
 @router.message(StateFilter("*"), F.text.in_({"🫂 Мои мэтчи", "💘 Мои мэтчи", "Мои мэтчи", "/matches"}))
 async def show_my_matches(event: Message | CallbackQuery, user: User, db: AsyncSession, state: FSMContext = None):
     if state:
@@ -655,7 +722,13 @@ async def show_my_matches(event: Message | CallbackQuery, user: User, db: AsyncS
     target_chat_id = event.message.chat.id if isinstance(event, CallbackQuery) else event.chat.id
     bot = event.bot
 
+    page = 1
     if isinstance(event, CallbackQuery):
+        if event.data and event.data.startswith("match:list:page:"):
+            try:
+                page = max(1, int(event.data.split(":")[3]))
+            except (IndexError, ValueError):
+                page = 1
         await event.answer()
         try:
             await event.message.delete()
@@ -683,8 +756,6 @@ async def show_my_matches(event: Message | CallbackQuery, user: User, db: AsyncS
                     "🫂 <b>У тебя пока нет мэтчей</b>\n\n"
                     "Продолжай смотреть анкеты в разделе <b>«🔍 Смотреть анкеты»</b> — взаимная симпатия появится совсем скоро! 🔥"
                 )
-            builder = InlineKeyboardBuilder()
-            builder.button(text="🔍 Смотреть анкеты", callback_data="top:swipe_next")
             await bot.send_message(
                 chat_id=target_chat_id,
                 text=empty_text,
@@ -693,10 +764,17 @@ async def show_my_matches(event: Message | CallbackQuery, user: User, db: AsyncS
             )
             return
 
+        per_page = 10
+        total_matches = len(matches)
+        total_pages = max(1, (total_matches + per_page - 1) // per_page)
+        page = min(max(1, page), total_pages)
+        start_idx = (page - 1) * per_page
+        page_matches = matches[start_idx : start_idx + per_page]
+
         lines = []
         builder = InlineKeyboardBuilder()
 
-        for idx, (m, partner) in enumerate(matches, start=1):
+        for idx, (m, partner) in enumerate(page_matches, start=start_idx + 1):
             raw_name = partner.profile.name if (partner.profile and partner.profile.name) else "Студент"
             p_name = html.escape(raw_name)
             p_year = f"{partner.profile.year} курс" if (partner.profile and partner.profile.year) else ""
@@ -712,8 +790,8 @@ async def show_my_matches(event: Message | CallbackQuery, user: User, db: AsyncS
 
             if m.is_tg_unlocked:
                 if partner.tg_username:
-                    clean_username = partner.tg_username.lstrip("@")
-                    p_contact = f"@{clean_username}"
+                    clean_username = partner.tg_username.lstrip("@").strip()
+                    p_contact = f"@{html.escape(clean_username)}"
                 else:
                     clean_username = ""
                     p_contact = "(нет username)"
@@ -728,24 +806,37 @@ async def show_my_matches(event: Message | CallbackQuery, user: User, db: AsyncS
             builder.button(text=f"👤 {button_label}", callback_data=f"match:view:{partner.id}")
 
             # Кнопка перехода в диалог
-            if m.is_tg_unlocked and clean_username:
+            if m.is_tg_unlocked and clean_username and not any(ch.isspace() for ch in clean_username):
                 builder.button(text="💬 В Telegram", url=f"https://t.me/{clean_username}")
             else:
                 chat_url = f"{settings.webapp_url}?startapp=chat_{m.id}"
                 builder.button(text="💬 Чат", web_app=WebAppInfo(url=chat_url))
 
+        row_widths = [2] * len(page_matches)
+
+        if total_pages > 1:
+            nav_count = 0
+            if page > 1:
+                builder.button(text="◀️ Назад", callback_data=f"match:list:page:{page - 1}")
+                nav_count += 1
+            builder.button(text=f"Стр. {page}/{total_pages}", callback_data="match:noop")
+            nav_count += 1
+            if page < total_pages:
+                builder.button(text="Вперёд ▶️", callback_data=f"match:list:page:{page + 1}")
+                nav_count += 1
+            row_widths.append(nav_count)
+
         builder.button(text="🔍 Искать новые анкеты", callback_data="top:swipe_next")
-        
-        # Распределяем кнопки: по 2 на каждого кандидата (Анкета + Написать/Чат), и в конце кнопка поиска
-        row_widths = [2] * len(matches) + [1]
+        row_widths.append(1)
         builder.adjust(*row_widths)
 
+        page_suffix = f" · стр. {page}/{total_pages}" if total_pages > 1 else ""
         if cur_mode == ModeEnum.career:
-            header_text = f"💼 <b>Твои деловые контакты ({len(matches)}):</b>\n\n"
+            header_text = f"💼 <b>Твои деловые контакты ({total_matches}{page_suffix}):</b>\n\n"
         elif cur_mode == ModeEnum.projects:
-            header_text = f"💡 <b>Команды проектов ({len(matches)}):</b>\n\n"
+            header_text = f"💡 <b>Команды проектов ({total_matches}{page_suffix}):</b>\n\n"
         else:
-            header_text = f"🫂 <b>Твои взаимные мэтчи ({len(matches)}):</b>\n\n"
+            header_text = f"🫂 <b>Твои взаимные мэтчи ({total_matches}{page_suffix}):</b>\n\n"
 
         text = (
             header_text +
@@ -763,6 +854,11 @@ async def show_my_matches(event: Message | CallbackQuery, user: User, db: AsyncS
         )
 
 
+@router.callback_query(F.data == "match:noop")
+async def match_noop_callback(callback: CallbackQuery):
+    await callback.answer()
+
+
 @router.callback_query(F.data.startswith("match:view:"))
 async def view_match_profile(callback: CallbackQuery, user: User, db: AsyncSession):
     """Открытие полной анкеты пользователя из списка мэтчей."""
@@ -772,13 +868,22 @@ async def view_match_profile(callback: CallbackQuery, user: User, db: AsyncSessi
         await callback.answer("Ошибка открытия анкеты.", show_alert=True)
         return
 
+    answered = False
     try:
+        m = await get_match_between_users(db, user.id, partner_id)
+        if not m:
+            await callback.answer("Мэтч не найден.", show_alert=True)
+            answered = True
+            return
+
         partner = await get_user(db, partner_id)
-        if not partner or not partner.profile:
+        if not partner or not partner.is_active or not partner.profile:
             await callback.answer("Анкета больше не найдена или была удалена.", show_alert=True)
+            answered = True
             return
 
         await callback.answer()
+        answered = True
 
         # Загружаем интересы
         tags_map = {}
@@ -797,17 +902,22 @@ async def view_match_profile(callback: CallbackQuery, user: User, db: AsyncSessi
         media_caption = _safe_media_caption(full_caption)
 
         # Клавиатура просмотра анкеты мэтча
-        m = await get_match_between_users(db, user.id, partner.id)
         builder = InlineKeyboardBuilder()
         if m and m.is_tg_unlocked and partner.tg_username:
-            clean_username = partner.tg_username.lstrip("@")
-            builder.button(text=f"✈️ Написать в Telegram (@{clean_username})", url=f"https://t.me/{clean_username}")
+            clean_username = partner.tg_username.lstrip("@").strip()
+            if clean_username and not any(ch.isspace() for ch in clean_username):
+                builder.button(text=f"✈️ Написать в Telegram (@{clean_username})", url=f"https://t.me/{clean_username}")
+            else:
+                chat_url = f"{settings.webapp_url}?startapp=chat_{m.id}"
+                builder.button(text="💬 Открыть чат в приложении", web_app=WebAppInfo(url=chat_url))
         else:
             chat_url = f"{settings.webapp_url}?startapp=chat_{m.id}" if m else settings.webapp_url
             builder.button(text="💬 Открыть чат в приложении", web_app=WebAppInfo(url=chat_url))
-        
+
         if partner.mode == ModeEnum.career and partner.profile.career_portfolio_url:
-            builder.button(text="💼 Портфолио / Резюме", url=partner.profile.career_portfolio_url)
+            p_url = partner.profile.career_portfolio_url.strip()
+            if _is_valid_http_url(p_url):
+                builder.button(text="💼 Портфолио / Резюме", url=p_url)
 
         builder.button(
             text=f"⭐ Подарить +1 к рейтингу ({user.superlike_balance} ⭐️)",
@@ -856,7 +966,11 @@ async def view_match_profile(callback: CallbackQuery, user: User, db: AsyncSessi
         )
     except Exception as e:
         logger.error(f"Error viewing match profile {partner_id}: {e}", exc_info=True)
-        await callback.answer("Ошибка при загрузке анкеты.", show_alert=True)
+        if not answered:
+            try:
+                await callback.answer("Ошибка при загрузке анкеты.", show_alert=True)
+            except Exception:
+                pass
 
 
 @router.callback_query(F.data.startswith("gift:rating:"))
@@ -940,8 +1054,10 @@ async def handle_gift_rating(callback: CallbackQuery, user: User, db: AsyncSessi
             else:
                 chat_url = f"{settings.webapp_url}?startapp=chat_{m.id}" if m else settings.webapp_url
                 builder.button(text="💬 Открыть чат в приложении", web_app=WebAppInfo(url=chat_url))
-            if partner.mode == ModeEnum.career and partner.profile.career_portfolio_url:
-                builder.button(text="💼 Портфолио / Резюме", url=partner.profile.career_portfolio_url)
+            if partner.mode == ModeEnum.career and partner.profile and partner.profile.career_portfolio_url:
+                p_url = partner.profile.career_portfolio_url.strip()
+                if _is_valid_http_url(p_url):
+                    builder.button(text="💼 Портфолио / Резюме", url=p_url)
             builder.button(
                 text=f"⭐ Подарить +1 к рейтингу ({rem_balance} ⭐️)",
                 callback_data=f"gift:rating:{partner.id}",
@@ -962,7 +1078,7 @@ async def show_incoming_likes_entry(event: Message | CallbackQuery, user: User, 
 
     from database.crud import get_incoming_likes, get_incoming_likes_count
 
-    pending_count = await get_incoming_likes_count(db, user.id)
+    pending_count = await get_incoming_likes_count(db, user.id, mode=user.mode)
     is_prem = user.is_premium
 
     if not is_prem:
@@ -990,7 +1106,7 @@ async def show_incoming_likes_entry(event: Message | CallbackQuery, user: User, 
             await event.answer(text, parse_mode="HTML", reply_markup=builder.as_markup())
         return
 
-    likes = await get_incoming_likes(db, user.id, limit=1)
+    likes = await get_incoming_likes(db, user.id, limit=1, mode=user.mode)
     if not likes:
         empty_text = (
             "💌 <b>Входящие симпатии</b>\n\n"
@@ -1023,7 +1139,9 @@ async def show_incoming_likes_entry(event: Message | CallbackQuery, user: User, 
         except Exception:
             pass
 
-    card_text = await _build_profile_caption(cand_profile, tags_map, user=candidate, mode=candidate.mode, db=db)
+    like_mode_val = (like.mode.value if like.mode else user.mode.value)
+    card_mode_enum = like.mode or user.mode
+    card_text = await _build_profile_caption(cand_profile, tags_map, user=candidate, mode=card_mode_enum, db=db)
     action_label = "⭐️ <b>Поставил(а) суперлайк</b>" if like.action == SwipeAction.superlike else "❤️ <b>Поставил(а) лайк</b>"
     comment_block = f"\n\n💌 <i>«{html.escape(like.comment)}»</i>" if like.comment else ""
 
@@ -1031,8 +1149,8 @@ async def show_incoming_likes_entry(event: Message | CallbackQuery, user: User, 
     full_text = header + card_text
     media_full_text = _safe_media_caption(full_text)
 
-    portfolio_url = cand_profile.career_portfolio_url if candidate.mode == ModeEnum.career else None
-    kb = incoming_like_keyboard(from_user_id=candidate.id, portfolio_url=portfolio_url)
+    portfolio_url = cand_profile.career_portfolio_url if card_mode_enum == ModeEnum.career else None
+    kb = incoming_like_keyboard(from_user_id=candidate.id, portfolio_url=portfolio_url, mode=like_mode_val)
 
     target_chat_id = event.message.chat.id if isinstance(event, CallbackQuery) else event.chat.id
     if isinstance(event, CallbackQuery):
@@ -1132,18 +1250,36 @@ async def send_like_notification(
     media_full_caption = _safe_media_caption(full_caption)
 
     portfolio_url = profile.career_portfolio_url if mode == ModeEnum.career else None
-    kb = incoming_like_keyboard(from_user_id=from_user.id, portfolio_url=portfolio_url)
+    kb = incoming_like_keyboard(from_user_id=from_user.id, portfolio_url=portfolio_url, mode=mode.value)
 
     from aiogram.types import InputMediaPhoto, InputMediaVideo
 
-    photos = list(profile.photos) if profile.photos else ([profile.avatar_file_id] if profile.avatar_file_id else [])
-    if mode == ModeEnum.career and profile.career_avatar_file_id:
-        if profile.career_avatar_file_id not in photos:
-            photos = [profile.career_avatar_file_id] + photos
+    if mode == ModeEnum.career:
+        if profile.career_avatar_file_id:
+            photos = [profile.career_avatar_file_id]
+        else:
+            photos = list(profile.photos) if profile.photos else ([profile.avatar_file_id] if profile.avatar_file_id else [])
+        video_id = None
+    else:
+        photos = list(profile.photos) if profile.photos else ([profile.avatar_file_id] if profile.avatar_file_id else [])
+        video_id = profile.video_file_id
+
     photos = photos[:3]
+    # Скрываем приватные дополнительные фото до взаимного мэтча (BOT-H11)
+    if db and len(photos) > 1:
+        try:
+            from database.crud import get_or_create_user_privacy
+            sender_privacy = await get_or_create_user_privacy(db, from_user.id)
+            priv_photos = set(sender_privacy.private_photos or [])
+            if priv_photos:
+                has_match = bool(await get_match_between_users(db, target_user_id, from_user.id, mode=mode))
+                if not has_match:
+                    photos = [photos[0]] + [p for p in photos[1:] if p not in priv_photos]
+        except Exception:
+            pass
+
     if not photos and not video_id:
         photos = [DEFAULT_FALLBACK_AVATAR_PATH]
-    video_id = profile.video_file_id
 
     total_media_count = len(photos) + (1 if video_id else 0)
 
@@ -1209,25 +1345,37 @@ async def send_like_notification(
 @router.callback_query(F.data.startswith("incoming:like:"))
 async def process_incoming_like(callback: CallbackQuery, user: User, db: AsyncSession):
     """Обработка взаимного лайка по карточке входящего уведомления."""
-    target_id = int(callback.data.split(":")[2])
-    target = await get_user(db, target_id)
+    parts = callback.data.split(":")
+    try:
+        target_id = int(parts[2])
+    except (IndexError, ValueError):
+        await callback.answer("Ошибка запроса.", show_alert=True)
+        return
 
-    if not target or not target.profile:
+    like_mode = user.mode
+    if len(parts) >= 4:
+        try:
+            like_mode = ModeEnum(parts[3])
+        except ValueError:
+            like_mode = user.mode
+
+    target = await get_user(db, target_id)
+    if not target or not target.is_active or not target.profile:
         await callback.answer("Анкета больше не найдена.", show_alert=True)
         return
 
-    is_match = await create_swipe(db, from_id=user.id, to_id=target_id, action=SwipeAction.like, mode=user.mode)
+    is_match = await create_swipe(db, from_id=user.id, to_id=target_id, action=SwipeAction.like, mode=like_mode)
+
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
 
     if is_match:
         target_name = target.profile.name if target and target.profile else "Студент"
         my_name = user.profile.name if user.profile else "Студент"
-        m = await get_match_between_users(db, user.id, target_id)
+        m = await get_match_between_users(db, user.id, target_id, mode=like_mode)
         match_id = m.id if m else None
-
-        try:
-            await callback.message.edit_reply_markup(reply_markup=None)
-        except Exception:
-            pass
 
         # Уведомляем текущего пользователя
         await callback.message.answer(
@@ -1252,13 +1400,32 @@ async def process_incoming_like(callback: CallbackQuery, user: User, db: AsyncSe
             pass
 
         await callback.answer("🎉 Это взаимно!")
+    else:
+        await callback.answer("❤️ Лайк отправлен!")
+        await callback.message.answer(
+            "❤️ <i>Симпатия сохранена! Если пользователь ответит взаимностью, ты сразу получишь уведомление.</i>",
+            parse_mode="HTML",
+        )
 
 
 @router.callback_query(F.data.startswith("incoming:skip:"))
 async def process_incoming_skip(callback: CallbackQuery, user: User, db: AsyncSession):
     """Пропуск входящего лайка."""
-    target_id = int(callback.data.split(":")[2])
-    await create_swipe(db, from_id=user.id, to_id=target_id, action=SwipeAction.skip, mode=user.mode)
+    parts = callback.data.split(":")
+    try:
+        target_id = int(parts[2])
+    except (IndexError, ValueError):
+        await callback.answer("Ошибка запроса.", show_alert=True)
+        return
+
+    like_mode = user.mode
+    if len(parts) >= 4:
+        try:
+            like_mode = ModeEnum(parts[3])
+        except ValueError:
+            like_mode = user.mode
+
+    await create_swipe(db, from_id=user.id, to_id=target_id, action=SwipeAction.skip, mode=like_mode)
 
     try:
         await callback.message.edit_reply_markup(reply_markup=None)
@@ -1303,6 +1470,52 @@ async def handle_swipe_rewind(callback: CallbackQuery, user: User, db: AsyncSess
     await send_next_card(callback.bot, callback.message.chat.id, user, db)
 
 
+# ─── Отправка письма с анкеты (ДОЛЖНО БЫТЬ ДО swipe:*) ────────────
+@router.callback_query(F.data.startswith("swipe:message:"))
+async def prompt_letter(callback: CallbackQuery, state: FSMContext, user: User, db: AsyncSession):
+    try:
+        target_id = int(callback.data.split(":")[-1])
+    except (ValueError, IndexError):
+        await callback.answer("Ошибка запроса.", show_alert=True)
+        return
+
+    if target_id == user.id:
+        await callback.answer("Нельзя отправить письмо самому себе.", show_alert=True)
+        return
+
+    target = await get_user(db, target_id)
+    if not target or not target.is_active or not target.profile or not target.profile.is_visible:
+        await callback.answer("Пользователь не найден.", show_alert=True)
+        return
+
+    from database.crud import get_or_create_user_privacy
+    target_privacy = await get_or_create_user_privacy(db, target_id)
+    msg_perm = target_privacy.message_permission or "matches"
+    if msg_perm == "nobody":
+        await callback.answer("🔒 Пользователь ограничил входящие сообщения.", show_alert=True)
+        return
+    if msg_perm == "verified_only" and not user.email_verified:
+        await callback.answer("🎓 Пользователь разрешил сообщения только верифицированным студентам.", show_alert=True)
+        return
+
+    await state.update_data(letter_target_id=target_id)
+    await state.set_state(LetterState.waiting_text)
+    await callback.answer()
+
+    builder = InlineKeyboardBuilder()
+    builder.button(text="✕ Отмена", callback_data="letter:cancel")
+
+    target_name = html.escape(target.profile.name or "пользователю")
+    await callback.message.answer(
+        f"💌 <b>Написать письмо для {target_name}</b>\n\n"
+        f"Введи текст сообщения\n"
+        f"<i>(до 500 символов)</i>\n\n"
+        f"<i>Пример: Привет! Тоже участвую в хакатонах, давай объединимся 🚀</i>",
+        parse_mode="HTML",
+        reply_markup=builder.as_markup(),
+    )
+
+
 # ─── Обработка свайпов (Callback) ─────────────────────────────
 @router.callback_query(F.data.startswith("swipe:"))
 async def swipe_callback(callback: CallbackQuery, user: User, db: AsyncSession):
@@ -1310,6 +1523,7 @@ async def swipe_callback(callback: CallbackQuery, user: User, db: AsyncSession):
     Обработка нажатия на кнопки действий под анкетой:
     swipe:like:{target_id}
     swipe:dislike:{target_id}
+    swipe:skip:{target_id}
     swipe:superlike:{target_id}
     """
     try:
@@ -1323,9 +1537,38 @@ async def swipe_callback(callback: CallbackQuery, user: User, db: AsyncSession):
         await callback.answer("Ошибка запроса.", show_alert=True)
         return
 
+    if action_str not in ("like", "dislike", "skip", "superlike"):
+        await callback.answer("Неизвестное действие.", show_alert=True)
+        return
+
     # Защита от свайпа самого себя
     if user.id == target_id:
         await callback.answer("Нельзя свайпать свой профиль!", show_alert=True)
+        return
+
+    # Проверяем существующий свайп ДО списания суперлайка и трекинга дейликов (BOT-H13)
+    existing_swipe = await db.scalar(
+        select(Swipe)
+        .where(
+            and_(
+                Swipe.from_user_id == user.id,
+                Swipe.to_user_id == target_id,
+                Swipe.mode == user.mode,
+                Swipe.to_project_id.is_(None),
+            )
+        )
+        .limit(1)
+    )
+    if existing_swipe and existing_swipe.action in (SwipeAction.like, SwipeAction.superlike):
+        await callback.answer("Ты уже оценил(а) эту анкету.")
+        try:
+            await callback.message.delete()
+        except Exception:
+            try:
+                await callback.message.edit_reply_markup(reply_markup=None)
+            except Exception:
+                pass
+        await send_next_card(callback.bot, callback.message.chat.id, user, db)
         return
 
     if action_str == "superlike":
@@ -1354,11 +1597,12 @@ async def swipe_callback(callback: CallbackQuery, user: User, db: AsyncSession):
     else:
         action = SwipeAction.skip
 
-    # Трекинг дейликов
-    from database.crud import track_daily_quest_event
-    await track_daily_quest_event(db, user.id, "swipes_15")
-    if action in (SwipeAction.like, SwipeAction.superlike):
-        await track_daily_quest_event(db, user.id, "likes_5")
+    # Трекинг дейликов только для нового свайпа (защита от фарма)
+    if existing_swipe is None:
+        from database.crud import track_daily_quest_event
+        await track_daily_quest_event(db, user.id, "swipes_15")
+        if action in (SwipeAction.like, SwipeAction.superlike):
+            await track_daily_quest_event(db, user.id, "likes_5")
 
     is_match = await create_swipe(db, from_id=user.id, to_id=target_id, action=action, mode=user.mode)
 
@@ -1366,7 +1610,7 @@ async def swipe_callback(callback: CallbackQuery, user: User, db: AsyncSession):
         target = await get_user(db, target_id)
         target_name = target.profile.name if target and target.profile else "Студент"
         my_name = user.profile.name if user.profile else "Студент"
-        m = await get_match_between_users(db, user.id, target_id)
+        m = await get_match_between_users(db, user.id, target_id, mode=user.mode)
         match_id = m.id if m else None
 
         # Уведомляем инициатора
@@ -1406,7 +1650,7 @@ async def swipe_callback(callback: CallbackQuery, user: User, db: AsyncSession):
             except Exception as e:
                 logger.warning(f"Failed to send like notification: {e}")
 
-        icons = {"like": "❤️ Лайк", "superlike": "⭐ Суперлайк", "skip": "⏭ Скип"}
+        icons = {"like": "❤️ Лайк", "superlike": "⭐ Суперлайк", "skip": "⏭ Скип", "dislike": "⏭ Скип"}
         await callback.answer(icons.get(action_str, "✅"))
 
     # Удаляем или очищаем текущую карточку
@@ -1441,6 +1685,31 @@ async def pswipe_like_callback(callback: CallbackQuery, user: User, db: AsyncSes
         await callback.answer("Нельзя откликаться на собственный проект!", show_alert=True)
         return
 
+    existing_proj_swipe = await db.scalar(
+        select(Swipe)
+        .where(
+            and_(
+                Swipe.from_user_id == user.id,
+                Swipe.to_project_id == project.id,
+                Swipe.mode == ModeEnum.projects,
+            )
+        )
+        .limit(1)
+    )
+    if existing_proj_swipe and existing_proj_swipe.action in (SwipeAction.like, SwipeAction.superlike):
+        await callback.answer("Ты уже откликнулся(ась) на этот проект.")
+        try:
+            await callback.message.delete()
+        except Exception:
+            pass
+        await send_next_card(callback.bot, callback.message.chat.id, user, db)
+        return
+
+    if existing_proj_swipe is None:
+        from database.crud import track_daily_quest_event
+        await track_daily_quest_event(db, user.id, "swipes_15")
+        await track_daily_quest_event(db, user.id, "likes_5")
+
     await create_swipe(
         db,
         from_id=user.id,
@@ -1458,7 +1727,7 @@ async def pswipe_like_callback(callback: CallbackQuery, user: User, db: AsyncSes
     cand_role = user.profile.project_role if (user.profile and user.profile.project_role) else "Участник"
     cand_skills = user.profile.project_skills if (user.profile and user.profile.project_skills) else "Не указаны"
     cand_bio = user.profile.project_bio if (user.profile and user.profile.project_bio) else ""
-    cand_univ = user.university.short_name if user.university else "РУДН"
+    cand_univ = html.escape(user.university.short_name if (user.university and user.university.short_name) else "РУДН")
     cand_year = f"{user.profile.year} курс" if (user.profile and user.profile.year) else ""
 
     notify_text = (
@@ -1511,6 +1780,20 @@ async def pswipe_skip_callback(callback: CallbackQuery, user: User, db: AsyncSes
 
     project = await get_project(db, proj_id)
     if project:
+        existing_proj_swipe = await db.scalar(
+            select(Swipe)
+            .where(
+                and_(
+                    Swipe.from_user_id == user.id,
+                    Swipe.to_project_id == project.id,
+                    Swipe.mode == ModeEnum.projects,
+                )
+            )
+            .limit(1)
+        )
+        if existing_proj_swipe is None:
+            from database.crud import track_daily_quest_event
+            await track_daily_quest_event(db, user.id, "swipes_15")
         await create_swipe(
             db,
             from_id=user.id,
@@ -1537,10 +1820,6 @@ async def pswipe_superlike_callback(callback: CallbackQuery, user: User, db: Asy
         await callback.answer("Ошибка идентификатора проекта.", show_alert=True)
         return
 
-    if (user.superlike_balance or 0) <= 0:
-        await callback.answer("У тебя закончились суперлайки ⭐️", show_alert=True)
-        return
-
     project = await get_project(db, proj_id)
     if not project:
         await callback.answer("Проект больше не найден.", show_alert=True)
@@ -1550,10 +1829,39 @@ async def pswipe_superlike_callback(callback: CallbackQuery, user: User, db: Asy
         await callback.answer("Нельзя откликаться на собственный проект!", show_alert=True)
         return
 
+    existing_proj_swipe = await db.scalar(
+        select(Swipe)
+        .where(
+            and_(
+                Swipe.from_user_id == user.id,
+                Swipe.to_project_id == project.id,
+                Swipe.mode == ModeEnum.projects,
+            )
+        )
+        .limit(1)
+    )
+    if existing_proj_swipe and existing_proj_swipe.action in (SwipeAction.like, SwipeAction.superlike):
+        await callback.answer("Ты уже откликнулся(ась) на этот проект.")
+        try:
+            await callback.message.delete()
+        except Exception:
+            pass
+        await send_next_card(callback.bot, callback.message.chat.id, user, db)
+        return
+
+    if (user.superlike_balance or 0) <= 0:
+        await callback.answer("У тебя закончились суперлайки ⭐️", show_alert=True)
+        return
+
     ok = await deduct_superlike(db, user.id)
     if not ok:
         await callback.answer("Нет суперлайков!", show_alert=True)
         return
+
+    if existing_proj_swipe is None:
+        from database.crud import track_daily_quest_event
+        await track_daily_quest_event(db, user.id, "swipes_15")
+        await track_daily_quest_event(db, user.id, "likes_5")
 
     await create_swipe(
         db,
@@ -1571,7 +1879,7 @@ async def pswipe_superlike_callback(callback: CallbackQuery, user: User, db: Asy
     cand_role = user.profile.project_role if (user.profile and user.profile.project_role) else "Участник"
     cand_skills = user.profile.project_skills if (user.profile and user.profile.project_skills) else "Не указаны"
     cand_bio = user.profile.project_bio if (user.profile and user.profile.project_bio) else ""
-    cand_univ = user.university.short_name if user.university else "РУДН"
+    cand_univ = html.escape(user.university.short_name if (user.university and user.university.short_name) else "РУДН")
     cand_year = f"{user.profile.year} курс" if (user.profile and user.profile.year) else ""
 
     notify_text = (
@@ -1635,10 +1943,10 @@ async def pswipe_details_callback(callback: CallbackQuery, user: User, db: Async
     b.button(text="🚀 Хочу в команду!", callback_data=f"pswipe:like:{project.id.hex}")
     b.button(text="⏭ Скип", callback_data=f"pswipe:skip:{project.id.hex}")
     b.button(text="⭐ Супер-отклик", callback_data=f"pswipe:superlike:{project.id.hex}")
-    if project.pitchdeck_url:
-        b.button(text="📄 Pitch Deck (PDF)", url=project.pitchdeck_url)
-    if project.demo_url:
-        b.button(text="🔗 Демо / Сайт", url=project.demo_url)
+    if _is_valid_http_url(project.pitchdeck_url):
+        b.button(text="📄 Pitch Deck (PDF)", url=project.pitchdeck_url.strip())
+    if _is_valid_http_url(project.demo_url):
+        b.button(text="🔗 Демо / Сайт", url=project.demo_url.strip())
     b.adjust(2, 1, 2)
 
     await callback.message.answer(
@@ -1651,11 +1959,11 @@ async def pswipe_details_callback(callback: CallbackQuery, user: User, db: Async
 @router.callback_query(F.data.startswith("fcand:accept:"))
 async def fcand_accept_callback(callback: CallbackQuery, user: User, db: AsyncSession):
     parts = callback.data.split(":")
-    proj_id_str = parts[2]
-    cand_id = int(parts[3])
     try:
+        proj_id_str = parts[2]
+        cand_id = int(parts[3])
         proj_id = uuid.UUID(proj_id_str)
-    except ValueError:
+    except (IndexError, ValueError):
         await callback.answer("Ошибка проекта.", show_alert=True)
         return
 
@@ -1677,6 +1985,9 @@ async def fcand_accept_callback(callback: CallbackQuery, user: User, db: AsyncSe
         action=SwipeAction.like,
     )
 
+    m = await get_match_between_users(db, user.id, cand_id, mode=ModeEnum.projects, project_id=proj_id)
+    chat_url = f"{settings.webapp_url}?startapp=chat_{m.id}" if m else settings.webapp_url
+
     cand_name = candidate.profile.name if candidate.profile else "Студент"
     founder_name = user.profile.name if user.profile else "Фаундер"
 
@@ -1688,24 +1999,26 @@ async def fcand_accept_callback(callback: CallbackQuery, user: User, db: AsyncSe
     await callback.answer("🤝 Кандидат принят в команду!")
 
     b_founder = InlineKeyboardBuilder()
-    if candidate.tg_username:
-        clean_u = candidate.tg_username.lstrip("@")
-        b_founder.button(text=f"✈️ Telegram кандидата (@{clean_u})", url=f"https://t.me/{clean_u}")
-    b_founder.button(text="💬 Открыть чат в приложении", web_app=WebAppInfo(url=f"{settings.webapp_url}?startapp=chat_{cand_id}"))
+    if m and m.is_tg_unlocked and candidate.tg_username:
+        clean_u = candidate.tg_username.lstrip("@").strip()
+        if clean_u and not any(ch.isspace() for ch in clean_u):
+            b_founder.button(text=f"✈️ Telegram кандидата (@{clean_u})", url=f"https://t.me/{clean_u}")
+    b_founder.button(text="💬 Открыть чат в приложении", web_app=WebAppInfo(url=chat_url))
     b_founder.adjust(1)
 
     await callback.message.answer(
         f"🎉 <b>Отлично! Ты принял(а) {html.escape(cand_name)} в команду проекта «{html.escape(project.title)}»!</b>\n\n"
-        f"Взаимный контакт открыт. Начните совместную работу прямо сейчас! 🚀",
+        f"Чат команды открыт во встроенном приложении. Прямой контакт в Telegram откроется после обоюдного согласия! 🚀",
         parse_mode="HTML",
         reply_markup=b_founder.as_markup(),
     )
 
     b_cand = InlineKeyboardBuilder()
-    if user.tg_username:
-        clean_fu = user.tg_username.lstrip("@")
-        b_cand.button(text=f"✈️ Telegram фаундера (@{clean_fu})", url=f"https://t.me/{clean_fu}")
-    b_cand.button(text="💬 Открыть чат в приложении", web_app=WebAppInfo(url=f"{settings.webapp_url}?startapp=chat_{user.id}"))
+    if m and m.is_tg_unlocked and user.tg_username:
+        clean_fu = user.tg_username.lstrip("@").strip()
+        if clean_fu and not any(ch.isspace() for ch in clean_fu):
+            b_cand.button(text=f"✈️ Telegram фаундера (@{clean_fu})", url=f"https://t.me/{clean_fu}")
+    b_cand.button(text="💬 Открыть чат в приложении", web_app=WebAppInfo(url=chat_url))
     b_cand.adjust(1)
 
     try:
@@ -1713,7 +2026,7 @@ async def fcand_accept_callback(callback: CallbackQuery, user: User, db: AsyncSe
             cand_id,
             f"🎉 <b>Твой отклик на проект «{html.escape(project.title)}» принят!</b>\n\n"
             f"Фаундер <b>{html.escape(founder_name)}</b> одобрил(а) твою кандидатуру и ждёт тебя в команде!\n\n"
-            f"Свяжитесь для обсуждения задач и старта: 👇",
+            f"Открой встроенный чат для обсуждения задач и старта: 👇",
             parse_mode="HTML",
             reply_markup=b_cand.as_markup(),
         )
@@ -1724,12 +2037,17 @@ async def fcand_accept_callback(callback: CallbackQuery, user: User, db: AsyncSe
 @router.callback_query(F.data.startswith("fcand:skip:"))
 async def fcand_skip_callback(callback: CallbackQuery, user: User, db: AsyncSession):
     parts = callback.data.split(":")
-    proj_id_str = parts[2]
-    cand_id = int(parts[3])
     try:
+        proj_id_str = parts[2]
+        cand_id = int(parts[3])
         proj_id = uuid.UUID(proj_id_str)
-    except ValueError:
+    except (IndexError, ValueError):
         await callback.answer("Ошибка проекта.", show_alert=True)
+        return
+
+    project = await get_project(db, proj_id)
+    if not project or project.user_id != user.id:
+        await callback.answer("Это не твой проект.", show_alert=True)
         return
 
     await founder_swipe_candidate(
@@ -1747,43 +2065,6 @@ async def fcand_skip_callback(callback: CallbackQuery, user: User, db: AsyncSess
     await callback.message.answer(
         "⏭ <i>Кандидат пропущен. Ты всегда можешь найти новых участников в разделе «📂 Мои проекты».</i>",
         parse_mode="HTML",
-    )
-
-
-
-# ─── Отправка письма с анкеты ───────────────────────────
-async def prompt_letter(callback: CallbackQuery, state: FSMContext, user: User, db: AsyncSession):
-    target_id = int(callback.data.split(":")[-1])
-    target = await get_user(db, target_id)
-    if not target or not target.profile:
-        await callback.answer("Пользователь не найден.", show_alert=True)
-        return
-
-    from database.crud import get_or_create_user_privacy
-    target_privacy = await get_or_create_user_privacy(db, target_id)
-    msg_perm = target_privacy.message_permission or "matches"
-    if msg_perm == "nobody":
-        await callback.answer("🔒 Пользователь ограничил входящие сообщения.", show_alert=True)
-        return
-    if msg_perm == "verified_only" and not user.email_verified:
-        await callback.answer("🎓 Пользователь разрешил сообщения только верифицированным студентам.", show_alert=True)
-        return
-
-    await state.update_data(letter_target_id=target_id)
-    await state.set_state(LetterState.waiting_text)
-    await callback.answer()
-
-    builder = InlineKeyboardBuilder()
-    builder.button(text="✕ Отмена", callback_data="letter:cancel")
-
-    target_name = html.escape(target.profile.name or "пользователю")
-    await callback.message.answer(
-        f"💌 <b>Написать письмо для {target_name}</b>\n\n"
-        f"Введи текст сообщения\n"
-        f"<i>(до 500 символов)</i>\n\n"
-        f"<i>Пример: Привет! Тоже участвую в хакатонах, давай объединимся 🚀</i>",
-        parse_mode="HTML",
-        reply_markup=builder.as_markup(),
     )
 
 
@@ -1806,7 +2087,7 @@ async def send_letter(message: Message, state: FSMContext, user: User, db: Async
     target_id = data.get("letter_target_id")
     await state.clear()
 
-    if not target_id:
+    if not target_id or target_id == user.id:
         await message.answer("Ошибка отправки письма.")
         return
 
@@ -1815,33 +2096,52 @@ async def send_letter(message: Message, state: FSMContext, user: User, db: Async
     if not text:
         text = "👋 Привет!"
     target = await get_user(db, target_id)
-    if not target:
+    if not target or not target.is_active:
         await message.answer("Пользователь не найден.")
+        return
+
+    from database.crud import get_or_create_user_privacy
+    target_privacy = await get_or_create_user_privacy(db, target_id)
+    msg_perm = target_privacy.message_permission or "matches"
+    if msg_perm == "nobody":
+        await message.answer("🔒 Пользователь ограничил входящие сообщения.")
+        return
+    if msg_perm == "verified_only" and not user.email_verified:
+        await message.answer("🎓 Пользователь разрешил сообщения только верифицированным студентам.")
         return
 
     target_name = target.profile.name if target.profile else "Студент"
     my_name = user.profile.name if user.profile else "Студент"
 
-    # Проверяем, есть ли уже свайп в этом режиме
+    # Проверяем, есть ли уже свайп в этом режиме (исключая проектные свайпы)
     existing_swipe = await db.execute(
-        select(Swipe).where(
+        select(Swipe)
+        .where(
             and_(
                 Swipe.from_user_id == user.id,
                 Swipe.to_user_id == target_id,
                 Swipe.mode == user.mode,
+                Swipe.to_project_id.is_(None),
             )
         )
+        .limit(1)
     )
     has_existing_swipe = existing_swipe.scalar_one_or_none() is not None
 
-    is_match = False
-    if not has_existing_swipe:
-        is_match = await create_swipe(
-            db, from_id=user.id, to_id=target_id, action=SwipeAction.like, mode=user.mode, comment=text
+    if has_existing_swipe:
+        await message.answer(
+            "ℹ️ <b>Ты уже взаимодействовал(а) с этой анкетой.</b> Повторное письмо не отправлено.",
+            parse_mode="HTML",
         )
+        await send_next_card(message.bot, message.chat.id, user, db)
+        return
+
+    is_match = await create_swipe(
+        db, from_id=user.id, to_id=target_id, action=SwipeAction.like, mode=user.mode, comment=text
+    )
 
     if is_match:
-        m = await get_match_between_users(db, user.id, target_id)
+        m = await get_match_between_users(db, user.id, target_id, mode=user.mode)
         match_id = m.id if m else None
 
         await message.answer(

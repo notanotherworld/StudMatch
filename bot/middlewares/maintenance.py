@@ -72,18 +72,38 @@ class MaintenanceMiddleware(BaseMiddleware):
         freeze_regs = await get_system_setting("freeze_registrations", "false")
         if freeze_regs.lower() in ("true", "1", "yes", "on"):
             state = data.get("raw_state") or ""
-            if "AuthState:" in state or "ProfileState:" in state:
+            is_new_reg_flow = False
+            if "ConsentState:" in state or "AuthState:" in state:
+                is_new_reg_flow = True
+            elif isinstance(event, Message) and event.text and event.text.strip().startswith("/start"):
+                is_new_reg_flow = True
+            elif isinstance(event, CallbackQuery) and event.data and event.data.startswith("consent:"):
+                is_new_reg_flow = True
+
+            if is_new_reg_flow and user_id:
+                # Разрешаем уже зарегистрированным пользователям (consent_given=True) пользоваться /start и профилем
                 try:
-                    if isinstance(event, Message):
-                        await event.answer(
-                            "🛑 <b>Регистрация новых пользователей временно приостановлена администрацией.</b>\n\n"
-                            "Пожалуйста, повторите попытку позже.",
-                            parse_mode="HTML",
-                        )
-                    elif isinstance(event, CallbackQuery):
-                        await event.answer("🛑 Регистрация временно приостановлена.", show_alert=True)
-                except Exception as e:
-                    logger.warning(f"Failed to send registration freeze notice to user {user_id}: {e}")
-                return
+                    from database.session import AsyncSessionLocal
+                    from database.models import User as UserModel
+                    from sqlalchemy import select
+                    async with AsyncSessionLocal() as db:
+                        res = await db.execute(select(UserModel.consent_given).where(UserModel.id == user_id))
+                        already_consented = bool(res.scalar_one_or_none())
+                except Exception:
+                    already_consented = False
+
+                if not already_consented:
+                    try:
+                        if isinstance(event, Message):
+                            await event.answer(
+                                "🛑 <b>Регистрация новых пользователей временно приостановлена администрацией.</b>\n\n"
+                                "Пожалуйста, повторите попытку позже.",
+                                parse_mode="HTML",
+                            )
+                        elif isinstance(event, CallbackQuery):
+                            await event.answer("🛑 Регистрация временно приостановлена.", show_alert=True)
+                    except Exception as e:
+                        logger.warning(f"Failed to send registration freeze notice to user {user_id}: {e}")
+                    return
 
         return await handler(event, data)

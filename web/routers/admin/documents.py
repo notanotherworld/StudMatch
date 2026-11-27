@@ -241,7 +241,7 @@ async def approve_by_type(
 async def batch_approve_docs(
     request: Request,
     doc_ids: str = Form(...),
-    admin=Depends(get_current_admin),
+    admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
     ids = [i.strip() for i in doc_ids.split(",") if i.strip()]
@@ -254,10 +254,10 @@ async def batch_approve_docs(
             notified.add(ach.user_id)
 
     if notified:
+        from aiogram import Bot
+        from bot.config import settings
+        bot = Bot(token=settings.BOT_TOKEN)
         try:
-            from aiogram import Bot
-            from bot.config import settings
-            bot = Bot(token=settings.BOT_TOKEN)
             for uid in notified:
                 try:
                     await bot.send_message(
@@ -267,9 +267,8 @@ async def batch_approve_docs(
                     )
                 except Exception:
                     pass
+        finally:
             await bot.session.close()
-        except Exception:
-            pass
 
     return RedirectResponse("/admin/documents", status_code=302)
 
@@ -279,9 +278,10 @@ async def batch_reject_docs(
     request: Request,
     doc_ids: str = Form(...),
     reason: str = Form(default="Документ не соответствует требованиям"),
-    admin=Depends(get_current_admin),
+    admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
+    import html as _html
     ids = [i.strip() for i in doc_ids.split(",") if i.strip()]
     notified: set = set()
     for d_id in ids:
@@ -292,21 +292,21 @@ async def batch_reject_docs(
             notified.add(ach.user_id)
 
     if notified:
+        from aiogram import Bot
+        from bot.config import settings
+        bot = Bot(token=settings.BOT_TOKEN)
         try:
-            from aiogram import Bot
-            from bot.config import settings
-            bot = Bot(token=settings.BOT_TOKEN)
+            safe_reason = _html.escape(reason)
             for uid in notified:
                 try:
                     await bot.send_message(
                         uid,
-                        f"❌ <b>Достижения отклонены</b>\n\n📋 Причина: {reason}",
+                        f"❌ <b>Достижения отклонены</b>\n\n📋 Причина: {safe_reason}",
                         parse_mode="HTML",
                     )
                 except Exception:
                     pass
+        finally:
             await bot.session.close()
-        except Exception:
-            pass
 
     return RedirectResponse("/admin/documents", status_code=302)

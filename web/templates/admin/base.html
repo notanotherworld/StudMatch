@@ -1072,7 +1072,7 @@
       <span class="bottom-text">Пароль</span>
     </a>
     <form method="POST" action="/admin/logout" id="logout-form" style="margin:0">
-      <input type="hidden" name="csrf_token" id="logout-csrf" value="">
+      <input type="hidden" name="csrf_token" id="logout-csrf" value="{{ csrf_token or request.state.csrf_token or '' }}">
       <button type="submit" style="background:none;border:none;cursor:pointer;
               color:var(--danger);font-size:13px;width:100%;
               text-align:left;display:flex;align-items:center;gap:12px;
@@ -1476,6 +1476,17 @@
     if (copyTarget) {
       const val = copyTarget.getAttribute('data-copy') || copyTarget.innerText.trim();
       copyToClipboard(val);
+    }
+  });
+
+  // Delegated confirmation handler for forms with data-confirm (avoids inline JS-in-attribute XSS)
+  document.addEventListener('submit', (e) => {
+    const form = e.target;
+    if (form && form.tagName === 'FORM' && form.hasAttribute('data-confirm')) {
+      const msg = form.getAttribute('data-confirm') || 'Вы уверены?';
+      if (!window.confirm(msg)) {
+        e.preventDefault();
+      }
     }
   });
 

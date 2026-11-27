@@ -9,7 +9,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete
 
-from web.dependencies import get_db, get_current_admin, check_csrf
+from web.dependencies import get_db, get_current_admin, require_superadmin, check_csrf
 from web.utils.audit import log_admin_action
 from web.utils.uploads import save_avatar_upload
 from web.routers.webapp import sanitize_portfolio_url
@@ -83,7 +83,6 @@ async def create_fake_user_action(
     is_visible: Optional[str] = Form("on"),
 ):
     """Обработка создания фейковой анкеты."""
-    await check_csrf(request)
 
     # Загрузка фото
     dating_photo_url = await save_avatar_upload(dating_photo)
@@ -151,8 +150,12 @@ async def create_fake_user_action(
     await db.commit()
 
     await log_admin_action(
-        db, admin.id, "create_fake_user",
-        f"Создана тестовая анкета #{fake_user_id} ({name})"
+        db=db,
+        admin=admin,
+        action="create_fake_user",
+        target_type="user",
+        target_id=str(fake_user_id),
+        details=f"Создана тестовая анкета #{fake_user_id} ({name})",
     )
 
     return RedirectResponse(url="/admin/users?is_fake=true", status_code=303)
@@ -162,11 +165,10 @@ async def create_fake_user_action(
 async def delete_fake_user(
     user_id: int,
     request: Request,
-    admin=Depends(get_current_admin),
+    admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
     """Удаление тестовой анкеты и связанных данных."""
-    await check_csrf(request)
 
     res = await db.execute(select(User).where(User.id == user_id, User.is_fake == True))
     fake_user = res.scalar_one_or_none()
@@ -183,7 +185,12 @@ async def delete_fake_user(
     await db.commit()
 
     await log_admin_action(
-        db, admin.id, "delete_fake_user", f"Удалена тестовая анкета #{user_id}"
+        db=db,
+        admin=admin,
+        action="delete_fake_user",
+        target_type="user",
+        target_id=str(user_id),
+        details=f"Удалена тестовая анкета #{user_id}",
     )
 
     return RedirectResponse(url="/admin/users?is_fake=true", status_code=303)

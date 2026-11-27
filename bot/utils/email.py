@@ -41,10 +41,10 @@ async def send_email_message(
     msg.attach(MIMEText(plain_text, "plain", "utf-8"))
     msg.attach(MIMEText(html_content, "html", "utf-8"))
 
-    # Определение режима шифрования
+    # Определение режима шифрования (STARTTLS на 587 взаимоисключаем с implicit SSL)
     port = int(settings.SMTP_PORT or 465)
-    use_ssl = (port == 465 or getattr(settings, "SMTP_USE_SSL", False))
     use_starttls = (port == 587)
+    use_ssl = (port == 465) or (not use_starttls and bool(getattr(settings, "SMTP_USE_SSL", False)))
 
     logger.info(f"📧 Отправка письма на {to_email} через {settings.SMTP_HOST}:{port} (SSL: {use_ssl}, STARTTLS: {use_starttls})...")
 

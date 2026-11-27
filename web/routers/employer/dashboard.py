@@ -6,11 +6,11 @@ from fastapi import APIRouter, Request, Depends
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, desc
+from sqlalchemy import select, func, desc, or_
 from sqlalchemy.orm import selectinload
 
 from web.dependencies import get_db, get_current_employer
-from database.models import EmployerProfileAccess, Profile, User, EmployerRequest, University
+from database.models import EmployerProfileAccess, Profile, User, EmployerRequest, University, UserPrivacy
 from database.crud import get_employer_profile_counts
 
 router = APIRouter()
@@ -28,36 +28,53 @@ async def employer_dashboard(
     # Метрики по кандидатам
     counts = await get_employer_profile_counts(db, employer.id)
 
-    # Количество просмотренных
+    privacy_filter = (
+        EmployerProfileAccess.employer_id == employer.id,
+        User.is_active == True,
+        Profile.is_visible == True,
+        or_(UserPrivacy.allow_employer_access.is_(None), UserPrivacy.allow_employer_access == True),
+    )
+
+    # Количество просмотренных (с учётом приватности и активности)
     viewed_res = await db.execute(
-        select(func.count(EmployerProfileAccess.id)).where(
-            EmployerProfileAccess.employer_id == employer.id,
-            EmployerProfileAccess.viewed_at.isnot(None),
-        )
+        select(func.count(EmployerProfileAccess.id))
+        .select_from(EmployerProfileAccess)
+        .join(Profile, EmployerProfileAccess.profile_id == Profile.id)
+        .join(User, Profile.user_id == User.id)
+        .outerjoin(UserPrivacy, UserPrivacy.user_id == User.id)
+        .where(*privacy_filter, EmployerProfileAccess.viewed_at.isnot(None))
     )
     viewed_count = viewed_res.scalar() or 0
     total_count = counts.get("all", 0)
     viewed_pct = int((viewed_count / total_count * 100)) if total_count > 0 else 0
     suitable_pct = int((counts.get("suitable", 0) / total_count * 100)) if total_count > 0 else 0
 
-    # Средний рейтинг кандидатов
+    # Средний рейтинг кандидатов (с учётом приватности и активности)
     avg_score_res = await db.execute(
         select(func.avg(Profile.rating_score))
         .select_from(EmployerProfileAccess)
         .join(Profile, EmployerProfileAccess.profile_id == Profile.id)
-        .where(EmployerProfileAccess.employer_id == employer.id)
+        .join(User, Profile.user_id == User.id)
+        .outerjoin(UserPrivacy, UserPrivacy.user_id == User.id)
+        .where(*privacy_filter)
     )
     avg_score = avg_score_res.scalar() or 0.0
 
-    # Последние выданные анкеты
+    # Последние выданные анкеты (только активные, видимые и разрешённые для HR)
     recent_accesses_res = await db.execute(
         select(EmployerProfileAccess)
+        .join(Profile, EmployerProfileAccess.profile_id == Profile.id)
+        .join(User, Profile.user_id == User.id)
+        .outerjoin(UserPrivacy, UserPrivacy.user_id == User.id)
         .options(
             selectinload(EmployerProfileAccess.profile)
             .selectinload(Profile.user)
-            .selectinload(User.university)
+            .selectinload(User.university),
+            selectinload(EmployerProfileAccess.profile)
+            .selectinload(Profile.user)
+            .selectinload(User.privacy),
         )
-        .where(EmployerProfileAccess.employer_id == employer.id)
+        .where(*privacy_filter)
         .order_by(EmployerProfileAccess.granted_at.desc())
         .limit(6)
     )

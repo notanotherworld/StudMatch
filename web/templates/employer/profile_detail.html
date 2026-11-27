@@ -453,12 +453,14 @@
         {{ profile.major if profile.major else 'Специальность не указана' }}
       </div>
 
+      {% set hide_course = user and user.privacy and user.privacy.hide_course %}
+      {% set hide_email = user and user.privacy and user.privacy.hide_email %}
       <div class="profile-meta-pills">
         <span class="profile-meta-pill">
           🎓 {% if user.university %}{{ user.university.name }} ({{ user.university.short_name }}){% else %}РУДН{% endif %}
         </span>
         <span class="profile-meta-pill">
-          📚 {{ profile.year }} курс {% if profile.year >= 5 %}(Магистратура){% else %}(Бакалавриат){% endif %}
+          📚 {% if hide_course %}Курс скрыт{% elif profile and profile.year %}{{ profile.year }} курс {% if profile.year >= 5 %}(Магистратура){% else %}(Бакалавриат){% endif %}{% else %}Курс не указан{% endif %}
         </span>
         <span class="profile-meta-pill">
           📍 Москва / Россия
@@ -473,12 +475,12 @@
     <div style="display:flex;flex-direction:column;gap:8px;align-items:flex-end;">
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         {% if user.tg_username %}
-        <a href="https://t.me/{{ user.tg_username }}" target="_blank" class="btn btn-primary btn-sm">
+        <a href="https://t.me/{{ user.tg_username }}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">
           💬 Написать в Telegram (@{{ user.tg_username }})
         </a>
         {% endif %}
 
-        {% if user.email %}
+        {% if user.email and not hide_email %}
         <a href="mailto:{{ user.email }}" class="btn btn-outline btn-sm">
           ✉️ {{ user.email }}
         </a>
@@ -688,7 +690,7 @@
           <div>
             <div style="font-size:12px;color:var(--text-muted);font-weight:600;">Курс и уровень</div>
             <div style="font-size:15px;font-weight:700;margin-top:2px;">
-              {{ profile.year }} курс {% if profile.year >= 5 %}(Магистратура){% else %}(Бакалавриат){% endif %}
+              {% if hide_course %}Курс скрыт{% elif profile and profile.year %}{{ profile.year }} курс {% if profile.year >= 5 %}(Магистратура){% else %}(Бакалавриат){% endif %}{% else %}Не указан{% endif %}
             </div>
           </div>
 

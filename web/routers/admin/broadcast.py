@@ -19,7 +19,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update, delete, func
 
-from web.dependencies import get_db, get_current_admin, check_csrf
+from web.dependencies import get_db, get_current_admin, require_superadmin, check_csrf
 from web.utils.audit import log_admin_action
 from web.utils.uploads import save_avatar_upload
 from database.models import User, Profile, University, BroadcastLog
@@ -95,7 +95,7 @@ async def count_recipients_api(
 @router.post("/broadcast/send", dependencies=[Depends(check_csrf)])
 async def send_broadcast_action(
     request: Request,
-    admin=Depends(get_current_admin),
+    admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
     # Текст и медиа
     text: str = Form(...),
@@ -171,8 +171,12 @@ async def send_broadcast_action(
 
     if status == "pending":
         await log_admin_action(
-            db, admin.id, "schedule_broadcast",
-            f"Запланирована рассылка #{log.id} на {scheduled_at}"
+            db=db,
+            admin=admin,
+            action="schedule_broadcast",
+            target_type="broadcast",
+            target_id=str(log.id),
+            details=f"Запланирована рассылка #{log.id} на {scheduled_at}",
         )
     else:
         # Отправляем прямо сейчас
@@ -185,8 +189,12 @@ async def send_broadcast_action(
             await bot.session.close()
 
         await log_admin_action(
-            db, admin.id, "send_targeted_broadcast",
-            f"Отправлена рассылка #{log.id}"
+            db=db,
+            admin=admin,
+            action="send_targeted_broadcast",
+            target_type="broadcast",
+            target_id=str(log.id),
+            details=f"Отправлена рассылка #{log.id}",
         )
 
     return RedirectResponse("/admin/broadcast", status_code=302)
@@ -195,7 +203,7 @@ async def send_broadcast_action(
 @router.post("/broadcast/{broadcast_id}/cancel", dependencies=[Depends(check_csrf)])
 async def cancel_scheduled_broadcast(
     broadcast_id: uuid.UUID,
-    admin=Depends(get_current_admin),
+    admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
     """Отмена запланированной рассылки."""
@@ -207,7 +215,12 @@ async def cancel_scheduled_broadcast(
         blog.status = "cancelled"
         await db.commit()
         await log_admin_action(
-            db, admin.id, "cancel_broadcast", f"Отменена запланированная рассылка #{broadcast_id}"
+            db=db,
+            admin=admin,
+            action="cancel_broadcast",
+            target_type="broadcast",
+            target_id=str(broadcast_id),
+            details=f"Отменена запланированная рассылка #{broadcast_id}",
         )
 
     return RedirectResponse("/admin/broadcast", status_code=302)
@@ -216,7 +229,7 @@ async def cancel_scheduled_broadcast(
 @router.post("/broadcast/{broadcast_id}/delete", dependencies=[Depends(check_csrf)])
 async def delete_broadcast_log(
     broadcast_id: uuid.UUID,
-    admin=Depends(get_current_admin),
+    admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
     """Удаление рассылки из истории."""
@@ -227,7 +240,7 @@ async def delete_broadcast_log(
 
 @router.post("/broadcast/system-update", dependencies=[Depends(check_csrf)])
 async def send_system_update(
-    admin=Depends(get_current_admin),
+    admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
     """Ручной запуск рассылки об обновлении платформы."""
@@ -253,8 +266,12 @@ async def send_system_update(
     await db.commit()
 
     await log_admin_action(
-        db, admin.id, "system_update_broadcast",
-        f"Рассылка об обновлении: отправлено {res.get('sent', 0)}, ошибок {res.get('failed', 0)}"
+        db=db,
+        admin=admin,
+        action="system_update_broadcast",
+        target_type="broadcast",
+        target_id=str(log.id),
+        details=f"Рассылка об обновлении: отправлено {res.get('sent', 0)}, ошибок {res.get('failed', 0)}",
     )
 
     return RedirectResponse("/admin/broadcast", status_code=302)

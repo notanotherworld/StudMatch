@@ -8,9 +8,11 @@ from aiogram.fsm.context import FSMContext
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from bot.states.fsm import ReportState
-from database.models import User, Report, ReportStatus, DataExportRequest
+from database.models import User, Report, ReportStatus, DataExportRequest, SwipeAction
+from database.crud import create_swipe
 
 router = Router()
 
@@ -67,18 +69,21 @@ async def finish_report(callback: CallbackQuery, user: User, state: FSMContext, 
         select(Report).where(Report.reporter_id == user.id, Report.reported_id == target_id)
     )
     if not existing.scalar_one_or_none():
-        report = Report(
-            reporter_id=user.id,
-            reported_id=target_id,
-            reason=reason_label,
-            status=ReportStatus.pending,
-        )
-        db.add(report)
-        await db.commit()
+        try:
+            report = Report(
+                reporter_id=user.id,
+                reported_id=target_id,
+                reason=reason_label,
+                status=ReportStatus.pending,
+            )
+            db.add(report)
+            await db.commit()
+        except IntegrityError:
+            await db.rollback()
 
     # Скрываем пользователя из ленты (скипаем)
     try:
-        await create_swipe(db, from_id=user.id, to_id=target_id, action=SwipeAction.dislike)
+        await create_swipe(db, from_id=user.id, to_id=target_id, action=SwipeAction.skip, mode=user.mode)
     except Exception as e:
         import logging
         logging.getLogger(__name__).error(f"Error recording report skip swipe: {e}", exc_info=True)

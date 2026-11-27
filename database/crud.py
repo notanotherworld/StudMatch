@@ -17,6 +17,16 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
 logger = logging.getLogger(__name__)
+MSK_TZ = timezone(timedelta(hours=3))
+
+
+def _to_utc_aware(dt: Optional[datetime]) -> Optional[datetime]:
+    """Приводит datetime к UTC-aware для безопасного сравнения без TypeError."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 from database.models import (
     User, Profile, University, EmailToken, Achievement,
@@ -67,7 +77,9 @@ async def get_or_create_user(db: AsyncSession, user_id: int, tg_username: Option
         user = User(id=user_id, tg_username=tg_username, university_id=1)
         db.add(user)
         await db.commit()
-        await db.refresh(user)
+        # Загружаем через get_user для гарантированной жадной загрузки связей (profile, university, privacy)
+        # Это предотвращает MissingGreenlet при обращении к user.profile в асинхронном контексте (BUG-01)
+        return await get_user(db, user_id)
     else:
         updated = False
         if tg_username and user.tg_username != tg_username:
@@ -78,6 +90,7 @@ async def get_or_create_user(db: AsyncSession, user_id: int, tg_username: Option
             updated = True
         if updated:
             await db.commit()
+            return await get_user(db, user_id)
     return user
 
 
@@ -107,11 +120,14 @@ async def deduct_superlike(db: AsyncSession, user_id: int) -> bool:
     return result.scalar_one_or_none() is not None
 
 
-async def add_superlikes(db: AsyncSession, user_id: int, amount: int) -> None:
+async def add_superlikes(db: AsyncSession, user_id: int, amount: int, auto_commit: bool = True) -> None:
     await db.execute(
-        update(User).where(User.id == user_id).values(superlike_balance=User.superlike_balance + amount)
+        update(User).where(User.id == user_id).values(superlike_balance=func.coalesce(User.superlike_balance, 0) + amount)
     )
-    await db.commit()
+    if auto_commit:
+        await db.commit()
+    else:
+        await db.flush()
 
 
 _user_active_cache: dict = {}
@@ -451,8 +467,8 @@ async def get_top_profiles(
             )
         )
         .order_by(
-            (User.premium_until > now).desc(),
-            (User.boost_until > now).desc(),
+            case((and_(User.premium_until.is_not(None), User.premium_until > now), 1), else_=0).desc(),
+            case((and_(User.boost_until.is_not(None), User.boost_until > now), 1), else_=0).desc(),
             User.email_verified.desc(),
             Profile.rating_score.desc(),
         )
@@ -708,8 +724,8 @@ async def get_next_profile(
         .join(User, Profile.user_id == User.id)
         .order_by(
             priority.desc(),
-            (User.boost_until > now).desc(),
-            (User.premium_until > now).desc(),
+            case((and_(User.boost_until.is_not(None), User.boost_until > now), 1), else_=0).desc(),
+            case((and_(User.premium_until.is_not(None), User.premium_until > now), 1), else_=0).desc(),
             User.email_verified.desc(),
             # Взвешенный джиттер для свежих анкет (priority == 2): рейтинг дает преимущество, но с рандомизацией
             case(
@@ -782,7 +798,7 @@ async def update_career_profile(
     """Обновить профессиональную анкету (Карьера)."""
     profile = await get_profile(db, user_id)
     if not profile:
-        profile = await create_profile(db, user_id)
+        profile = await get_or_create_profile(db, user_id)
     for key, value in kwargs.items():
         if hasattr(profile, key):
             setattr(profile, key, value)
@@ -911,9 +927,10 @@ async def create_swipe(
                     )
                 )
                 if not exist_match.scalar_one_or_none():
+                    u1_id, u2_id = (from_id, to_id) if from_id < to_id else (to_id, from_id)
                     try:
                         async with db.begin_nested():
-                            db.add(Match(user1_id=from_id, user2_id=to_id, mode=current_mode))
+                            db.add(Match(user1_id=u1_id, user2_id=u2_id, mode=current_mode))
                             await db.flush()
                         await db.commit()
                         return True
@@ -945,9 +962,10 @@ async def create_swipe(
                     )
                 )
                 if not exist_match.scalar_one_or_none():
+                    u1_id, u2_id = (from_id, to_id) if from_id < to_id else (to_id, from_id)
                     try:
                         async with db.begin_nested():
-                            db.add(Match(user1_id=from_id, user2_id=to_id, mode=current_mode))
+                            db.add(Match(user1_id=u1_id, user2_id=u2_id, mode=current_mode))
                             await db.flush()
                         await db.commit()
                         return True
@@ -1091,7 +1109,11 @@ async def get_match_by_id(db: AsyncSession, match_id: uuid.UUID) -> Optional[Mat
 
 
 async def get_match_between_users(
-    db: AsyncSession, user1_id: int, user2_id: int, mode: Optional[ModeEnum] = None
+    db: AsyncSession,
+    user1_id: int,
+    user2_id: int,
+    mode: Optional[ModeEnum] = None,
+    project_id: Optional[uuid.UUID] = None,
 ) -> Optional[Match]:
     """Найти существующий матч между двумя пользователями."""
     query = (
@@ -1106,6 +1128,8 @@ async def get_match_between_users(
     )
     if mode:
         query = query.where(Match.mode == mode)
+    if project_id is not None:
+        query = query.where(Match.project_id == project_id)
     res = await db.execute(query.order_by(Match.created_at.desc()).limit(1))
     return res.scalar_one_or_none()
 
@@ -1283,10 +1307,12 @@ ACHIEVEMENT_LABELS = {
 
 
 async def approve_achievement(db: AsyncSession, achievement_id, admin_id: int) -> None:
-    """Подтвердить достижение и начислить очки к рейтингу."""
-    result = await db.execute(select(Achievement).where(Achievement.id == achievement_id))
+    """Подтвердить достижение и аддитивно начислить очки к рейтингу (сохраняя остальные бонусы)."""
+    result = await db.execute(
+        select(Achievement).where(Achievement.id == achievement_id).with_for_update()
+    )
     achievement = result.scalar_one_or_none()
-    if not achievement:
+    if not achievement or achievement.verified == VerifiedStatus.approved:
         return
 
     score = ACHIEVEMENT_SCORES.get(achievement.type.value, 5.0)
@@ -1295,17 +1321,20 @@ async def approve_achievement(db: AsyncSession, achievement_id, admin_id: int) -
     achievement.verified_at = datetime.now(timezone.utc)
     achievement.score = score
 
-    # Пересчитываем рейтинг профиля
-    all_approved = await db.execute(
-        select(func.sum(Achievement.score)).where(
-            and_(Achievement.user_id == achievement.user_id, Achievement.verified == VerifiedStatus.approved)
-        )
-    )
-    total_score = all_approved.scalar() or 0.0
-
+    # Аддитивно прибавляем баллы за достижение, не затирая рейтинг за email, суперлайки и промокоды
     await db.execute(
-        update(Profile).where(Profile.user_id == achievement.user_id).values(rating_score=total_score)
+        update(Profile)
+        .where(Profile.user_id == achievement.user_id)
+        .values(rating_score=func.coalesce(Profile.rating_score, 0.0) + score)
     )
+
+    # BUG-11 FIX: Начисляем студенту +75 зачётов за подтвержденное модератором достижение (в той же транзакции)
+    try:
+        from bot.services.economy_service import reward_achievement_approved
+        await reward_achievement_approved(db, achievement.user_id, achievement.id, auto_commit=False)
+    except Exception as e:
+        logger.warning(f"Failed to grant reward for approved achievement {achievement.id}: {e}")
+
     await db.commit()
 
 
@@ -1329,9 +1358,14 @@ async def reject_achievement(
 # Payments
 # ─────────────────────────────────────────────────────────────
 async def create_payment(
-    db: AsyncSession, user_id: int, product: PaymentProduct, amount_rub: float
+    db: AsyncSession,
+    user_id: int,
+    product: PaymentProduct,
+    amount_rub: float,
+    product_code: Optional[str] = None,
 ) -> Payment:
-    payment = Payment(user_id=user_id, product=product, amount_rub=amount_rub)
+    code = product_code or (product.value if hasattr(product, "value") else str(product))
+    payment = Payment(user_id=user_id, product=product, product_code=code, amount_rub=amount_rub)
     db.add(payment)
     await db.commit()
     await db.refresh(payment)
@@ -1339,7 +1373,7 @@ async def create_payment(
 
 
 async def confirm_payment(db: AsyncSession, yookassa_payment_id: str) -> Optional[Payment]:
-    """Подтвердить платёж и начислить товар с защитой от race condition."""
+    """Подтвердить платёж и начислить товар в единой атомарной транзакции."""
     result = await db.execute(
         select(Payment).where(Payment.yookassa_payment_id == yookassa_payment_id).with_for_update()
     )
@@ -1350,30 +1384,47 @@ async def confirm_payment(db: AsyncSession, yookassa_payment_id: str) -> Optiona
     payment.status = PaymentStatus.succeeded
     payment.updated_at = datetime.now(timezone.utc)
 
-    # Начисляем товар динамически на основе каталога
+    # Начисляем товар динамически на основе каталога (без промежуточных commit!)
     try:
         from bot.utils.dynamic_settings import get_payment_products_catalog
         catalog = await get_payment_products_catalog()
         catalog_map = {p["id"]: p for p in catalog}
-        prod_val = payment.product.value if hasattr(payment.product, 'value') else str(payment.product)
+        prod_val = (
+            getattr(payment, "product_code", None)
+            or (payment.product.value if hasattr(payment.product, "value") else str(payment.product))
+        )
         prod_meta = catalog_map.get(prod_val)
+        now = datetime.now(timezone.utc)
         if prod_meta:
             btype = prod_meta.get("bonus_type")
             bval = int(prod_meta.get("bonus_value", 1))
             if btype == "superlikes":
-                await add_superlikes(db, payment.user_id, bval)
+                await add_superlikes(db, payment.user_id, bval, auto_commit=False)
             elif btype == "boost":
-                boost_until = datetime.now(timezone.utc) + timedelta(hours=bval)
-                await db.execute(update(User).where(User.id == payment.user_id).values(boost_until=boost_until))
+                u_res = await db.execute(select(User).where(User.id == payment.user_id).with_for_update())
+                u_obj = u_res.scalar_one_or_none()
+                cur_boost = _to_utc_aware(u_obj.boost_until) if u_obj else None
+                base_boost = cur_boost if (cur_boost and cur_boost > now) else now
+                await db.execute(
+                    update(User).where(User.id == payment.user_id).values(boost_until=base_boost + timedelta(hours=bval))
+                )
             elif btype == "premium":
-                await set_user_premium(db, payment.user_id, days=bval)
+                await set_user_premium(db, payment.user_id, days=bval, auto_commit=False)
             elif btype == "credits":
-                await add_user_credits(db, payment.user_id, bval, tx_type="donate", description=f"Покупка зачётов ({payment.amount_rub} ₽)", reference_id=prod_val)
+                await add_user_credits(
+                    db,
+                    payment.user_id,
+                    bval,
+                    tx_type="donate",
+                    description=f"Покупка зачётов ({payment.amount_rub} ₽)",
+                    reference_id=prod_val,
+                    auto_commit=False,
+                )
         else:
             if prod_val == "starter_pack_99" or payment.product == PaymentProduct.starter_pack_99:
-                user = await get_user(db, payment.user_id)
+                u_res = await db.execute(select(User).where(User.id == payment.user_id).with_for_update())
+                user = u_res.scalar_one_or_none()
                 if user and user.has_bought_starter_pack:
-                    # Повторная покупка стартового набора: начисляем стандартные 100 зачётов без бонусных бустов и шпор (H3)
                     await add_user_credits(
                         db,
                         payment.user_id,
@@ -1381,10 +1432,9 @@ async def confirm_payment(db: AsyncSession, yookassa_payment_id: str) -> Optiona
                         tx_type="donate",
                         description="Повторная покупка стартового набора (компенсация 100 🎓)",
                         reference_id=f"starter_pack_repeat_{payment.id}",
+                        auto_commit=False,
                     )
                 else:
-                    # Стартовый набор первокурсника (99 ₽):
-                    # 1. 300 Зачётов на баланс
                     await add_user_credits(
                         db,
                         payment.user_id,
@@ -1392,24 +1442,21 @@ async def confirm_payment(db: AsyncSession, yookassa_payment_id: str) -> Optiona
                         tx_type="donate",
                         description="Стартовый набор первокурсника (99 ₽)",
                         reference_id="starter_pack_99",
+                        auto_commit=False,
                     )
                     if user:
-                        # 2. Отмечаем флаг покупки (ограничен 1 на аккаунт)
                         user.has_bought_starter_pack = True
-                        # 3. Буст анкеты 24ч
-                        now = datetime.now(timezone.utc)
-                        base_boost = user.boost_until if user.boost_until and user.boost_until > now else now
+                        cur_boost = _to_utc_aware(user.boost_until)
+                        base_boost = cur_boost if (cur_boost and cur_boost > now) else now
                         user.boost_until = base_boost + timedelta(hours=24)
-                        # 4. 1 «Справка от врача» (защита стрика)
                         user.streak_freeze_count = (user.streak_freeze_count or 0) + 1
-                        # 5. 3 «Шпоры» (откат свайпа) в инвентарь
                         inv_res = await db.execute(
                             select(UserInventoryItem).where(
                                 and_(
                                     UserInventoryItem.user_id == user.id,
                                     UserInventoryItem.item_code == "rewind",
                                 )
-                            )
+                            ).with_for_update()
                         )
                         rewind_item = inv_res.scalar_one_or_none()
                         if rewind_item:
@@ -1417,31 +1464,32 @@ async def confirm_payment(db: AsyncSession, yookassa_payment_id: str) -> Optiona
                         else:
                             db.add(UserInventoryItem(user_id=user.id, item_code="rewind", quantity=3))
             elif prod_val == "credits_100":
-                await add_user_credits(db, payment.user_id, 100, tx_type="donate", description="Пакет «Шпаргалка» (100 🎓)", reference_id=prod_val)
+                await add_user_credits(db, payment.user_id, 100, tx_type="donate", description="Пакет «Шпаргалка» (100 🎓)", reference_id=prod_val, auto_commit=False)
             elif prod_val == "credits_300":
-                await add_user_credits(db, payment.user_id, 330, tx_type="donate", description="Пакет «Студенческий» (330 🎓)", reference_id=prod_val)
+                await add_user_credits(db, payment.user_id, 330, tx_type="donate", description="Пакет «Студенческий» (330 🎓)", reference_id=prod_val, auto_commit=False)
             elif prod_val == "credits_700":
-                await add_user_credits(db, payment.user_id, 800, tx_type="donate", description="Пакет «Сессия закрыта» (800 🎓)", reference_id=prod_val)
+                await add_user_credits(db, payment.user_id, 800, tx_type="donate", description="Пакет «Сессия закрыта» (800 🎓)", reference_id=prod_val, auto_commit=False)
             elif prod_val == "credits_1500":
-                await add_user_credits(db, payment.user_id, 1800, tx_type="donate", description="Пакет «Красный диплом» (1800 🎓)", reference_id=prod_val)
+                await add_user_credits(db, payment.user_id, 1800, tx_type="donate", description="Пакет «Красный диплом» (1800 🎓)", reference_id=prod_val, auto_commit=False)
             elif prod_val == "credits_3000":
-                await add_user_credits(db, payment.user_id, 3800, tx_type="donate", description="Пакет «Грант ректора» (3800 🎓)", reference_id=prod_val)
+                await add_user_credits(db, payment.user_id, 3800, tx_type="donate", description="Пакет «Грант ректора» (3800 🎓)", reference_id=prod_val, auto_commit=False)
             elif prod_val == "credits_6000":
-                await add_user_credits(db, payment.user_id, 8000, tx_type="donate", description="Пакет «Кампусный инвестор» (8000 🎓)", reference_id=prod_val)
-            elif payment.product == PaymentProduct.superlike_1:
-                await add_superlikes(db, payment.user_id, 1)
-            elif payment.product == PaymentProduct.superlike_3:
-                await add_superlikes(db, payment.user_id, 3)
-            elif payment.product == PaymentProduct.superlike_5:
-                await add_superlikes(db, payment.user_id, 5)
-            elif payment.product == PaymentProduct.superlike_10:
-                await add_superlikes(db, payment.user_id, 10)
-            elif payment.product == PaymentProduct.boost_24h:
-                boost_until = datetime.now(timezone.utc) + timedelta(hours=24)
-                await db.execute(update(User).where(User.id == payment.user_id).values(boost_until=boost_until))
-            elif payment.product == PaymentProduct.premium_1m:
-                await set_user_premium(db, payment.user_id, days=30)
-                await add_superlikes(db, payment.user_id, 10)
+                await add_user_credits(db, payment.user_id, 8000, tx_type="donate", description="Пакет «Кампусный инвестор» (8000 🎓)", reference_id=prod_val, auto_commit=False)
+            elif prod_val == "superlike_1" or payment.product == PaymentProduct.superlike_1:
+                await add_superlikes(db, payment.user_id, 1, auto_commit=False)
+            elif prod_val == "superlike_3" or payment.product == PaymentProduct.superlike_3:
+                await add_superlikes(db, payment.user_id, 3, auto_commit=False)
+            elif prod_val == "superlike_5" or payment.product == PaymentProduct.superlike_5:
+                await add_superlikes(db, payment.user_id, 5, auto_commit=False)
+            elif prod_val == "superlike_10" or payment.product == PaymentProduct.superlike_10:
+                await add_superlikes(db, payment.user_id, 10, auto_commit=False)
+            elif prod_val == "boost_24h" or payment.product == PaymentProduct.boost_24h:
+                await db.execute(update(User).where(User.id == payment.user_id).values(boost_until=now + timedelta(hours=24)))
+            elif prod_val in ("premium_1m", "premium_30d") or payment.product == PaymentProduct.premium_1m:
+                await set_user_premium(db, payment.user_id, days=30, auto_commit=False)
+                await add_superlikes(db, payment.user_id, 10, auto_commit=False)
+            elif prod_val == "premium_7d":
+                await set_user_premium(db, payment.user_id, days=7, auto_commit=False)
     except Exception as exc:
         logger.error(
             f"[SECURITY] Fulfillment failed for payment {payment.id} (user {payment.user_id}, product {payment.product}): {exc}",
@@ -1458,7 +1506,7 @@ async def process_payment_refund(
     db: AsyncSession, yookassa_payment_id: str, reason: str = "refund"
 ) -> Optional[Payment]:
     """
-    Обработка отмены/возврата платежа (refund/chargeback).
+    Обработка отмены/возврата платежа (refund/chargeback) в единой атомарной транзакции.
     Переводит статус платежа в refunded/canceled и отзывает начисленные блага.
     """
     result = await db.execute(
@@ -1475,7 +1523,10 @@ async def process_payment_refund(
     if payment.status == PaymentStatus.succeeded:
         user = await get_user(db, payment.user_id)
         if user:
-            prod_val = payment.product.value if hasattr(payment.product, 'value') else str(payment.product)
+            prod_val = (
+                getattr(payment, "product_code", None)
+                or (payment.product.value if hasattr(payment.product, "value") else str(payment.product))
+            )
             try:
                 from bot.utils.dynamic_settings import get_payment_products_catalog
                 catalog = await get_payment_products_catalog()
@@ -1488,11 +1539,10 @@ async def process_payment_refund(
                 btype = prod_meta.get("bonus_type")
                 bval = int(prod_meta.get("bonus_value", 1))
                 if btype == "superlikes":
-                    user.superlikes_balance = max(0, (user.superlikes_balance or 0) - bval)
+                    user.superlike_balance = max(0, (user.superlike_balance or 0) - bval)
                 elif btype == "boost":
                     user.boost_until = None
                 elif btype == "premium":
-                    user.is_premium = False
                     user.premium_until = None
                 elif btype == "credits":
                     await deduct_user_credits_forced(
@@ -1500,6 +1550,7 @@ async def process_payment_refund(
                         tx_type="refund",
                         description=f"Отзыв зачётов (возврат {payment.amount_rub} ₽)",
                         reference_id=prod_val,
+                        auto_commit=False,
                     )
             else:
                 if prod_val == "starter_pack_99" or payment.product == PaymentProduct.starter_pack_99:
@@ -1508,6 +1559,7 @@ async def process_payment_refund(
                         tx_type="refund",
                         description="Отзыв стартового набора (возврат 99 ₽)",
                         reference_id="starter_pack_99",
+                        auto_commit=False,
                     )
                     user.has_bought_starter_pack = False
                     user.boost_until = None
@@ -1524,31 +1576,32 @@ async def process_payment_refund(
                     if rewind_item:
                         rewind_item.quantity = max(0, rewind_item.quantity - 3)
                 elif prod_val == "credits_100":
-                    await deduct_user_credits_forced(db, payment.user_id, 100, tx_type="refund", description="Отзыв пакета «Шпаргалка»", reference_id=prod_val)
+                    await deduct_user_credits_forced(db, payment.user_id, 100, tx_type="refund", description="Отзыв пакета «Шпаргалка»", reference_id=prod_val, auto_commit=False)
                 elif prod_val == "credits_300":
-                    await deduct_user_credits_forced(db, payment.user_id, 330, tx_type="refund", description="Отзыв пакета «Студенческий»", reference_id=prod_val)
+                    await deduct_user_credits_forced(db, payment.user_id, 330, tx_type="refund", description="Отзыв пакета «Студенческий»", reference_id=prod_val, auto_commit=False)
                 elif prod_val == "credits_700":
-                    await deduct_user_credits_forced(db, payment.user_id, 800, tx_type="refund", description="Отзыв пакета «Сессия закрыта»", reference_id=prod_val)
+                    await deduct_user_credits_forced(db, payment.user_id, 800, tx_type="refund", description="Отзыв пакета «Сессия закрыта»", reference_id=prod_val, auto_commit=False)
                 elif prod_val == "credits_1500":
-                    await deduct_user_credits_forced(db, payment.user_id, 1800, tx_type="refund", description="Отзыв пакета «Красный диплом»", reference_id=prod_val)
+                    await deduct_user_credits_forced(db, payment.user_id, 1800, tx_type="refund", description="Отзыв пакета «Красный диплом»", reference_id=prod_val, auto_commit=False)
                 elif prod_val == "credits_3000":
-                    await deduct_user_credits_forced(db, payment.user_id, 3800, tx_type="refund", description="Отзыв пакета «Грант ректора»", reference_id=prod_val)
+                    await deduct_user_credits_forced(db, payment.user_id, 3800, tx_type="refund", description="Отзыв пакета «Грант ректора»", reference_id=prod_val, auto_commit=False)
                 elif prod_val == "credits_6000":
-                    await deduct_user_credits_forced(db, payment.user_id, 8000, tx_type="refund", description="Отзыв пакета «Кампусный инвестор»", reference_id=prod_val)
-                elif payment.product == PaymentProduct.superlike_1:
-                    user.superlikes_balance = max(0, (user.superlikes_balance or 0) - 1)
-                elif payment.product == PaymentProduct.superlike_3:
-                    user.superlikes_balance = max(0, (user.superlikes_balance or 0) - 3)
-                elif payment.product == PaymentProduct.superlike_5:
-                    user.superlikes_balance = max(0, (user.superlikes_balance or 0) - 5)
-                elif payment.product == PaymentProduct.superlike_10:
-                    user.superlikes_balance = max(0, (user.superlikes_balance or 0) - 10)
-                elif payment.product == PaymentProduct.boost_24h:
+                    await deduct_user_credits_forced(db, payment.user_id, 8000, tx_type="refund", description="Отзыв пакета «Кампусный инвестор»", reference_id=prod_val, auto_commit=False)
+                elif prod_val == "superlike_1" or payment.product == PaymentProduct.superlike_1:
+                    user.superlike_balance = max(0, (user.superlike_balance or 0) - 1)
+                elif prod_val == "superlike_3" or payment.product == PaymentProduct.superlike_3:
+                    user.superlike_balance = max(0, (user.superlike_balance or 0) - 3)
+                elif prod_val == "superlike_5" or payment.product == PaymentProduct.superlike_5:
+                    user.superlike_balance = max(0, (user.superlike_balance or 0) - 5)
+                elif prod_val == "superlike_10" or payment.product == PaymentProduct.superlike_10:
+                    user.superlike_balance = max(0, (user.superlike_balance or 0) - 10)
+                elif prod_val == "boost_24h" or payment.product == PaymentProduct.boost_24h:
                     user.boost_until = None
-                elif payment.product == PaymentProduct.premium_1m:
-                    user.is_premium = False
+                elif prod_val in ("premium_1m", "premium_30d") or payment.product == PaymentProduct.premium_1m:
                     user.premium_until = None
-                    user.superlikes_balance = max(0, (user.superlikes_balance or 0) - 10)
+                    user.superlike_balance = max(0, (user.superlike_balance or 0) - 10)
+                elif prod_val == "premium_7d":
+                    user.premium_until = None
 
     payment.status = PaymentStatus.refunded if reason == "refund" else PaymentStatus.canceled
     payment.updated_at = datetime.now(timezone.utc)
@@ -1590,23 +1643,19 @@ async def set_user_premium(
     user_id: int,
     days: Optional[int] = 30,
     until: Optional[datetime] = None,
+    auto_commit: bool = True,
 ) -> datetime:
     """Устанавливает или продлевает Premium-статус пользователя."""
     user = await get_user(db, user_id)
     now = datetime.now(timezone.utc)
     if until:
-        new_premium_until = until
+        new_premium_until = _to_utc_aware(until)
     else:
-        current_until = user.premium_until if user else None
-        if current_until and current_until.tzinfo is None:
-            current_until = current_until.replace(tzinfo=timezone.utc)
-
+        current_until = _to_utc_aware(user.premium_until) if user else None
         base_time = current_until if (current_until and current_until > now) else now
         new_premium_until = base_time + timedelta(days=days or 30)
 
-    current_boost = user.boost_until if user else None
-    if current_boost and current_boost.tzinfo is None:
-        current_boost = current_boost.replace(tzinfo=timezone.utc)
+    current_boost = _to_utc_aware(user.boost_until) if user else None
     new_boost = max(current_boost or now, new_premium_until)
 
     await db.execute(
@@ -1614,7 +1663,10 @@ async def set_user_premium(
         .where(User.id == user_id)
         .values(premium_until=new_premium_until, boost_until=new_boost)
     )
-    await db.commit()
+    if auto_commit:
+        await db.commit()
+    else:
+        await db.flush()
     return new_premium_until
 
 
@@ -1693,6 +1745,7 @@ async def get_incoming_likes_count(
         Swipe.to_user_id == user_id,
         Swipe.action.in_([SwipeAction.like, SwipeAction.superlike]),
         User.is_active == True,
+        Profile.is_visible == True,
         ~Swipe.from_user_id.in_(swiped_subq),
     ]
     if mode:
@@ -1701,6 +1754,7 @@ async def get_incoming_likes_count(
     result = await db.scalar(
         select(func.count(Swipe.id))
         .join(User, Swipe.from_user_id == User.id)
+        .join(Profile, Profile.user_id == User.id)
         .where(and_(*query_conds))
     )
     return result or 0
@@ -1731,6 +1785,9 @@ async def get_employer_profiles(
 ) -> List[EmployerProfileAccess]:
     query = (
         select(EmployerProfileAccess)
+        .join(Profile, EmployerProfileAccess.profile_id == Profile.id)
+        .join(User, Profile.user_id == User.id)
+        .outerjoin(UserPrivacy, UserPrivacy.user_id == User.id)
         .options(
             selectinload(EmployerProfileAccess.profile)
             .selectinload(Profile.user)
@@ -1739,7 +1796,12 @@ async def get_employer_profiles(
             .selectinload(Profile.user)
             .selectinload(User.privacy),
         )
-        .where(EmployerProfileAccess.employer_id == employer_id)
+        .where(
+            EmployerProfileAccess.employer_id == employer_id,
+            User.is_active == True,
+            Profile.is_visible == True,
+            or_(UserPrivacy.allow_employer_access.is_(None), UserPrivacy.allow_employer_access == True),
+        )
     )
 
     if status and status != "all":
@@ -1754,18 +1816,22 @@ async def get_employer_profiles(
 
     query = query.order_by(EmployerProfileAccess.granted_at.desc())
     result = await db.execute(query)
-    accesses = list(result.scalars().all())
-    return [
-        acc for acc in accesses
-        if not (acc.profile and acc.profile.user and acc.profile.user.privacy and acc.profile.user.privacy.allow_employer_access is False)
-    ]
+    return list(result.scalars().all())
 
 
 async def get_employer_profile_counts(db: AsyncSession, employer_id: int) -> dict:
-    """Возвращает количество кандидатов по категориям и этапам воронки."""
+    """Возвращает количество кандидатов по категориям и этапам воронки (с учётом приватности и активности)."""
     all_res = await db.execute(
         select(EmployerProfileAccess.status, func.count(EmployerProfileAccess.id))
-        .where(EmployerProfileAccess.employer_id == employer_id)
+        .join(Profile, EmployerProfileAccess.profile_id == Profile.id)
+        .join(User, Profile.user_id == User.id)
+        .outerjoin(UserPrivacy, UserPrivacy.user_id == User.id)
+        .where(
+            EmployerProfileAccess.employer_id == employer_id,
+            User.is_active == True,
+            Profile.is_visible == True,
+            or_(UserPrivacy.allow_employer_access.is_(None), UserPrivacy.allow_employer_access == True),
+        )
         .group_by(EmployerProfileAccess.status)
     )
     counts = {
@@ -2053,15 +2119,22 @@ async def founder_swipe_candidate(
         )
         existing_match = (await db.execute(match_stmt)).scalar_one_or_none()
         if not existing_match:
-            new_match = Match(
-                user1_id=founder_id,
-                user2_id=candidate_id,
-                mode=ModeEnum.projects,
-                project_id=project_id,
-                user1_tg_approved=True,
-            )
-            db.add(new_match)
-            is_match = True
+            u1, u2 = (founder_id, candidate_id) if founder_id < candidate_id else (candidate_id, founder_id)
+            try:
+                async with db.begin_nested():
+                    new_match = Match(
+                        user1_id=u1,
+                        user2_id=u2,
+                        mode=ModeEnum.projects,
+                        project_id=project_id,
+                        user1_tg_approved=(founder_id == u1),
+                        user2_tg_approved=(founder_id == u2),
+                    )
+                    db.add(new_match)
+                    await db.flush()
+                is_match = True
+            except IntegrityError:
+                is_match = False
 
     await db.commit()
     return is_match
@@ -2121,6 +2194,7 @@ async def spend_user_credits(
     tx_type: str,
     description: str,
     reference_id: Optional[str] = None,
+    auto_commit: bool = True,
 ) -> Tuple[bool, int]:
     """
     Атомарное списание «Зачётов».
@@ -2153,7 +2227,10 @@ async def spend_user_credits(
         description=description,
     )
     db.add(tx)
-    await db.commit()
+    if auto_commit:
+        await db.commit()
+    else:
+        await db.flush()
     return True, new_balance
 
 
@@ -2164,6 +2241,7 @@ async def deduct_user_credits_forced(
     tx_type: str = "refund",
     description: str = "Списание зачётов (возврат платежа)",
     reference_id: Optional[str] = None,
+    auto_commit: bool = True,
 ) -> int:
     """
     Принудительное списание зачётов (например, при chargeback или возврате средств).
@@ -2192,7 +2270,10 @@ async def deduct_user_credits_forced(
         description=description,
     )
     db.add(tx)
-    await db.commit()
+    if auto_commit:
+        await db.commit()
+    else:
+        await db.flush()
     return new_balance
 
 
@@ -2247,13 +2328,14 @@ async def claim_daily_streak(db: AsyncSession, user_id: int) -> Tuple[bool, str,
         return False, "Пользователь не найден", 0, 0
 
     now = datetime.now(timezone.utc)
-    today = now.date()
+    today = now.astimezone(MSK_TZ).date()
 
     used_freeze = False
     new_streak = 1
 
     if user.last_streak_date:
-        last_date = user.last_streak_date.date()
+        last_dt_utc = _to_utc_aware(user.last_streak_date)
+        last_date = last_dt_utc.astimezone(MSK_TZ).date()
         diff = (today - last_date).days
 
         if diff == 0:
@@ -2311,9 +2393,6 @@ async def claim_daily_streak(db: AsyncSession, user_id: int) -> Tuple[bool, str,
         msg += "\n🎉 <b>Неделя закрыта! Начислен +1 ⭐️ Суперлайк в подарок!</b>"
 
     return True, msg, new_streak, reward
-
-
-MSK_TZ = timezone(timedelta(hours=3))
 
 
 async def record_user_daily_activity(
@@ -2688,6 +2767,9 @@ async def claim_streak_milestone(
     if milestone_day in claimed:
         return False, "Награда за эту веху уже получена!", {}
 
+    if user.streak_repair_available:
+        return False, "Сначала восстанови прерванную серию, чтобы забрать награду вехи 🩹", {}
+
     if (user.streak_days or 0) < milestone_day:
         return False, f"Нужна серия минимум {milestone_day} дн.", {}
 
@@ -2708,6 +2790,18 @@ async def claim_streak_milestone(
         reward_desc = "+50 🎓 Зачётов + 1 🩺 «Справка от врача»"
         reward_data = {"credits": 50, "freeze": 1}
     elif milestone_day == 30:
+        # Снимаем is_equipped с других рамок пользователя
+        await db.execute(
+            update(UserInventoryItem)
+            .where(
+                and_(
+                    UserInventoryItem.user_id == user_id,
+                    UserInventoryItem.item_code.like("frame_%"),
+                    UserInventoryItem.item_code != "frame_fire",
+                )
+            )
+            .values(is_equipped=False)
+        )
         inv_res = await db.execute(
             select(UserInventoryItem).where(
                 and_(
@@ -2727,6 +2821,8 @@ async def claim_streak_milestone(
                     is_equipped=True,
                 )
             )
+        else:
+            inv_item.is_equipped = True
         user.equipped_frame = "frame_fire"
         reward_desc = "Эксклюзивная рамка профиля 🔥 «Пламя стрика»"
         reward_data = {"frame": "frame_fire"}
@@ -2752,54 +2848,62 @@ async def claim_streak_milestone(
 async def process_daily_streak_expiration(db: AsyncSession) -> dict:
     """
     Вызывается в 00:05 по МСК для обработки пропусков за вчерашний день.
+    Обрабатывает пользователей батчами (по 100), избегая блокировки всей таблицы в одной транзакции.
     """
     now_utc = datetime.now(timezone.utc)
     today_msk = now_utc.astimezone(MSK_TZ).date()
     yesterday_msk = today_msk - timedelta(days=1)
 
-    res = await db.execute(
-        select(User).where(User.streak_days > 0).with_for_update()
+    ids_res = await db.execute(
+        select(User.id).where(User.streak_days > 0).order_by(User.id.asc())
     )
-    users = res.scalars().all()
+    all_user_ids = list(ids_res.scalars().all())
 
     frozen_users = []
     broken_users = []
     reset_users = []
 
-    for user in users:
-        # Сброс дневных свайпов
-        user.today_swipes_count = 0
+    BATCH_SIZE = 100
+    for i in range(0, len(all_user_ids), BATCH_SIZE):
+        batch_ids = all_user_ids[i:i + BATCH_SIZE]
+        res = await db.execute(
+            select(User).where(User.id.in_(batch_ids)).order_by(User.id.asc()).with_for_update()
+        )
+        users = res.scalars().all()
 
-        # Проверяем последний стрик
-        last_streak_msk = None
-        if user.last_streak_date:
-            last_streak_msk = (
-                user.last_streak_date.astimezone(MSK_TZ).date()
-                if user.last_streak_date.tzinfo
-                else user.last_streak_date.replace(tzinfo=timezone.utc).astimezone(MSK_TZ).date()
-            )
+        for user in users:
+            # Сброс дневных свайпов
+            user.today_swipes_count = 0
 
-        if last_streak_msk and last_streak_msk < yesterday_msk:
-            # Пропустил вчера
-            if (user.streak_freeze_count or 0) > 0:
-                user.streak_freeze_count -= 1
-                frozen_users.append((user.id, user.streak_days))
-            else:
-                if not user.streak_repair_available:
-                    user.streak_broken_at = now_utc
-                    user.streak_repair_available = True
-                    broken_users.append((user.id, user.streak_days))
+            # Проверяем последний стрик
+            last_streak_msk = None
+            if user.last_streak_date:
+                last_streak_msk = _to_utc_aware(user.last_streak_date).astimezone(MSK_TZ).date()
 
-        # Проверка истечения 48 часов на ремонт
-        if user.streak_repair_available and user.streak_broken_at:
-            broken_at_aware = user.streak_broken_at if user.streak_broken_at.tzinfo else user.streak_broken_at.replace(tzinfo=timezone.utc)
-            if (now_utc - broken_at_aware).total_seconds() > 48 * 3600:
-                user.streak_days = 0
-                user.streak_repair_available = False
-                user.streak_broken_at = None
-                reset_users.append(user.id)
+            if last_streak_msk and last_streak_msk < yesterday_msk:
+                # Пропустил вчера
+                if (user.streak_freeze_count or 0) > 0:
+                    user.streak_freeze_count -= 1
+                    yesterday_dt_msk = datetime.combine(yesterday_msk, datetime.min.time(), tzinfo=MSK_TZ)
+                    user.last_streak_date = yesterday_dt_msk.astimezone(timezone.utc)
+                    frozen_users.append((user.id, user.streak_days))
+                else:
+                    if not user.streak_repair_available:
+                        user.streak_broken_at = now_utc
+                        user.streak_repair_available = True
+                        broken_users.append((user.id, user.streak_days))
 
-    await db.commit()
+            # Проверка истечения 48 часов на ремонт
+            if user.streak_repair_available and user.streak_broken_at:
+                broken_at_aware = _to_utc_aware(user.streak_broken_at)
+                if (now_utc - broken_at_aware).total_seconds() > 48 * 3600:
+                    user.streak_days = 0
+                    user.streak_repair_available = False
+                    user.streak_broken_at = None
+                    reset_users.append(user.id)
+
+        await db.commit()
+
     return {"frozen": frozen_users, "broken": broken_users, "reset": reset_users}
 
 
@@ -2831,13 +2935,18 @@ DEFAULT_DAILY_QUESTS_CONFIG = [
 ]
 
 
+def _today_start_msk_utc() -> datetime:
+    """Начало текущих суток по МСК (UTC+3), приведённое к UTC-aware datetime."""
+    today_msk = datetime.now(timezone.utc).astimezone(MSK_TZ).date()
+    return datetime.combine(today_msk, datetime.min.time(), tzinfo=MSK_TZ).astimezone(timezone.utc)
+
+
 async def get_or_create_daily_quests(db: AsyncSession, user_id: int) -> List[UserDailyQuest]:
     """
-    Возвращает актуальный список дейликов пользователя на сегодня (создаёт при отсутствии).
+    Возвращает актуальный список дейликов пользователя на сегодня по МСК (создаёт при отсутствии).
     Для пользователей с активным Премиумом награда умножается на 3 (x3 🎓).
     """
-    now = datetime.now(timezone.utc)
-    today_start = datetime(now.year, now.month, now.day, tzinfo=timezone.utc)
+    today_start = _today_start_msk_utc()
 
     user = await get_user(db, user_id)
     multiplier = 3 if (user and user.is_premium) else 1
@@ -2874,9 +2983,25 @@ async def get_or_create_daily_quests(db: AsyncSession, user_id: int) -> List[Use
                 reward_credits=expected_reward,
                 is_claimed=False,
             )
-            db.add(new_q)
-            quests_list.append(new_q)
-            created_any = True
+            try:
+                async with db.begin_nested():
+                    db.add(new_q)
+                    await db.flush()
+                quests_list.append(new_q)
+                created_any = True
+            except IntegrityError:
+                dup_res = await db.execute(
+                    select(UserDailyQuest).where(
+                        and_(
+                            UserDailyQuest.user_id == user_id,
+                            UserDailyQuest.quest_date == today_start,
+                            UserDailyQuest.quest_key == q_key,
+                        )
+                    )
+                )
+                dup_q = dup_res.scalar_one_or_none()
+                if dup_q:
+                    quests_list.append(dup_q)
 
     if created_any:
         await db.commit()
@@ -2891,10 +3016,9 @@ async def track_daily_quest_event(
     increment: int = 1,
 ) -> Optional[UserDailyQuest]:
     """
-    Инкрементирует прогресс конкретного дейлика пользователя на текущий день.
+    Инкрементирует прогресс конкретного дейлика пользователя на текущий день (МСК).
     """
-    now = datetime.now(timezone.utc)
-    today_start = datetime(now.year, now.month, now.day, tzinfo=timezone.utc)
+    today_start = _today_start_msk_utc()
 
     res = await db.execute(
         select(UserDailyQuest).where(
@@ -2907,7 +3031,7 @@ async def track_daily_quest_event(
     )
     quest = res.scalar_one_or_none()
     if not quest:
-        # Создаем если ещё нет
+        # Создаем если ещё нет (с защитой от гонки uq_user_daily_quest)
         cfg = next((c for c in DEFAULT_DAILY_QUESTS_CONFIG if c["key"] == quest_key), None)
         if not cfg:
             return None
@@ -2922,7 +3046,23 @@ async def track_daily_quest_event(
             reward_credits=cfg["reward"] * multiplier,
             is_claimed=False,
         )
-        db.add(quest)
+        try:
+            async with db.begin_nested():
+                db.add(quest)
+                await db.flush()
+        except IntegrityError:
+            res2 = await db.execute(
+                select(UserDailyQuest).where(
+                    and_(
+                        UserDailyQuest.user_id == user_id,
+                        UserDailyQuest.quest_date == today_start,
+                        UserDailyQuest.quest_key == quest_key,
+                    )
+                )
+            )
+            quest = res2.scalar_one_or_none()
+            if not quest:
+                return None
 
     if quest.current_progress < quest.target_progress:
         quest.current_progress = min(quest.target_progress, quest.current_progress + increment)
@@ -2941,7 +3081,7 @@ async def claim_daily_quest(
     Возвращает (success: bool, message: str, reward_credits: int).
     """
     now = datetime.now(timezone.utc)
-    today_start = datetime(now.year, now.month, now.day, tzinfo=timezone.utc)
+    today_start = _today_start_msk_utc()
 
     res = await db.execute(
         select(UserDailyQuest).where(
@@ -2982,9 +3122,14 @@ async def claim_daily_quest(
         tx_type="quest",
         description=f"Награда за дейлик: {quest_key}{prem_suffix}",
         reference_id=quest_key,
+        auto_commit=False,
     )
+    await db.commit()
     # Продлеваем/зажигаем стрик за выполнение дейлика
-    await record_user_daily_activity(db, user_id=user_id, action_type="quest")
+    try:
+        await record_user_daily_activity(db, user_id=user_id, action_type="quest")
+    except Exception as e:
+        logger.warning(f"Failed to update daily activity on quest claim for {user_id}: {e}")
 
     prem_notice = " <i>(👑 Премиум x3!)</i>" if is_premium else ""
     return True, f"🎉 <b>+{reward} Зачётов начислено!{prem_notice}</b>", reward
@@ -3252,7 +3397,9 @@ async def claim_permanent_quest(
         tx_type="quest",
         description=f"Награда за достижение: {quest_key}{prem_suffix}",
         reference_id=ref_id,
+        auto_commit=False,
     )
+    await db.commit()
 
     prem_notice = " <i>(👑 Премиум x3!)</i>" if is_premium else ""
     msg = f"🎉 <b>+{reward} Зачётов начислено!{prem_notice}</b>"
@@ -3292,9 +3439,24 @@ async def track_permanent_quest_event(
             reward_credits=cfg["reward_credits"],
             reward_badge=cfg.get("reward_badge"),
         )
-        db.add(quest)
-        await db.commit()
-        return quest
+        try:
+            async with db.begin_nested():
+                db.add(quest)
+                await db.flush()
+            await db.commit()
+            return quest
+        except IntegrityError:
+            res2 = await db.execute(
+                select(UserPermanentQuest).where(
+                    and_(
+                        UserPermanentQuest.user_id == user_id,
+                        UserPermanentQuest.quest_key == quest_key,
+                    )
+                )
+            )
+            quest = res2.scalar_one_or_none()
+            if not quest:
+                return None
 
     if quest.current_progress < quest.target_progress:
         quest.current_progress = min(quest.target_progress, quest.current_progress + increment)
@@ -3336,13 +3498,14 @@ async def buy_shop_item_with_credits(
 ) -> Tuple[bool, str]:
     """
     Покупка товара магазина за «Зачёты» 🎓.
-    Атомарно списывает валюту и начисляет купленный бонус/предмет.
+    Атомарно (в одной транзакции под FOR UPDATE) списывает валюту и начисляет купленный бонус/предмет.
     """
     item = await get_shop_item(db, item_code)
     if not item or not item.is_active:
         return False, "❌ Товар не найден или временно недоступен."
 
-    user = await get_user(db, user_id)
+    u_res = await db.execute(select(User).where(User.id == user_id).with_for_update())
+    user = u_res.scalar_one_or_none()
     if not user:
         return False, "Пользователь не найден."
 
@@ -3350,7 +3513,7 @@ async def buy_shop_item_with_credits(
         diff = item.price_credits - (user.credits_balance or 0)
         return False, f"⚠️ Недостаточно зачётов. Не хватает: <b>{diff} 🎓</b>."
 
-    # Списываем зачёты
+    # Списываем зачёты без промежуточного commit (удерживаем FOR UPDATE до выдачи товара)
     success, new_bal = await spend_user_credits(
         db,
         user_id=user_id,
@@ -3358,9 +3521,14 @@ async def buy_shop_item_with_credits(
         tx_type="purchase",
         description=f"Покупка товара: {item.title}",
         reference_id=item.code,
+        auto_commit=False,
     )
     if not success:
+        await db.rollback()
         return False, "⚠️ Не удалось списать зачёты. Попробуй позже."
+
+    # Синхронизируем баланс в ORM-объекте после SQL UPDATE
+    user.credits_balance = new_bal
 
     # Начисляем купленный товар
     now = datetime.now(timezone.utc)
@@ -3373,11 +3541,10 @@ async def buy_shop_item_with_credits(
         user.superlike_balance = (user.superlike_balance or 0) + b_val
 
     elif b_type == "rewind":
-        # Добавляем в инвентарь количество шпор/откатов
         inv_res = await db.execute(
             select(UserInventoryItem).where(
                 and_(UserInventoryItem.user_id == user_id, UserInventoryItem.item_code == "rewind")
-            )
+            ).with_for_update()
         )
         inv_item = inv_res.scalar_one_or_none()
         if inv_item:
@@ -3390,30 +3557,40 @@ async def buy_shop_item_with_credits(
 
     elif b_type == "boost":
         hours = b_val
-        base_time = user.boost_until if user.boost_until and user.boost_until > now else now
-        if base_time.tzinfo is None:
-            base_time = base_time.replace(tzinfo=timezone.utc)
+        cur_boost = _to_utc_aware(user.boost_until)
+        base_time = cur_boost if (cur_boost and cur_boost > now) else now
         user.boost_until = base_time + timedelta(hours=hours)
 
     elif b_type == "premium":
         days = b_val
-        base_time = user.premium_until if user.premium_until and user.premium_until > now else now
-        if base_time.tzinfo is None:
-            base_time = base_time.replace(tzinfo=timezone.utc)
+        cur_prem = _to_utc_aware(user.premium_until)
+        base_time = cur_prem if (cur_prem and cur_prem > now) else now
         user.premium_until = base_time + timedelta(days=days)
 
     elif b_type == "frame":
         duration = item.duration_days or 30
         exp_at = now + timedelta(days=duration)
-        # Добавляем или продлеваем рамку в инвентаре
+        # Снимаем is_equipped с других рамок пользователя
+        await db.execute(
+            update(UserInventoryItem)
+            .where(
+                and_(
+                    UserInventoryItem.user_id == user_id,
+                    UserInventoryItem.item_code.like("frame_%"),
+                    UserInventoryItem.item_code != item.code,
+                )
+            )
+            .values(is_equipped=False)
+        )
         inv_res = await db.execute(
             select(UserInventoryItem).where(
                 and_(UserInventoryItem.user_id == user_id, UserInventoryItem.item_code == item.code)
-            )
+            ).with_for_update()
         )
         inv_item = inv_res.scalar_one_or_none()
         if inv_item:
-            base_exp = inv_item.expires_at if inv_item.expires_at and inv_item.expires_at > now else now
+            cur_exp = _to_utc_aware(inv_item.expires_at)
+            base_exp = cur_exp if (cur_exp and cur_exp > now) else now
             inv_item.expires_at = base_exp + timedelta(days=duration)
             inv_item.is_equipped = True
         else:
@@ -3426,7 +3603,6 @@ async def buy_shop_item_with_credits(
                     is_equipped=True,
                 )
             )
-        # Автоматически надеваем рамку
         user.equipped_frame = item.code
 
     await db.commit()
@@ -3509,7 +3685,7 @@ async def rewind_last_swipe(
     Откатывает взаимный мэтч при необходимости и возвращает суперлайк.
     Возвращает 3-tuple (success: bool, message: str, reverted_user_id: Optional[int]) с атрибутом project_id.
     """
-    # 1. Проверяем наличие 'rewind' в инвентаре
+    # 1. Проверяем наличие 'rewind' в инвентаре с блокировкой строки (защита от race condition)
     res = await db.execute(
         select(UserInventoryItem).where(
             and_(
@@ -3517,17 +3693,17 @@ async def rewind_last_swipe(
                 UserInventoryItem.item_code == "rewind",
                 UserInventoryItem.quantity > 0,
             )
-        )
+        ).with_for_update()
     )
     inv_item = res.scalar_one_or_none()
     if not inv_item:
         return RewindResult(False, "❌ У тебя нет «Шпоры» (отката свайпа). Приобрети её в Магазине за 10 🎓!", None)
 
-    # 2. Ищем последний свайп (с опциональной фильтрацией по текущему режиму)
+    # 2. Ищем последний свайп (с опциональной фильтрацией по текущему режиму и FOR UPDATE)
     swipe_stmt = select(Swipe).where(Swipe.from_user_id == user_id)
     if mode:
         swipe_stmt = swipe_stmt.where(or_(Swipe.mode == mode, Swipe.mode.is_(None)))
-    swipe_stmt = swipe_stmt.order_by(Swipe.created_at.desc()).limit(1)
+    swipe_stmt = swipe_stmt.order_by(Swipe.created_at.desc()).limit(1).with_for_update()
 
     swipe_res = await db.execute(swipe_stmt)
     last_swipe = swipe_res.scalar_one_or_none()
@@ -3548,6 +3724,9 @@ async def rewind_last_swipe(
                 ),
             )
         )
+        if last_swipe.to_project_id:
+            match_stmt = match_stmt.where(Match.project_id == last_swipe.to_project_id)
+        match_stmt = match_stmt.limit(1)
         match_res = await db.execute(match_stmt)
         m = match_res.scalar_one_or_none()
         if m:
@@ -3555,7 +3734,7 @@ async def rewind_last_swipe(
 
     # 4. Если был суперлайк — возвращаем суперлайк студенту и корректируем рейтинг
     if last_swipe.action == SwipeAction.superlike:
-        user_res = await db.execute(select(User).where(User.id == user_id))
+        user_res = await db.execute(select(User).where(User.id == user_id).with_for_update())
         cur_user = user_res.scalar_one_or_none()
         if cur_user:
             cur_user.superlike_balance = (cur_user.superlike_balance or 0) + 1
@@ -3825,7 +4004,7 @@ async def send_campus_gift(
         return False, "Отправитель не найден.", None
 
     recipient = await get_user(db, recipient_id)
-    if not recipient:
+    if not recipient or not recipient.is_active:
         return False, "Получатель подарка не найден.", None
 
     # 1. Проверяем, есть ли подарок в личном инвентаре пользователя
@@ -3852,7 +4031,7 @@ async def send_campus_gift(
             diff = price - (sender.credits_balance or 0)
             return False, f"Недостаточно зачётов. Не хватает: {diff} 🎓.", None
 
-        # Списываем зачёты с отправителя
+        # Списываем зачёты с отправителя в той же транзакции
         success, _ = await spend_user_credits(
             db,
             user_id=sender_id,
@@ -3860,8 +4039,10 @@ async def send_campus_gift(
             tx_type="gift",
             description=f"Отправка подарка: {gift_meta['title']}",
             reference_id=gift_code,
+            auto_commit=False,
         )
         if not success:
+            await db.rollback()
             return False, "Не удалось списать зачёты. Попробуйте позже.", None
 
     # Создаём запись полученного подарка
@@ -3889,18 +4070,20 @@ async def send_campus_gift(
     # Создаём карточку подарка во внутреннем чате, если мэтч уже существует
     try:
         import json
+        # BUG-12 FIX: limit(1) для защиты от MultipleResultsFound при отправке подарка
         match_res = await db.execute(
             select(Match).where(
                 or_(
                     and_(Match.user1_id == sender_id, Match.user2_id == recipient_id),
                     and_(Match.user1_id == recipient_id, Match.user2_id == sender_id),
                 )
-            )
+            ).order_by(Match.created_at.desc()).limit(1)
         )
         match = match_res.scalar_one_or_none()
         if match:
+            fallback_sender_name = getattr(sender, "first_name", None) or sender.tg_username or "Студент"
             sender_name = "Скрытый отправитель 🤫" if is_anonymous else (
-                sender.profile.name if (sender.profile and sender.profile.name) else (sender.first_name or "Студент")
+                sender.profile.name if (sender.profile and sender.profile.name) else fallback_sender_name
             )
             chat_payload = {
                 "gift_code": gift_code,
@@ -4116,19 +4299,22 @@ async def spin_fortune_wheel(
         if not last_spin or (now - last_spin).total_seconds() >= 86400:
             is_free = True
         else:
-            return False, "Бесплатное вращение ещё не доступно. Попробуйте платное вращение за 15 🎓!", None
+            return False, f"Бесплатное вращение ещё не доступно. Попробуйте платное вращение за {FORTUNE_PAID_SPIN_PRICE} 🎓!", None
     else:
         if (user.credits_balance or 0) < FORTUNE_PAID_SPIN_PRICE:
             return False, f"Недостаточно зачётов для вращения (требуется {FORTUNE_PAID_SPIN_PRICE} 🎓).", None
-        ok_spend, _ = await spend_user_credits(
+        ok_spend, new_bal = await spend_user_credits(
             db,
             user_id=user_id,
             amount=FORTUNE_PAID_SPIN_PRICE,
             tx_type="wheel_spin",
             description="Вращение Колеса Фортуны 🎲",
+            auto_commit=False,
         )
         if not ok_spend:
+            await db.rollback()
             return False, "Не удалось списать зачёты за вращение.", None
+        user.credits_balance = new_bal
 
     if is_free:
         user.last_fortune_spin_at = now
@@ -4140,23 +4326,25 @@ async def spin_fortune_wheel(
     weights = [s["weight"] for s in FORTUNE_WHEEL_SECTORS]
     chosen_sector = secrets.SystemRandom().choices(FORTUNE_WHEEL_SECTORS, weights=weights, k=1)[0]
 
-    # Начисляем награду
+    # Начисляем награду (всё в той же транзакции под FOR UPDATE)
     r_type = chosen_sector["type"]
 
     if r_type == "credits":
-        await add_user_credits(
+        new_bal_win = await add_user_credits(
             db,
             user_id=user_id,
             amount=chosen_sector["value"],
             tx_type="wheel_win",
             description=f"Приз в Колесе Фортуны: {chosen_sector['title']}",
+            auto_commit=False,
         )
+        user.credits_balance = new_bal_win
     elif r_type == "item":
         item_code = chosen_sector["item_code"]
         res = await db.execute(
             select(UserInventoryItem).where(
                 and_(UserInventoryItem.user_id == user_id, UserInventoryItem.item_code == item_code)
-            )
+            ).with_for_update()
         )
         inv_item = res.scalar_one_or_none()
         if inv_item:
@@ -4166,36 +4354,24 @@ async def spin_fortune_wheel(
     elif r_type == "superlike":
         user.superlike_balance = (user.superlike_balance or 0) + chosen_sector["value"]
     elif r_type == "boost":
-        base_boost = user.boost_until if user.boost_until and user.boost_until > now else now
+        cur_boost = _to_utc_aware(user.boost_until)
+        base_boost = cur_boost if (cur_boost and cur_boost > now) else now
         user.boost_until = base_boost + timedelta(hours=chosen_sector["value"])
     elif r_type == "freeze":
         user.streak_freeze_count = (user.streak_freeze_count or 0) + chosen_sector["value"]
     elif r_type == "gift_item":
+        # Подарок начисляется ТОЛЬКО в инвентарь (можно подарить другому студенту, без дюпа на витрину)
         gift_code = chosen_sector["gift_code"]
         res = await db.execute(
             select(UserInventoryItem).where(
                 and_(UserInventoryItem.user_id == user_id, UserInventoryItem.item_code == gift_code)
-            )
+            ).with_for_update()
         )
         inv_item = res.scalar_one_or_none()
         if inv_item:
             inv_item.quantity += 1
         else:
             db.add(UserInventoryItem(user_id=user_id, item_code=gift_code, quantity=1))
-
-        # Также добавляем в коллекцию полученных подарков на витрину профиля
-        db.add(
-            UserReceivedGift(
-                sender_id=None,
-                recipient_id=user_id,
-                gift_code=gift_code,
-                gift_title=chosen_sector["title"],
-                gift_icon=chosen_sector["icon"],
-                message="Выиграно в Колесе Фортуны! 🎰✨",
-                is_anonymous=False,
-                is_pinned=False,
-            )
-        )
 
     await db.commit()
     await db.refresh(user)

@@ -10,7 +10,7 @@ from fastapi import APIRouter, Request, Depends, Query, Response
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, or_, and_
+from sqlalchemy import select, func, or_, and_, String
 from sqlalchemy.orm import selectinload
 
 from web.dependencies import get_db, get_current_admin
@@ -52,7 +52,7 @@ async def consents_page(
                 User.tg_username.ilike(search_term),
                 User.email.ilike(search_term),
                 Profile.name.ilike(search_term),
-                func.cast(User.id, String if False else func.text).ilike(search_term) if False else User.tg_username.ilike(search_term),
+                func.cast(User.id, String).ilike(search_term),
             )
         )
 

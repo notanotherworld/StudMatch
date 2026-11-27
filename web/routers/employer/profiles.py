@@ -42,14 +42,19 @@ async def profiles_list(
     accesses = await get_employer_profiles(db, employer.id, status=filter_status)
     counts = await get_employer_profile_counts(db, employer.id)
 
-    # Фильтрация по поисковому запросу и курсу
+    # Фильтрация по поисковому запросу и курсу (не раскрываем скрытый курс через фильтр)
     filtered_accesses = []
     for acc in accesses:
         prof = acc.profile
-        if not prof:
+        user = prof.user if prof else None
+        if not prof or not user or not user.is_active or not prof.is_visible:
             continue
-        if year_int is not None and prof.year != year_int:
+        if user.privacy and user.privacy.allow_employer_access is False:
             continue
+        hide_course = bool(user.privacy and user.privacy.hide_course)
+        if year_int is not None:
+            if hide_course or prof.year != year_int:
+                continue
         if q and q.strip():
             query_lower = q.strip().lower()
             name_match = prof.name and query_lower in prof.name.lower()
@@ -121,8 +126,11 @@ async def export_profiles_csv(
     for acc in accesses:
         prof = acc.profile
         user = prof.user if prof else None
-        if not prof:
+        if not prof or not user or not user.is_active or not prof.is_visible:
             continue
+        if user.privacy and user.privacy.allow_employer_access is False:
+            continue
+        hide_course = bool(user.privacy and user.privacy.hide_course)
 
         stage_names = {
             "new": "Новый",
@@ -138,11 +146,12 @@ async def export_profiles_csv(
         tg = f"@{user.tg_username}" if user and user.tg_username else "Скрыт"
         univ = user.university.short_name if user and user.university else "РУДН"
         granted_str = acc.granted_at.strftime("%d.%m.%Y") if acc.granted_at else ""
+        course_str = "Скрыт" if hide_course else (f"{prof.year} курс" if prof.year else "—")
 
         writer.writerow(sanitize_csv_row([
             prof.name or "—",
             univ,
-            f"{prof.year} курс" if prof.year else "—",
+            course_str,
             prof.major or "—",
             int(prof.rating_score or 0),
             acc.hr_rating or 0,
@@ -190,6 +199,9 @@ async def profile_detail(
             selectinload(EmployerProfileAccess.profile)
             .selectinload(Profile.user)
             .selectinload(User.university),
+            selectinload(EmployerProfileAccess.profile)
+            .selectinload(Profile.user)
+            .selectinload(User.privacy),
         )
         .where(
             EmployerProfileAccess.id == access_uuid,
@@ -197,7 +209,13 @@ async def profile_detail(
         )
     )
     access = result.scalar_one_or_none()
-    if not access:
+    if not access or not access.profile or not access.profile.user:
+        return RedirectResponse("/employer/profiles")
+
+    profile = access.profile
+    user = profile.user
+    # ADM-C7: Соблюдаем настройки приватности и активности студента
+    if not user.is_active or not profile.is_visible or (user.privacy and user.privacy.allow_employer_access is False):
         return RedirectResponse("/employer/profiles")
 
     # Гарантированно отмечаем просмотр в БД
@@ -205,9 +223,6 @@ async def profile_detail(
         access.viewed_at = datetime.now(timezone.utc)
         await db.commit()
         await db.refresh(access)
-
-    profile = access.profile
-    user = profile.user if profile else None
 
     # Подтверждённые достижения студента
     achievements = []
@@ -252,6 +267,9 @@ async def profile_detail_json(
             selectinload(EmployerProfileAccess.profile)
             .selectinload(Profile.user)
             .selectinload(User.university),
+            selectinload(EmployerProfileAccess.profile)
+            .selectinload(Profile.user)
+            .selectinload(User.privacy),
         )
         .where(
             EmployerProfileAccess.id == access_uuid,
@@ -259,11 +277,17 @@ async def profile_detail_json(
         )
     )
     access = result.scalar_one_or_none()
-    if not access or not access.profile:
-        return {"error": "Not found"}
+    if not access or not access.profile or not access.profile.user:
+        return {"success": False, "error": "Not found"}
 
     prof = access.profile
     user = prof.user
+    # ADM-C7: Не раскрываем скрытые/неактивные/закрытые для HR анкеты
+    if not user.is_active or not prof.is_visible or (user.privacy and user.privacy.allow_employer_access is False):
+        return {"success": False, "error": "Profile unavailable"}
+
+    hide_course = bool(user.privacy and user.privacy.hide_course)
+    hide_email = bool(user.privacy and user.privacy.hide_email)
 
     # Отмечаем просмотр
     if not access.viewed_at:
@@ -295,7 +319,7 @@ async def profile_detail_json(
         "name": prof.name or "Студент",
         "university": user.university.short_name if user and user.university else "РУДН",
         "university_full": user.university.name if user and user.university else "Российский университет дружбы народов",
-        "year": prof.year or 1,
+        "year": None if hide_course else prof.year,
         "major": prof.major or "Специальность не указана",
         "rating_score": int(prof.rating_score or 0),
         "match_score": base_match,
@@ -309,7 +333,7 @@ async def profile_detail_json(
         "work_format": prof.career_work_format or "Любой формат",
         "portfolio_url": prof.career_portfolio_url or "",
         "tg_username": user.tg_username if user and user.tg_username else None,
-        "email": user.email if user else None,
+        "email": None if hide_email else (user.email if user else None),
         "email_verified": user.email_verified if user else False,
         "is_premium": user.is_premium if user else False,
         "granted_at": access.granted_at.strftime("%d.%m.%Y") if access.granted_at else "",

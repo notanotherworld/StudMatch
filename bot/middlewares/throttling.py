@@ -216,7 +216,10 @@ class CallbackThrottlingMiddleware(BaseMiddleware):
             ban_ttl = await r.ttl(f"temp_ban:{user_id}")
             if ban_ttl > 0:
                 time_str = format_ban_ttl(ban_ttl)
-                await event.answer(f"⏳ Слишком частые клики! Подожди: {time_str}", show_alert=True)
+                try:
+                    await event.answer(f"⏳ Слишком частые клики! Подожди: {time_str}", show_alert=True)
+                except Exception:
+                    pass
                 return
 
             # 2. Проверяем частоту кликов
@@ -234,13 +237,19 @@ class CallbackThrottlingMiddleware(BaseMiddleware):
                 if viols >= max_cb_viols:
                     dur_sec, dur_txt, level = await apply_progressive_flood_ban(r, user_id)
                     time_str = format_ban_ttl(dur_sec)
-                    await event.answer(
-                        f"🚨 Слишком много кликов!\nПауза на {dur_txt}. Осталось: {time_str}",
-                        show_alert=True,
-                    )
+                    try:
+                        await event.answer(
+                            f"🚨 Слишком много кликов!\nПауза на {dur_txt}. Осталось: {time_str}",
+                            show_alert=True,
+                        )
+                    except Exception:
+                        pass
                     return
 
-                await event.answer("⏳ Не так быстро!", show_alert=False)
+                try:
+                    await event.answer("⏳ Не так быстро!", show_alert=False)
+                except Exception:
+                    pass
                 return
 
             await r.setex(key, limit_sec, "1")

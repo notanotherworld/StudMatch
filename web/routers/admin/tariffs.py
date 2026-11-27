@@ -10,7 +10,7 @@ from typing import Optional
 from datetime import datetime
 import re
 
-from web.dependencies import get_db, get_current_admin, check_csrf, generate_csrf_token
+from web.dependencies import get_db, get_current_admin, require_superadmin, check_csrf, generate_csrf_token
 from database.models import Payment, PaymentStatus
 from bot.utils.dynamic_settings import (
     get_payment_products_catalog,
@@ -78,7 +78,7 @@ async def tariffs_page(
 @router.post("/tariffs/save-prices", dependencies=[Depends(check_csrf)])
 async def save_all_tariff_prices(
     request: Request,
-    admin=Depends(get_current_admin),
+    admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
     """Массовое сохранение цен всех тарифов."""
@@ -116,7 +116,7 @@ async def save_all_tariff_prices(
 @router.post("/tariffs/update-single", dependencies=[Depends(check_csrf)])
 async def update_single_price_ajax(
     request: Request,
-    admin=Depends(get_current_admin),
+    admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
     """Мгновенное AJAX сохранение цены отдельного тарифа."""
@@ -166,7 +166,7 @@ async def add_tariff(
     bonus_type: str = Form(default="custom"),
     bonus_value: int = Form(default=1),
     description: str = Form(default=""),
-    admin=Depends(get_current_admin),
+    admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
     """Создать новый тариф или услугу."""
@@ -222,7 +222,7 @@ async def add_tariff(
 async def toggle_tariff(
     product_id: str,
     request: Request,
-    admin=Depends(get_current_admin),
+    admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
     catalog = await get_payment_products_catalog()
@@ -250,7 +250,7 @@ async def toggle_tariff(
 async def delete_tariff(
     product_id: str,
     request: Request,
-    admin=Depends(get_current_admin),
+    admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
     catalog = await get_payment_products_catalog()

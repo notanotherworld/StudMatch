@@ -29,13 +29,17 @@ jobs:
       - name: Fast Lint Check
         run: |
           pip install ruff
-          ruff check . --ignore E501,B008 --exit-zero
+          ruff check . --select E9,F63,F7,F82
 
       - name: Show deploy info
+        env:
+          DEPLOY_SHA: ${{ github.sha }}
+          DEPLOY_ACTOR: ${{ github.actor }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
         run: |
-          echo "📦 Deploying commit: ${{ github.sha }}"
-          echo "👤 Author: ${{ github.actor }}"
-          echo "💬 Message: ${{ github.event.head_commit.message }}"
+          printf '📦 Deploying commit: %s\n' "$DEPLOY_SHA"
+          printf '👤 Author: %s\n' "$DEPLOY_ACTOR"
+          printf '💬 Message: %s\n' "$COMMIT_MSG"
 
       - name: Deploy via SSH
         uses: appleboy/ssh-action@v1.0.3

@@ -161,7 +161,12 @@ async def reward_gallery_upload(db: AsyncSession, user_id: int) -> Tuple[bool, i
         return False, 0
 
 
-async def reward_achievement_approved(db: AsyncSession, user_id: int, achievement_id: int) -> Tuple[bool, int]:
+async def reward_achievement_approved(
+    db: AsyncSession,
+    user_id: int,
+    achievement_id: int,
+    auto_commit: bool = True,
+) -> Tuple[bool, int]:
     """Награда за подтверждённый модератором диплом/олимпиаду (+75 🎓)."""
     ref_id = f"achievement_{achievement_id}"
 
@@ -175,24 +180,29 @@ async def reward_achievement_approved(db: AsyncSession, user_id: int, achievemen
         return False, 0
 
     try:
-        new_bal = await add_user_credits(
-            db,
-            user_id=user_id,
-            amount=75,
-            tx_type="onboarding",
-            description="Подтверждение академического достижения / диплома",
-            reference_id=ref_id,
-        )
+        async with db.begin_nested():
+            new_bal = await add_user_credits(
+                db,
+                user_id=user_id,
+                amount=75,
+                tx_type="onboarding",
+                description="Подтверждение академического достижения / диплома",
+                reference_id=ref_id,
+                auto_commit=False,
+            )
+        if auto_commit:
+            await db.commit()
         return True, new_bal
     except IntegrityError:
-        await db.rollback()
+        if auto_commit:
+            await db.rollback()
         return False, 0
 
 
 async def reward_referral(db: AsyncSession, referrer_id: int, new_user_id: int) -> bool:
     """
     Награда за приглашённого студента:
-    Рефереру +50 🎓, приглашённому другу +30 🎓.
+    Рефереру +50 🎓, приглашённому другу +30 🎓 (одной атомарной транзакцией).
     """
     ref_key = f"referral_{new_user_id}"
 
@@ -206,24 +216,28 @@ async def reward_referral(db: AsyncSession, referrer_id: int, new_user_id: int) 
         return False
 
     try:
-        # Начисляем пригласившему
-        await add_user_credits(
-            db,
-            user_id=referrer_id,
-            amount=50,
-            tx_type="referral",
-            description=f"Приглашение друга (ID {new_user_id})",
-            reference_id=ref_key,
-        )
-        # Начисляем другу
-        await add_user_credits(
-            db,
-            user_id=new_user_id,
-            amount=30,
-            tx_type="referral",
-            description="Бонус за регистрацию по приглашению друга",
-            reference_id=f"referred_by_{referrer_id}",
-        )
+        async with db.begin_nested():
+            # Начисляем пригласившему
+            await add_user_credits(
+                db,
+                user_id=referrer_id,
+                amount=50,
+                tx_type="referral",
+                description=f"Приглашение друга (ID {new_user_id})",
+                reference_id=ref_key,
+                auto_commit=False,
+            )
+            # Начисляем другу
+            await add_user_credits(
+                db,
+                user_id=new_user_id,
+                amount=30,
+                tx_type="referral",
+                description="Бонус за регистрацию по приглашению друга",
+                reference_id=f"referred_by_{referrer_id}",
+                auto_commit=False,
+            )
+        await db.commit()
         return True
     except IntegrityError:
         await db.rollback()

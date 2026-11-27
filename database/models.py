@@ -558,6 +558,9 @@ class Employer(Base):
 # ─────────────────────────────────────────────────────────────
 class EmployerProfileAccess(Base):
     __tablename__ = "employer_profile_access"
+    __table_args__ = (
+        UniqueConstraint("employer_id", "profile_id", name="uq_employer_profile_access_pair"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     employer_id: Mapped[int] = mapped_column(Integer, ForeignKey("employers.id"))
@@ -607,6 +610,7 @@ class Payment(Base):
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"))
     yookassa_payment_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, unique=True)
     product: Mapped[PaymentProduct] = mapped_column(Enum(PaymentProduct))
+    product_code: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     amount_rub: Mapped[float] = mapped_column(Numeric(10, 2))
     status: Mapped[PaymentStatus] = mapped_column(Enum(PaymentStatus), default=PaymentStatus.pending)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

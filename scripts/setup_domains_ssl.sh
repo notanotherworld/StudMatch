@@ -10,7 +10,11 @@
 # - admin.stud-match.ru
 # ==============================================================================
 
-set -e
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
+cd "$PROJECT_DIR"
 
 echo "🚀 [1/6] Проверка и установка Certbot & Nginx..."
 if ! command -v nginx &> /dev/null; then
@@ -33,9 +37,9 @@ echo "🚀 [3/6] Применение конфигурации Nginx для Ст
 if [ -d "/etc/nginx/sites-available" ]; then
     sudo cp nginx/stud-match.conf /etc/nginx/sites-available/stud-match.conf
     sudo ln -sf /etc/nginx/sites-available/stud-match.conf /etc/nginx/sites-enabled/stud-match.conf
-fi
-
-if [ -d "/etc/nginx/conf.d" ]; then
+    # Убираем дубликат из conf.d, если он был создан ранее (ADM-H10)
+    sudo rm -f /etc/nginx/conf.d/stud-match.conf
+elif [ -d "/etc/nginx/conf.d" ]; then
     sudo cp nginx/stud-match.conf /etc/nginx/conf.d/stud-match.conf
 fi
 
@@ -52,7 +56,7 @@ VALID_DOMAINS=()
 
 for dom in "${DOMAINS[@]}"; do
     echo -n "🔍 Проверка DNS для $dom... "
-    RESOLVED_IP=$(getent ahostsv4 "$dom" 2>/dev/null | head -n 1 | awk '{print $1}')
+    RESOLVED_IP=$(getent ahostsv4 "$dom" 2>/dev/null | head -n 1 | awk '{print $1}' || true)
     if [ -n "$RESOLVED_IP" ]; then
         echo "OK ($RESOLVED_IP)"
         VALID_DOMAINS+=("-d" "$dom")
@@ -65,7 +69,7 @@ if [ ${#VALID_DOMAINS[@]} -gt 0 ]; then
     echo "🚀 Запуск Certbot для доступных доменов: ${VALID_DOMAINS[*]}..."
     sudo certbot --nginx \
         "${VALID_DOMAINS[@]}" \
-        --cert-name studmatch \
+        --cert-name stud-match.ru \
         --register-unsafely-without-email \
         --agree-tos \
         --redirect \

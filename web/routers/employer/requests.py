@@ -4,6 +4,7 @@
 """
 from typing import Optional
 import html
+import logging
 import uuid
 
 from fastapi import APIRouter, Request, Depends, Form, Query
@@ -16,6 +17,7 @@ from web.dependencies import get_db, get_current_employer, check_csrf
 from database.models import EmployerRequest, Employer, Admin
 from bot.config import settings
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 templates = Jinja2Templates(directory="web/templates")
 
@@ -72,40 +74,46 @@ async def create_request(
     db.add(req_obj)
     await db.commit()
 
-    # Отправляем уведомление администраторам/модераторам в Telegram (если настроен бот)
+    # Отправляем уведомление администраторам/модераторам в Telegram (ADM-H5: tg_user_id + finally close)
+    from aiogram import Bot
+    from aiogram.enums import ParseMode
+
+    bot = None
     try:
-        from aiogram import Bot
-        from aiogram.enums import ParseMode
-        bot = Bot(token=settings.BOT_TOKEN)
-        
-        # Получаем админов с tg_chat_id
-        admin_res = await db.execute(select(Admin).where(Admin.tg_chat_id.isnot(None), Admin.is_active == True))
+        admin_res = await db.execute(select(Admin).where(Admin.tg_user_id.isnot(None), Admin.is_active == True))
         admins = admin_res.scalars().all()
 
-        msg_text = (
-            f"💼 <b>Новая заявка на подбор студентов!</b>\n\n"
-            f"🏢 <b>Компания:</b> {html.escape(employer.company_name)}\n"
-            f"👤 <b>Контакт:</b> {html.escape(employer.contact_name)} ({html.escape(employer.tg_contact or '—')})\n"
-            f"🎯 <b>Позиция:</b> {html.escape(title)}\n"
-            f"📚 <b>Направление:</b> {html.escape(direction)}\n"
-            f"💼 <b>Формат:</b> {html.escape(work_format)}\n"
-            f"👥 <b>Нужно кандидатов:</b> {candidates_count}\n"
-        )
-        if skills_required:
-            msg_text += f"🛠 <b>Стек / Навыки:</b> {html.escape(skills_required)}\n"
-        if comment:
-            msg_text += f"💬 <b>Комментарий:</b> {html.escape(comment)}\n"
+        target_ids = {adm.tg_user_id for adm in admins if adm.tg_user_id}
+        if settings.SUPERADMIN_ID:
+            target_ids.add(settings.SUPERADMIN_ID)
 
-        msg_text += "\n👉 <i>Откройте панель управления СтудМэч для выдачи анкет.</i>"
+        if target_ids and settings.BOT_TOKEN:
+            bot = Bot(token=settings.BOT_TOKEN)
+            msg_text = (
+                f"💼 <b>Новая заявка на подбор студентов!</b>\n\n"
+                f"🏢 <b>Компания:</b> {html.escape(employer.company_name)}\n"
+                f"👤 <b>Контакт:</b> {html.escape(employer.contact_name)} ({html.escape(employer.tg_contact or '—')})\n"
+                f"🎯 <b>Позиция:</b> {html.escape(title)}\n"
+                f"📚 <b>Направление:</b> {html.escape(direction)}\n"
+                f"💼 <b>Формат:</b> {html.escape(work_format)}\n"
+                f"👥 <b>Нужно кандидатов:</b> {candidates_count}\n"
+            )
+            if skills_required:
+                msg_text += f"🛠 <b>Стек / Навыки:</b> {html.escape(skills_required)}\n"
+            if comment:
+                msg_text += f"💬 <b>Комментарий:</b> {html.escape(comment)}\n"
 
-        for adm in admins:
-            if adm.tg_chat_id:
+            msg_text += "\n👉 <i>Откройте панель управления СтудМэч для выдачи анкет.</i>"
+
+            for chat_id in target_ids:
                 try:
-                    await bot.send_message(adm.tg_chat_id, msg_text, parse_mode=ParseMode.HTML)
-                except Exception:
-                    pass
-        await bot.session.close()
-    except Exception:
-        pass
+                    await bot.send_message(chat_id, msg_text, parse_mode=ParseMode.HTML)
+                except Exception as send_err:
+                    logger.warning(f"Failed to notify admin {chat_id} about employer request: {send_err}")
+    except Exception as e:
+        logger.error(f"Error notifying admins about employer request: {e}", exc_info=True)
+    finally:
+        if bot is not None:
+            await bot.session.close()
 
     return RedirectResponse("/employer/requests?success=1", status_code=302)

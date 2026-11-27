@@ -1,0 +1,30 @@
+FROM python:3.11-slim
+
+# Системные зависимости: клиент PostgreSQL (pg_dump/psql), OpenSSL для AES-256 шифрования
+RUN (sed -i 's/deb.debian.org/mirror.yandex.ru/g' /etc/apt/sources.list.d/debian.sources 2>/dev/null || \
+     sed -i 's/deb.debian.org/mirror.yandex.ru/g' /etc/apt/sources.list 2>/dev/null || true) && \
+    apt-get update && apt-get install -y --no-install-recommends \
+    postgresql-client \
+    openssl \
+    ca-certificates \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# Минимальные Python-зависимости для сервиса бэкапов
+RUN pip install --no-cache-dir \
+    boto3==1.35.72 \
+    minio==7.2.11 \
+    "aiohttp>=3.9,<4" \
+    pydantic-settings==2.6.1 \
+    python-dotenv==1.0.1
+
+# Копируем проект
+COPY . .
+
+# Запускаем от непривилегированного пользователя (UID 1000)
+RUN useradd -m -u 1000 appuser && mkdir -p /app/backups && chown -R appuser:appuser /app
+USER appuser
+
+CMD ["python3", "-m", "bot.services.backup_service", "--daemon"]

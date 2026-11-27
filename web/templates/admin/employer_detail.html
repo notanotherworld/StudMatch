@@ -59,7 +59,7 @@
           {% if employer.tg_contact %}
           <div>
             <span style="color:var(--muted);">Telegram:</span>
-            <a href="https://t.me/{{ employer.tg_contact.lstrip('@') }}" target="_blank" style="color:var(--accent2);text-decoration:none;font-weight:600;">
+            <a href="https://t.me/{{ employer.tg_contact.lstrip('@') }}" target="_blank" rel="noopener noreferrer" style="color:var(--accent2);text-decoration:none;font-weight:600;">
               @{{ employer.tg_contact.lstrip('@') }}
             </a>
           </div>
@@ -67,9 +67,13 @@
           {% if employer.website %}
           <div>
             <span style="color:var(--muted);">Сайт:</span>
-            <a href="{{ employer.website }}" target="_blank" style="color:var(--accent2);text-decoration:none;">
+            {% if employer.website.lower().startswith(('http://', 'https://')) %}
+            <a href="{{ employer.website }}" target="_blank" rel="noopener noreferrer" style="color:var(--accent2);text-decoration:none;">
               {{ employer.website }}
             </a>
+            {% else %}
+            <span style="color:var(--danger);font-size:12px;">⚠️ Небезопасная ссылка заблокирована</span>
+            {% endif %}
           </div>
           {% endif %}
         </div>

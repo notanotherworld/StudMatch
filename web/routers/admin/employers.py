@@ -1,5 +1,5 @@
 """Управление работодателями, вакансиями и выдача доступа к анкетам."""
-from fastapi import APIRouter, Request, Depends, Form, Query
+from fastapi import APIRouter, Request, Depends, Form, Query, HTTPException
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -7,11 +7,16 @@ from sqlalchemy import select, update, or_
 from sqlalchemy.orm import selectinload
 from typing import Optional
 from urllib.parse import quote_plus
+import html
+import logging
 import uuid
 
 from web.dependencies import get_db, get_current_admin, require_superadmin, hash_password, check_csrf, generate_csrf_token, validate_password_strength
-from database.models import Employer, EmployerProfileAccess, Profile, User, University, EmployerRequest
+from web.routers.webapp import sanitize_portfolio_url
+from database.models import Employer, EmployerProfileAccess, Profile, User, University, EmployerRequest, UserPrivacy
 from web.utils.audit import log_admin_action
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 templates = Jinja2Templates(directory="web/templates")
@@ -63,7 +68,7 @@ async def create_employer(
     vacancies_description: str = Form(default=""),
     tg_contact: str = Form(default=""),
     website: str = Form(default=""),
-    admin=Depends(get_current_admin),
+    admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
     from sqlalchemy import func, text
@@ -73,6 +78,19 @@ async def create_employer(
     valid_pwd, pwd_err = validate_password_strength(password)
     if not valid_pwd:
         return RedirectResponse(f"/admin/employers?error={quote_plus(pwd_err or 'Слабый пароль')}", status_code=302)
+
+    # ADM-C3: Валидация URL сайта компании (только http:// / https://)
+    clean_website = None
+    if website and website.strip():
+        try:
+            clean_website = sanitize_portfolio_url(website.strip())
+        except HTTPException:
+            clean_website = None
+        if not clean_website:
+            return RedirectResponse(
+                f"/admin/employers?error={quote_plus('Некорректный URL сайта (разрешены только http:// и https://)')}",
+                status_code=302,
+            )
 
     # Проверяем уникальность логина
     existing = await db.scalar(select(Employer).where(Employer.login == clean_login))
@@ -92,7 +110,7 @@ async def create_employer(
             company_description=company_description.strip() or None,
             vacancies_description=vacancies_description.strip() or None,
             tg_contact=tg_contact.strip() or None,
-            website=website.strip() or None,
+            website=clean_website,
             created_by=admin.id,
         )
         db.add(employer)
@@ -157,6 +175,8 @@ async def employer_detail(
     conditions = [
         or_(Profile.is_complete == True, Profile.career_is_complete == True),
         User.is_active == True,
+        Profile.is_visible == True,
+        or_(UserPrivacy.allow_employer_access.is_(None), UserPrivacy.allow_employer_access == True),
     ]
 
     if clean_q_term:
@@ -191,8 +211,10 @@ async def employer_detail(
             .options(
                 selectinload(Profile.user).selectinload(User.university),
                 selectinload(Profile.user).selectinload(User.achievements),
+                selectinload(Profile.user).selectinload(User.privacy),
             )
             .join(User, Profile.user_id == User.id)
+            .outerjoin(UserPrivacy, UserPrivacy.user_id == User.id)
             .where(*conditions)
             .order_by(Profile.rating_score.desc())
             .limit(20)
@@ -231,6 +253,18 @@ async def update_employer(
     admin=Depends(get_current_admin),
     db: AsyncSession = Depends(get_db),
 ):
+    clean_website = None
+    if website and website.strip():
+        try:
+            clean_website = sanitize_portfolio_url(website.strip())
+        except HTTPException:
+            clean_website = None
+        if not clean_website:
+            return RedirectResponse(
+                f"/admin/employers/{employer_id}?error={quote_plus('Некорректный URL сайта (разрешены только http:// и https://)')}",
+                status_code=302,
+            )
+
     clean_company = company_name.strip()
     await db.execute(
         update(Employer)
@@ -241,7 +275,7 @@ async def update_employer(
             company_description=company_description.strip() or None,
             vacancies_description=vacancies_description.strip() or None,
             tg_contact=tg_contact.strip() or None,
-            website=website.strip() or None,
+            website=clean_website,
         )
     )
     await db.commit()
@@ -272,6 +306,24 @@ async def grant_access(
         return RedirectResponse(f"/admin/employers/{employer_id}?error=Некорректный+идентификатор+анкеты", status_code=302)
 
     try:
+        # ADM-C7: Проверяем статус и приватность студента ДО выдачи доступа
+        prof_res = await db.execute(
+            select(Profile)
+            .options(selectinload(Profile.user).selectinload(User.privacy))
+            .where(Profile.id == profile_uuid)
+        )
+        student_prof = prof_res.scalar_one_or_none()
+        if not student_prof or not student_prof.user or not student_prof.user.is_active or not student_prof.is_visible:
+            return RedirectResponse(
+                f"/admin/employers/{employer_id}?error={quote_plus('Анкета недоступна или скрыта пользователем')}",
+                status_code=302,
+            )
+        if student_prof.user.privacy and student_prof.user.privacy.allow_employer_access is False:
+            return RedirectResponse(
+                f"/admin/employers/{employer_id}?error={quote_plus('Студент запретил передачу анкеты работодателям в настройках приватности')}",
+                status_code=302,
+            )
+
         # Проверяем, существует ли уже доступ
         existing = await db.scalar(
             select(EmployerProfileAccess).where(
@@ -295,8 +347,6 @@ async def grant_access(
         db.add(access)
         await db.commit()
 
-        prof_res = await db.execute(select(Profile).where(Profile.id == profile_uuid))
-        student_prof = prof_res.scalar_one_or_none()
         emp_res = await db.execute(select(Employer).where(Employer.id == employer_id))
         emp = emp_res.scalar_one_or_none()
 
@@ -314,39 +364,40 @@ async def grant_access(
 
         # Уведомляем студента в Telegram с информацией о работодателе и открытых вакансиях
         if student_prof and emp:
+            from aiogram import Bot
+            from bot.config import settings
+            bot = Bot(token=settings.BOT_TOKEN)
             try:
-                from aiogram import Bot
-                from bot.config import settings
-                bot = Bot(token=settings.BOT_TOKEN)
                 msg = (
                     f"👔 <b>Вашей анкетой заинтересовался работодатель!</b>\n\n"
-                    f"🏢 <b>Компания:</b> {emp.company_name}\n"
+                    f"🏢 <b>Компания:</b> {html.escape(emp.company_name or '')}\n"
                 )
                 if emp.company_description:
-                    msg += f"📝 <b>О компании:</b> {emp.company_description}\n"
+                    msg += f"📝 <b>О компании:</b> {html.escape(emp.company_description)}\n"
                 if emp.vacancies_description:
-                    msg += f"💼 <b>Свободные вакансии:</b> {emp.vacancies_description}\n"
+                    msg += f"💼 <b>Свободные вакансии:</b> {html.escape(emp.vacancies_description)}\n"
                 if emp.tg_contact:
-                    contact = emp.tg_contact.strip().lstrip("@")
+                    contact = html.escape(emp.tg_contact.strip().lstrip("@"))
                     msg += f"\n🔗 <b>Контакт для связи:</b> @{contact}"
                 elif emp.website:
-                    msg += f"\n🌐 <b>Сайт компании:</b> {emp.website}"
+                    msg += f"\n🌐 <b>Сайт компании:</b> {html.escape(emp.website)}"
 
                 await bot.send_message(student_prof.user_id, msg, parse_mode="HTML")
+            except Exception as notify_err:
+                logger.warning(f"Failed to notify student {student_prof.user_id} on employer grant: {notify_err}")
+            finally:
                 await bot.session.close()
-            except Exception:
-                pass
 
         return RedirectResponse(f"/admin/employers/{employer_id}?success=Кандидат+успешно+выдан+работодателю", status_code=302)
     except Exception as e:
         await db.rollback()
-        return RedirectResponse(f"/admin/employers/{employer_id}?error=Ошибка+выдачи:+{str(e)[:50]}", status_code=302)
+        return RedirectResponse(f"/admin/employers/{employer_id}?error=Ошибка+выдачи:+{quote_plus(str(e)[:50])}", status_code=302)
 
 
 @router.post("/employers/{employer_id}/toggle", dependencies=[Depends(check_csrf)])
 async def toggle_employer(
     employer_id: int,
-    admin=Depends(get_current_admin),
+    admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
     result = await db.execute(select(Employer).where(Employer.id == employer_id))

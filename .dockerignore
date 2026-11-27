@@ -43,6 +43,9 @@ scripts/
 deploy/
 deploy.sh
 *.log
+*.db
+*.sqlite*
+backups/
 
 # Uploaded user content (stored on host / MinIO, do NOT package into image)
 web/static/uploads/

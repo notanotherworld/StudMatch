@@ -3,10 +3,12 @@
 1. Показ соглашения о персональных данных
 2. После согласия — переход к email-верификации
 """
+import html
 from aiogram import Router, F
 from aiogram.filters import CommandStart, CommandObject, Command
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.states.fsm import ConsentState, AuthState
@@ -100,22 +102,30 @@ async def consent_accepted(callback: CallbackQuery, state: FSMContext, user: Use
     await set_user_consent(db, user.id)
     user.consent_given = True
 
-    # Награждаем реферера и друга зачётами (+50 🎓 пригласившему, +30 🎓 другу) и суперлайками
+    # Атомарный захват флага referral_rewarded для исключения дублирования суперлайков при гонке
     if user.referrer_id and not user.referral_rewarded:
-        await add_superlikes(db, user.referrer_id, 3)
-        from bot.services.economy_service import reward_referral
-        await reward_referral(db, user.referrer_id, user.id)
-        user.referral_rewarded = True
-        await db.commit()
-        try:
-            await callback.bot.send_message(
-                user.referrer_id,
-                "🎉 <b>Твой друг зарегистрировался в StudMatch!</b>\n\n"
-                "Тебе начислено: <b>+50 🎓 Зачётов</b> и <b>+3 ⭐️ Суперлайка</b> за приглашение!",
-                parse_mode="HTML",
-            )
-        except Exception:
-            pass
+        claim_res = await db.execute(
+            update(User)
+            .where(User.id == user.id, User.referral_rewarded == False)
+            .values(referral_rewarded=True)
+            .returning(User.referrer_id)
+        )
+        claimed_referrer_id = claim_res.scalar_one_or_none()
+        if claimed_referrer_id:
+            await add_superlikes(db, claimed_referrer_id, 3, auto_commit=False)
+            await db.commit()
+            user.referral_rewarded = True
+            from bot.services.economy_service import reward_referral
+            await reward_referral(db, claimed_referrer_id, user.id)
+            try:
+                await callback.bot.send_message(
+                    claimed_referrer_id,
+                    "🎉 <b>Твой друг зарегистрировался в StudMatch!</b>\n\n"
+                    "Тебе начислено: <b>+50 🎓 Зачётов</b> и <b>+3 ⭐️ Суперлайка</b> за приглашение!",
+                    parse_mode="HTML",
+                )
+            except Exception:
+                pass
 
     await callback.message.edit_reply_markup(reply_markup=None)
     await callback.answer("✅ Соглашение принято!")
@@ -139,6 +149,10 @@ async def update_announcement_open(callback: CallbackQuery, user: User, db: Asyn
     await callback.answer()
     if state:
         await state.clear()
+    if not user.consent_given:
+        await state.set_state(ConsentState.waiting_consent)
+        await callback.message.answer(CONSENT_TEXT, parse_mode="HTML", reply_markup=consent_keyboard())
+        return
     await _after_consent(callback.message, state, user, db)
 
 
@@ -163,8 +177,9 @@ async def _after_consent(message: Message, state: FSMContext, user: User, db: As
             pass
 
         from bot.keyboards.swipe import webapp_inline_keyboard
+        safe_name = html.escape(user.profile.name or "Студент")
         await message.answer(
-            f"👋 С возвращением, <b>{user.profile.name}</b>!\n\n"
+            f"👋 С возвращением, <b>{safe_name}</b>!\n\n"
             "📱 Доступно мобильное приложение StudMatch со свайпами и мэтчами!\n"
             "Нажми на кнопку ниже или в меню, чтобы открыть:",
             parse_mode="HTML",
@@ -231,7 +246,11 @@ async def cmd_open_webapp(message: Message, user: User):
 @router.message(Command("health"))
 @router.message(Command("status"))
 async def cmd_health(message: Message, user: User, db: AsyncSession, state: FSMContext = None):
-    """Диагностика и проверка всех систем бота."""
+    """Диагностика и проверка всех систем бота (только для администраторов)."""
+    from bot.config import settings
+    if user.id not in settings.admin_ids and user.id != settings.SUPERADMIN_ID:
+        return
+
     if state:
         await state.clear()
 
@@ -244,7 +263,9 @@ async def cmd_health(message: Message, user: User, db: AsyncSession, state: FSMC
     for s in diag["services"]:
         icon = "✅" if s["status"] == "OK" else ("⚠️" if s["status"] == "WARN" else "❌")
         lat = f" <code>({s['latency_ms']} ms)</code>" if s["latency_ms"] is not None else ""
-        lines.append(f"{icon} <b>{s['name']}</b>{lat}\n└ {s['details']}")
+        safe_name = html.escape(str(s.get("name", "")))
+        safe_details = html.escape(str(s.get("details", "")))
+        lines.append(f"{icon} <b>{safe_name}</b>{lat}\n└ {safe_details}")
 
     overall = "✅ ВСЕ СЕРВИСЫ В ПОРЯДКЕ" if diag["overall_status"] == "OK" else ("⚠️ ЕСТЬ ЗАМЕЧАНИЯ" if diag["overall_status"] == "WARN" else "🚨 СБОЙ В РАБОТЕ")
 

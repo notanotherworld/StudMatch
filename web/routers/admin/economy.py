@@ -18,7 +18,7 @@ from database.crud import (
     add_user_credits,
     spend_user_credits,
 )
-from web.dependencies import get_db, get_current_admin, check_csrf
+from web.dependencies import get_db, get_current_admin, require_superadmin, check_csrf
 from web.utils.audit import log_admin_action
 
 logger = logging.getLogger(__name__)
@@ -91,7 +91,7 @@ async def economy_dashboard_page(
 @router.post("/economy/items/add", dependencies=[Depends(check_csrf)])
 async def add_shop_item_endpoint(
     request: Request,
-    admin=Depends(get_current_admin),
+    admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
     code: str = Form(...),
     title: str = Form(...),
@@ -106,7 +106,6 @@ async def add_shop_item_endpoint(
     sort_order: int = Form(0),
 ):
     """Добавление нового товара в каталог."""
-    await check_csrf(request)
 
     clean_code = code.strip().lower()
     existing = await get_shop_item(db, clean_code)
@@ -148,7 +147,7 @@ async def add_shop_item_endpoint(
 @router.post("/economy/items/edit", dependencies=[Depends(check_csrf)])
 async def edit_shop_item_endpoint(
     request: Request,
-    admin=Depends(get_current_admin),
+    admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
     item_id: int = Form(...),
     title: str = Form(...),
@@ -201,7 +200,7 @@ async def edit_shop_item_endpoint(
 @router.post("/economy/items/toggle", dependencies=[Depends(check_csrf)])
 async def toggle_shop_item_endpoint(
     request: Request,
-    admin=Depends(get_current_admin),
+    admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
     item_id: int = Form(...),
 ):
@@ -220,7 +219,7 @@ async def toggle_shop_item_endpoint(
 @router.post("/economy/users/adjust", dependencies=[Depends(check_csrf)])
 async def adjust_user_credits_endpoint(
     request: Request,
-    admin=Depends(get_current_admin),
+    admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
     user_id: int = Form(...),
     amount: int = Form(...),
