@@ -328,10 +328,11 @@ async def webapp_auth(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Авторизация в Telegram WebApp по initData.
+    Авторизация в Telegram WebApp по initData (поддерживает основной бот и все зеркала).
     Если пользователь новый — создает учетную запись.
     """
-    tg_user = verify_telegram_init_data(payload.init_data, settings.BOT_TOKEN)
+    from bot.utils.multi_bot import verify_telegram_init_data_multi
+    tg_user, matched_bot_id = verify_telegram_init_data_multi(payload.init_data, verify_telegram_init_data)
 
     # Мок только в явном DEBUG-режиме (не в production — BOT_TOKEN.startswith("test_") убран)
     if not tg_user and _DEBUG and payload.init_data == "dev_mock":
@@ -344,7 +345,12 @@ async def webapp_auth(
     tg_username = tg_user.get("username")
 
     from database.crud import get_or_create_user
-    user = await get_or_create_user(db, user_id=user_id, tg_username=tg_username)
+    user = await get_or_create_user(
+        db,
+        user_id=user_id,
+        tg_username=tg_username,
+        source_bot_id=matched_bot_id,
+    )
 
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Аккаунт заблокирован администрацией.")
@@ -673,32 +679,28 @@ async def webapp_swipe(
             }
 
             # Отправка Telegram-уведомления партнеру в фоновом режиме без раскрытия Telegram
-            bot = None
             try:
-                from aiogram import Bot
                 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
-                bot = Bot(token=settings.BOT_TOKEN)
+                from bot.utils.multi_bot import send_message_to_user
                 my_prof = await get_profile(db, student_id)
                 student_name = my_prof.name if (my_prof and my_prof.name) else "Студент"
                 chat_url = f"{settings.webapp_url}?startapp=chat_{match_id_str}" if match_id_str else settings.webapp_url
                 kb = InlineKeyboardMarkup(inline_keyboard=[[
                     InlineKeyboardButton(text="💬 Открыть чат в приложении", web_app=WebAppInfo(url=chat_url))
                 ]])
-                await bot.send_message(
-                    chat_id=partner.id,
-                    text=(
+                await send_message_to_user(
+                    partner.id,
+                    (
                         f"🎉 <b>Это взаимно!</b>\n\n"
                         f"Ты и <b>{html.escape(student_name)}</b> понравились друг другу!\n\n"
                         f"Начните общение во внутреннем чате приложения 💬"
                     ),
-                    parse_mode="HTML",
+                    source_bot_id=getattr(partner, "source_bot_id", None),
+                    db=db,
                     reply_markup=kb,
                 )
             except Exception as e:
                 logger.warning(f"Failed to notify match partner via bot: {e}")
-            finally:
-                if bot is not None:
-                    await bot.session.close()
 
     # Регистрируем активность для стрика (5 свайпов продлевают стрик)
     streak_event = await record_user_daily_activity(db, student_id, action_type="swipe")
@@ -783,11 +785,9 @@ async def notify_partner_about_message(
 
     _chat_notify_timestamps[cache_key] = now
 
-    bot = None
     try:
-        from aiogram import Bot
         from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
-        bot = Bot(token=settings.BOT_TOKEN)
+        from bot.utils.multi_bot import send_message_to_user
         clean_name = html.escape(sender_name or "Студент")
         preview = message_text[:60] + ("…" if len(message_text) > 60 else "")
         clean_preview = html.escape(preview)
@@ -795,20 +795,16 @@ async def notify_partner_about_message(
         kb = InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="✉️ Ответить в чате", web_app=WebAppInfo(url=chat_url))
         ]])
-        await bot.send_message(
-            chat_id=recipient_id,
-            text=(
+        await send_message_to_user(
+            recipient_id,
+            (
                 f"💬 <b>Новое сообщение от {clean_name}:</b>\n\n"
                 f"<i>«{clean_preview}»</i>"
             ),
-            parse_mode="HTML",
             reply_markup=kb,
         )
     except Exception as e:
         logger.warning(f"Failed to send chat bot notification to {recipient_id}: {e}")
-    finally:
-        if bot is not None:
-            await bot.session.close()
 
 
 @router.get("/api/webapp/matches")
@@ -1175,11 +1171,9 @@ async def webapp_request_telegram(
             msg_type="tg_approved",
         )
         # Уведомляем обоих участников через бота о разблокировке Telegram!
-        bot = None
         try:
-            from aiogram import Bot
             from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
-            bot = Bot(token=settings.BOT_TOKEN)
+            from bot.utils.multi_bot import send_message_to_user
 
             # Уведомляем собеседника
             if student.tg_username:
@@ -1187,14 +1181,15 @@ async def webapp_request_telegram(
                 kb_partner = InlineKeyboardMarkup(inline_keyboard=[[
                     InlineKeyboardButton(text="💬 Написать в Telegram", url=f"https://t.me/{clean_my_tg}")
                 ]])
-                await bot.send_message(
-                    chat_id=partner.id,
-                    text=(
+                await send_message_to_user(
+                    partner.id,
+                    (
                         f"🎉 <b>Взаимное согласие получено!</b>\n\n"
                         f"Вы с <b>{html.escape(student_name)}</b> открыли контакты в Telegram!\n"
                         f"Telegram: <b>@{html.escape(clean_my_tg)}</b>"
                     ),
-                    parse_mode="HTML",
+                    source_bot_id=getattr(partner, "source_bot_id", None),
+                    db=db,
                     reply_markup=kb_partner,
                 )
 
@@ -1204,21 +1199,19 @@ async def webapp_request_telegram(
                 kb_me = InlineKeyboardMarkup(inline_keyboard=[[
                     InlineKeyboardButton(text="💬 Написать в Telegram", url=f"https://t.me/{clean_partner_tg}")
                 ]])
-                await bot.send_message(
-                    chat_id=student.id,
-                    text=(
+                await send_message_to_user(
+                    student.id,
+                    (
                         f"🎉 <b>Взаимное согласие получено!</b>\n\n"
                         f"Вы с <b>{html.escape(partner_name)}</b> открыли контакты в Telegram!\n"
                         f"Telegram: <b>@{html.escape(clean_partner_tg)}</b>"
                     ),
-                    parse_mode="HTML",
+                    source_bot_id=getattr(student, "source_bot_id", None),
+                    db=db,
                     reply_markup=kb_me,
                 )
         except Exception as e:
             logger.warning(f"Failed to send unlock bot notifications: {e}")
-        finally:
-            if bot is not None:
-                await bot.session.close()
     else:
         sys_msg = await create_chat_message(
             db, match_uuid, student.id,
@@ -2472,21 +2465,16 @@ async def webapp_send_rating(
             raise HTTPException(status_code=400, detail="Не удалось отправить рейтинг")
 
     # Отправляем уведомление получателю в Telegram
-    bot = None
     try:
-        from aiogram import Bot
-        bot = Bot(token=settings.BOT_TOKEN)
+        from bot.utils.multi_bot import send_message_to_user
         sender_name = html.escape(result.get("sender_name") or "Студент")
-        await bot.send_message(
-            chat_id=payload.target_user_id,
-            text=f"⭐ <b>{sender_name}</b> отправил(а) тебе суперлайк (+1 к рейтингу)!",
-            parse_mode="HTML",
+        await send_message_to_user(
+            payload.target_user_id,
+            f"⭐ <b>{sender_name}</b> отправил(а) тебе суперлайк (+1 к рейтингу)!",
+            db=db,
         )
     except Exception as e:
         logger.warning(f"Failed to notify recipient of superlike rating gift: {e}")
-    finally:
-        if bot is not None:
-            await bot.session.close()
 
     return {
         "status": "ok",
@@ -2982,16 +2970,11 @@ async def webapp_projects_swipe(
             f"хочет присоединиться к вашей команде.{note}\n\n"
             f"👉 Откройте раздел «Мои проекты» в WebApp или боте, чтобы посмотреть анкету и принять отклик!"
         )
-        bot = None
         try:
-            from aiogram import Bot
-            bot = Bot(token=settings.BOT_TOKEN)
-            await bot.send_message(project.user_id, msg, parse_mode="HTML")
+            from bot.utils.multi_bot import send_message_to_user
+            await send_message_to_user(project.user_id, msg, db=db)
         except Exception as e:
             logger.warning(f"Failed to notify founder of project swipe: {e}")
-        finally:
-            if bot is not None:
-                await bot.session.close()
 
     return {"status": "ok", "action": action.value}
 
@@ -3267,12 +3250,10 @@ async def webapp_founder_swipe_candidate(
                 f"Фаундер <b>{html.escape(founder_name)}</b> ответил взаимностью на ваш отклик.\n"
                 f"Чат команды уже открыт в WebApp СтудМэч! 🚀"
             )
-            bot = None
             try:
-                from aiogram import Bot
                 from aiogram.utils.keyboard import InlineKeyboardBuilder
                 from aiogram.types import WebAppInfo
-                bot = Bot(token=settings.BOT_TOKEN)
+                from bot.utils.multi_bot import send_message_to_user
                 kb_builder = InlineKeyboardBuilder()
                 if m and m.is_tg_unlocked and student.tg_username:
                     clean_u = student.tg_username.lstrip("@").strip()
@@ -3284,12 +3265,15 @@ async def webapp_founder_swipe_candidate(
                     web_app=WebAppInfo(url=chat_url)
                 )
                 kb_builder.adjust(1)
-                await bot.send_message(cand.id, msg, parse_mode="HTML", reply_markup=kb_builder.as_markup())
+                await send_message_to_user(
+                    cand.id,
+                    msg,
+                    source_bot_id=getattr(cand, "source_bot_id", None),
+                    db=db,
+                    reply_markup=kb_builder.as_markup(),
+                )
             except Exception as e:
                 logger.warning(f"Failed to send candidate acceptance message: {e}")
-            finally:
-                if bot is not None:
-                    await bot.session.close()
 
     return {
         "status": "ok",
@@ -3812,29 +3796,27 @@ async def request_bot_achievement_upload(
             "status": "need_profile",
             "message": "Сначала заполни анкету в боте, чтобы прикреплять дипломы и повышать рейтинг!",
         }
-    bot = None
     try:
-        from aiogram import Bot
         from bot.keyboards.swipe import achievement_type_keyboard
+        from bot.utils.multi_bot import send_message_to_user
 
-        bot = Bot(token=settings.BOT_TOKEN)
         text = (
             "📋 <b>Добавление достижения и диплома</b>\n\n"
             "Выбери тип достижения для подтверждения модератором:"
         )
-        await bot.send_message(
-            chat_id=student.id,
-            text=text,
-            parse_mode="HTML",
+        sent = await send_message_to_user(
+            student.id,
+            text,
+            source_bot_id=getattr(student, "source_bot_id", None),
+            db=db,
             reply_markup=achievement_type_keyboard(),
         )
+        if sent is None:
+            return {"status": "error", "message": "Не удалось отправить диалог в Telegram. Попробуйте позже."}
         return {"status": "ok"}
     except Exception as e:
         logger.error(f"Failed to send achievement prompt to student {student.id}: {e}")
         return {"status": "error", "message": "Не удалось отправить диалог в Telegram. Попробуйте позже."}
-    finally:
-        if bot is not None:
-            await bot.session.close()
 
 
 @router.post("/api/webapp/reset_swipes")
@@ -4191,49 +4173,45 @@ async def webapp_create_support_ticket(
         prof_res = await db.execute(select(Profile).where(Profile.user_id == user_id))
         user_p = prof_res.scalar_one_or_none()
 
-        from aiogram import Bot
-        bot = Bot(token=settings.BOT_TOKEN)
-        try:
-            cat_names = {
-                "bug": "🐛 Ошибка / Баг",
-                "feature": "💡 Идея / Предложение",
-                "question": "❓ Вопрос по работе",
-                "account": "👤 Профиль / ВУЗ",
-                "other": "💬 Другое обращение",
-            }
-            cat_title = html.escape(cat_names.get(ticket.category, ticket.category or "other"))
-            user_name = user_p.name if (user_p and user_p.name) else f"Студент {user_id}"
-            username_part = f" (@{html.escape(str(user_tg_username))})" if user_tg_username else ""
-            univer_part = f"\n🏫 ВУЗ: {html.escape(user_p.major or 'Не указан')}" if user_p else ""
+        from bot.utils.multi_bot import send_message_to_user
+        cat_names = {
+            "bug": "🐛 Ошибка / Баг",
+            "feature": "💡 Идея / Предложение",
+            "question": "❓ Вопрос по работе",
+            "account": "👤 Профиль / ВУЗ",
+            "other": "💬 Другое обращение",
+        }
+        cat_title = html.escape(cat_names.get(ticket.category, ticket.category or "other"))
+        user_name = user_p.name if (user_p and user_p.name) else f"Студент {user_id}"
+        username_part = f" (@{html.escape(str(user_tg_username))})" if user_tg_username else ""
+        univer_part = f"\n🏫 ВУЗ: {html.escape(user_p.major or 'Не указан')}" if user_p else ""
 
-            dev_text = "Не определено"
-            if device_info:
-                try:
-                    dev_data = json.loads(device_info) if isinstance(device_info, str) else device_info
-                    platform = dev_data.get("platform", "web")
-                    res = f"{dev_data.get('screen_width', '?')}x{dev_data.get('screen_height', '?')}"
-                    tg_v = dev_data.get("tg_version", "")
-                    dev_text = f"{platform.upper()} (Экран {res}, TG: {tg_v})"
-                except Exception:
-                    dev_text = str(device_info)[:60]
+        dev_text = "Не определено"
+        if device_info:
+            try:
+                dev_data = json.loads(device_info) if isinstance(device_info, str) else device_info
+                platform = dev_data.get("platform", "web")
+                res = f"{dev_data.get('screen_width', '?')}x{dev_data.get('screen_height', '?')}"
+                tg_v = dev_data.get("tg_version", "")
+                dev_text = f"{platform.upper()} (Экран {res}, TG: {tg_v})"
+            except Exception:
+                dev_text = str(device_info)[:60]
 
-            domain = (settings.DOMAIN or "https://stud-match.ru").rstrip("/")
-            alert_text = (
-                f"📩 <b>Новое обращение в поддержку #{str(ticket.id)[:8]}</b>\n\n"
-                f"👤 <b>Пользователь:</b> {html.escape(user_name)}{username_part} (<code>{student.id}</code>){univer_part}\n"
-                f"🏷️ <b>Категория:</b> {cat_title}\n"
-                f"📱 <b>Девайс:</b> {html.escape(dev_text)}\n\n"
-                f"📝 <b>Сообщение:</b>\n{html.escape(ticket.message)}\n\n"
-                f"🔗 <a href='{domain}/admin/support'>Открыть в веб-админке</a>"
-            )
+        domain = (settings.DOMAIN or "https://stud-match.ru").rstrip("/")
+        alert_text = (
+            f"📩 <b>Новое обращение в поддержку #{str(ticket.id)[:8]}</b>\n\n"
+            f"👤 <b>Пользователь:</b> {html.escape(user_name)}{username_part} (<code>{student.id}</code>){univer_part}\n"
+            f"🏷️ <b>Категория:</b> {cat_title}\n"
+            f"📱 <b>Девайс:</b> {html.escape(dev_text)}\n\n"
+            f"📝 <b>Сообщение:</b>\n{html.escape(ticket.message)}\n\n"
+            f"🔗 <a href='{domain}/admin/support'>Открыть в веб-админке</a>"
+        )
 
-            for adm_id in settings.admin_ids:
-                try:
-                    await bot.send_message(adm_id, alert_text, parse_mode="HTML", disable_web_page_preview=True)
-                except Exception as send_err:
-                    logger.warning(f"Failed to send support alert to admin {adm_id}: {send_err}")
-        finally:
-            await bot.session.close()
+        for adm_id in settings.admin_ids:
+            try:
+                await send_message_to_user(adm_id, alert_text, db=db, disable_web_page_preview=True)
+            except Exception as send_err:
+                logger.warning(f"Failed to send support alert to admin {adm_id}: {send_err}")
     except Exception as e:
         logger.warning(f"Error in support ticket notification: {e}")
 
@@ -4322,33 +4300,29 @@ async def webapp_admin_reply_support_ticket(
 
     if payload.reply.strip():
         try:
-            from aiogram import Bot
-            bot = Bot(token=settings.BOT_TOKEN)
-            try:
-                cat_names = {
-                    "bug": "🐛 Ошибка / Баг",
-                    "feature": "💡 Идея / Предложение",
-                    "question": "❓ Вопрос по работе",
-                    "account": "👤 Профиль / ВУЗ",
-                    "other": "💬 Другое обращение",
-                }
-                cat_title = html.escape(cat_names.get(ticket.category, ticket.category or "other"))
-                status_labels = {
-                    "open": "🟡 Открыто",
-                    "in_progress": "🔵 В работе",
-                    "resolved": "🟢 Решено",
-                    "closed": "⚫ Закрыто",
-                }
-                st_text = status_labels.get(ticket.status.value, ticket.status.value)
-                msg_text = (
-                    f"💬 <b>Ответ службы заботы StudMatch</b>\n\n"
-                    f"<i>По вашему обращению #{str(ticket.id)[:8]} ({cat_title}):</i>\n\n"
-                    f"{html.escape(payload.reply.strip())}\n\n"
-                    f"Статус: <b>{st_text}</b>"
-                )
-                await bot.send_message(ticket.user_id, msg_text, parse_mode="HTML")
-            finally:
-                await bot.session.close()
+            from bot.utils.multi_bot import send_message_to_user
+            cat_names = {
+                "bug": "🐛 Ошибка / Баг",
+                "feature": "💡 Идея / Предложение",
+                "question": "❓ Вопрос по работе",
+                "account": "👤 Профиль / ВУЗ",
+                "other": "💬 Другое обращение",
+            }
+            cat_title = html.escape(cat_names.get(ticket.category, ticket.category or "other"))
+            status_labels = {
+                "open": "🟡 Открыто",
+                "in_progress": "🔵 В работе",
+                "resolved": "🟢 Решено",
+                "closed": "⚫ Закрыто",
+            }
+            st_text = status_labels.get(ticket.status.value, ticket.status.value)
+            msg_text = (
+                f"💬 <b>Ответ службы заботы StudMatch</b>\n\n"
+                f"<i>По вашему обращению #{str(ticket.id)[:8]} ({cat_title}):</i>\n\n"
+                f"{html.escape(payload.reply.strip())}\n\n"
+                f"Статус: <b>{st_text}</b>"
+            )
+            await send_message_to_user(ticket.user_id, msg_text, db=db)
         except Exception as send_err:
             logger.warning(f"Failed to send ticket reply to student {ticket.user_id}: {send_err}")
 
@@ -4446,23 +4420,36 @@ async def webapp_photo_proxy(file_id: str, request: Request):
             headers={"Cache-Control": "public, max-age=604800"},
         )
 
-    # ── 4. Запрашиваем у Telegram Bot API с URL-экранированием ───
+    # ── 4. Запрашиваем у Telegram Bot API с перебором всех ботов (основной + зеркала) ──
     encoded_file_id = quote(clean_file_id, safe="")
-    get_file_url = f"https://api.telegram.org/bot{settings.BOT_TOKEN}/getFile?file_id={encoded_file_id}"
+    tokens = settings.all_bot_tokens
+    if not tokens:
+        return RedirectResponse(DEFAULT_FALLBACK_AVATAR, status_code=307)
+
     try:
         async with aiohttp.ClientSession() as session:
-            async with session.get(get_file_url, timeout=aiohttp.ClientTimeout(total=5)) as resp:
-                if resp.status != 200:
-                    logger.warning(f"Telegram getFile HTTP {resp.status} for file_id={clean_file_id!r}")
-                    return RedirectResponse(DEFAULT_FALLBACK_AVATAR, status_code=307)
-                data = await resp.json()
-                if not data.get("ok") or not data.get("result", {}).get("file_path"):
-                    logger.warning(f"Telegram getFile not ok for file_id={clean_file_id!r}: {data}")
-                    return RedirectResponse(DEFAULT_FALLBACK_AVATAR, status_code=307)
-                tg_file_path = data["result"]["file_path"]
+            tg_file_path = None
+            matched_token = None
+            for tok in tokens:
+                get_file_url = f"https://api.telegram.org/bot{tok}/getFile?file_id={encoded_file_id}"
+                try:
+                    async with session.get(get_file_url, timeout=aiohttp.ClientTimeout(total=5)) as resp:
+                        if resp.status != 200:
+                            continue
+                        data = await resp.json()
+                        if data.get("ok") and data.get("result", {}).get("file_path"):
+                            tg_file_path = data["result"]["file_path"]
+                            matched_token = tok
+                            break
+                except Exception as tok_err:
+                    logger.debug(f"Telegram getFile error for file_id={clean_file_id!r}: {tok_err}")
 
-            # ── 5. Скачиваем файл ─────────────────────────────────────
-            download_url = f"https://api.telegram.org/file/bot{settings.BOT_TOKEN}/{tg_file_path}"
+            if not tg_file_path or not matched_token:
+                logger.warning(f"Telegram getFile failed on all bots for file_id={clean_file_id!r}")
+                return RedirectResponse(DEFAULT_FALLBACK_AVATAR, status_code=307)
+
+            # ── 5. Скачиваем файл через токен того же бота ──────────
+            download_url = f"https://api.telegram.org/file/bot{matched_token}/{tg_file_path}"
             async with session.get(download_url, timeout=aiohttp.ClientTimeout(total=8)) as img_resp:
                 if img_resp.status != 200:
                     logger.warning(f"Telegram download HTTP {img_resp.status}")
@@ -4990,18 +4977,17 @@ async def webapp_equip_frame(
     return {"status": "success", "ok": True, "equipped_frame": req.frame_code}
 
 
-async def _notify_gift_recipient_bg(recipient_id: int, text: str) -> None:
-    """Отправляет Telegram-уведомление о подарке в фоне с обязательным закрытием Bot.session."""
-    bot = None
+async def _notify_gift_recipient_bg(
+    recipient_id: int,
+    text: str,
+    source_bot_id: Optional[int] = None,
+) -> None:
+    """Отправляет Telegram-уведомление о подарке в фоне через бота-источника получателя."""
     try:
-        from aiogram import Bot
-        bot = Bot(token=settings.BOT_TOKEN)
-        await bot.send_message(chat_id=recipient_id, text=text, parse_mode="HTML")
+        from bot.utils.multi_bot import send_message_to_user
+        await send_message_to_user(recipient_id, text, source_bot_id=source_bot_id)
     except Exception as e:
         logger.warning(f"Failed to send gift Telegram notification to {recipient_id}: {e}")
-    finally:
-        if bot is not None:
-            await bot.session.close()
 
 
 @router.post("/api/webapp/economy/payments/create-pack")
@@ -5389,7 +5375,13 @@ async def webapp_send_gift(
                 safe_msg = html.escape(gift.message.strip())
                 text += f"💬 <i>«{safe_msg}»</i>\n\n"
             text += "Загляните в свой профиль в приложении, чтобы посмотреть подарки!"
-            task = asyncio.create_task(_notify_gift_recipient_bg(recipient.id, text))
+            task = asyncio.create_task(
+                _notify_gift_recipient_bg(
+                    recipient.id,
+                    text,
+                    source_bot_id=getattr(recipient, "source_bot_id", None),
+                )
+            )
             _bg_tasks.add(task)
             task.add_done_callback(_bg_tasks.discard)
     except Exception as e:

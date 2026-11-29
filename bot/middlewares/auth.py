@@ -29,10 +29,13 @@ class AuthMiddleware(BaseMiddleware):
             return await handler(event, data)
 
         async with AsyncSessionLocal() as db:
+            bot_obj = data.get("bot") or getattr(event, "bot", None)
+            source_bot_id = getattr(bot_obj, "id", None)
             user = await get_or_create_user(
                 db,
                 user_id=tg_user.id,
                 tg_username=tg_user.username,
+                source_bot_id=source_bot_id,
             )
 
             # Проверка административной блокировки (бана)

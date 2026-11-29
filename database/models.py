@@ -153,6 +153,7 @@ class User(Base):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)  # Telegram user_id
     tg_username: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    source_bot_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)  # ID бота-источника для мультибота
     email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, unique=True)
     email_verified: Mapped[bool] = mapped_column(Boolean, default=False)
     university_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("universities.id"), nullable=True)

@@ -70,12 +70,49 @@ async def main() -> None:
         storage = MemoryStorage()
         logger.warning(f"⚠️ Redis недоступен ({e}), переключено на MemoryStorage для FSM")
 
-    session = create_resilient_bot_session(timeout=60.0, max_retries=3)
-    bot = Bot(
-        token=settings.BOT_TOKEN,
-        session=session,
-        default=DefaultBotProperties(parse_mode=ParseMode.HTML),
-    )
+    tokens = settings.all_bot_tokens
+    if not tokens:
+        raise RuntimeError("Не задан ни один BOT_TOKEN для запуска бота")
+
+    active_bots: list[Bot] = []
+    from aiogram.types import MenuButtonWebApp, WebAppInfo
+
+    for idx, tok in enumerate(tokens):
+        session = create_resilient_bot_session(timeout=60.0, max_retries=3)
+        candidate_bot = Bot(
+            token=tok,
+            session=session,
+            default=DefaultBotProperties(parse_mode=ParseMode.HTML),
+        )
+        try:
+            me = await candidate_bot.get_me()
+            await candidate_bot.delete_webhook(drop_pending_updates=True)
+            try:
+                await candidate_bot.set_chat_menu_button(
+                    menu_button=MenuButtonWebApp(
+                        text="🚀 StudMatch App",
+                        web_app=WebAppInfo(url=settings.webapp_url),
+                    )
+                )
+            except Exception as menu_err:
+                logger.warning(f"Не удалось установить MenuButtonWebApp для @{me.username}: {menu_err}")
+            role_label = "основной" if idx == 0 else f"зеркало #{idx}"
+            logger.info(f"🤖 Бот подключён ({role_label}): @{me.username} (id={me.id})")
+            active_bots.append(candidate_bot)
+        except Exception as bot_err:
+            logger.error(f"❌ Не удалось инициализировать бота #{idx + 1}: {bot_err}")
+            try:
+                await candidate_bot.session.close()
+            except Exception:
+                pass
+
+    if not active_bots:
+        raise RuntimeError("Ни один из настроенных Telegram-ботов не прошёл инициализацию")
+
+    from bot.utils.multi_bot import register_running_bots, clear_running_bots
+    register_running_bots(active_bots)
+    primary_bot = active_bots[0]
+
     dp = Dispatcher(storage=storage)
 
     # Middleware (порядок важен: антифлуд ПЕРЕД maintenance, чтобы щит не вызывал само-DoS)
@@ -147,41 +184,31 @@ async def main() -> None:
 
     # Запускаем фоновую стартовую рассылку об обновлении платформы
     from bot.services.update_broadcast import run_startup_update_broadcast
-    _spawn(run_startup_update_broadcast(bot))
+    _spawn(run_startup_update_broadcast(primary_bot))
 
     # Запускаем фоновый планировщик отложенных рассылок (каждые 30 сек)
     from bot.services.scheduler import broadcast_scheduler_loop, streak_reminders_loop
-    _spawn(broadcast_scheduler_loop(bot))
-    _spawn(streak_reminders_loop(bot))
+    _spawn(broadcast_scheduler_loop(primary_bot))
+    _spawn(streak_reminders_loop(primary_bot))
 
     # Запускаем фоновый мониторинг здоровья системы (раз в час)
     from bot.services.health_checker import hourly_health_monitor
-    _spawn(hourly_health_monitor(bot))
-
-    # Установка постоянной кнопки запуска WebApp в меню бота
-    try:
-        from aiogram.types import MenuButtonWebApp, WebAppInfo
-        await bot.set_chat_menu_button(
-            menu_button=MenuButtonWebApp(
-                text="🚀 StudMatch App",
-                web_app=WebAppInfo(url=settings.webapp_url),
-            )
-        )
-        logger.info(f"Telegram MenuButtonWebApp успешно установлена: {settings.webapp_url}")
-    except Exception as e:
-        logger.warning(f"Не удалось установить MenuButtonWebApp: {e}")
-
+    _spawn(hourly_health_monitor(primary_bot))
 
     try:
-        await bot.delete_webhook(drop_pending_updates=True)
         await dp.start_polling(
-            bot,
+            *active_bots,
             polling_timeout=20,
             allowed_updates=["message", "callback_query"],
         )
 
     finally:
-        await bot.session.close()
+        clear_running_bots()
+        for active_bot in active_bots:
+            try:
+                await active_bot.session.close()
+            except Exception:
+                pass
         logger.info("Бот остановлен.")
 
 

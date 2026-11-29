@@ -395,6 +395,9 @@ MIGRATION_STATEMENTS = [
     CREATE UNIQUE INDEX IF NOT EXISTS uq_employer_profile_access_pair
     ON employer_profile_access (employer_id, profile_id);
     """,
+    # 033_multi_bot_source_bot_id (идентификатор зеркала-бота, через который пришёл пользователь)
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS source_bot_id BIGINT;",
+    "CREATE INDEX IF NOT EXISTS idx_users_source_bot_id ON users (source_bot_id);",
 ]
 
 ALEMBIC_SYNC_STATEMENT = """
@@ -402,10 +405,10 @@ ALEMBIC_SYNC_STATEMENT = """
     BEGIN
         IF EXISTS (SELECT FROM information_schema.tables WHERE table_name = 'alembic_version') THEN
             ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(64);
-            UPDATE alembic_version SET version_num = '032_audit_remediation';
+            UPDATE alembic_version SET version_num = '033_multi_bot_source_bot_id';
         ELSE
             CREATE TABLE alembic_version (version_num VARCHAR(64) NOT NULL, CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num));
-            INSERT INTO alembic_version (version_num) VALUES ('032_audit_remediation');
+            INSERT INTO alembic_version (version_num) VALUES ('033_multi_bot_source_bot_id');
         END IF;
     END $$;
 """

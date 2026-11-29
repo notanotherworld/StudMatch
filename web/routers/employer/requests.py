@@ -74,11 +74,7 @@ async def create_request(
     db.add(req_obj)
     await db.commit()
 
-    # Отправляем уведомление администраторам/модераторам в Telegram (ADM-H5: tg_user_id + finally close)
-    from aiogram import Bot
-    from aiogram.enums import ParseMode
-
-    bot = None
+    # Отправляем уведомление администраторам/модераторам в Telegram (ADM-H5: tg_user_id + multi-bot delivery)
     try:
         admin_res = await db.execute(select(Admin).where(Admin.tg_user_id.isnot(None), Admin.is_active == True))
         admins = admin_res.scalars().all()
@@ -87,8 +83,8 @@ async def create_request(
         if settings.SUPERADMIN_ID:
             target_ids.add(settings.SUPERADMIN_ID)
 
-        if target_ids and settings.BOT_TOKEN:
-            bot = Bot(token=settings.BOT_TOKEN)
+        if target_ids and settings.all_bot_tokens:
+            from bot.utils.multi_bot import send_message_to_user
             msg_text = (
                 f"💼 <b>Новая заявка на подбор студентов!</b>\n\n"
                 f"🏢 <b>Компания:</b> {html.escape(employer.company_name)}\n"
@@ -107,13 +103,10 @@ async def create_request(
 
             for chat_id in target_ids:
                 try:
-                    await bot.send_message(chat_id, msg_text, parse_mode=ParseMode.HTML)
+                    await send_message_to_user(chat_id, msg_text, db=db)
                 except Exception as send_err:
                     logger.warning(f"Failed to notify admin {chat_id} about employer request: {send_err}")
     except Exception as e:
         logger.error(f"Error notifying admins about employer request: {e}", exc_info=True)
-    finally:
-        if bot is not None:
-            await bot.session.close()
 
     return RedirectResponse("/employer/requests?success=1", status_code=302)

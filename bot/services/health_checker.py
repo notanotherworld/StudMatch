@@ -161,16 +161,57 @@ async def check_minio() -> Dict[str, Any]:
 
 
 async def check_telegram_bot(bot) -> Dict[str, Any]:
-    """Проверка валидности токена Telegram Bot API и отклика."""
+    """Проверка валидности токена Telegram Bot API (основного и всех зеркал) и отклика."""
     start_time = time.perf_counter()
     try:
         me = await bot.get_me()
+        extra_tokens = list(getattr(settings, "extra_bot_tokens", []) or [])
+        ok_mirrors: List[str] = []
+        failed_mirrors: List[str] = []
+
+        if extra_tokens:
+            from aiogram import Bot
+            from bot.utils.multi_bot import extract_bot_id
+
+            for tok in extra_tokens:
+                extra_bot = Bot(token=tok)
+                try:
+                    m_me = await extra_bot.get_me()
+                    ok_mirrors.append(f"@{m_me.username}")
+                except Exception as m_err:
+                    bid = extract_bot_id(tok) or "?"
+                    failed_mirrors.append(f"bot#{bid}: {m_err}")
+                finally:
+                    try:
+                        await extra_bot.session.close()
+                    except Exception:
+                        pass
+
         latency_ms = round((time.perf_counter() - start_time) * 1000, 2)
+        if not extra_tokens:
+            return {
+                "name": "Telegram Bot API",
+                "status": "OK",
+                "latency_ms": latency_ms,
+                "details": f"Бот: @{me.username} (ID: {me.id}, {me.first_name})",
+                "error": None,
+            }
+
+        mirror_summary = f" + {len(ok_mirrors)} зеркал ({', '.join(ok_mirrors)})" if ok_mirrors else " + 0 рабочих зеркал"
+        if failed_mirrors:
+            return {
+                "name": "Telegram Bot API",
+                "status": "WARN",
+                "latency_ms": latency_ms,
+                "details": f"Бот: @{me.username}{mirror_summary} (ошибок зеркал: {len(failed_mirrors)})",
+                "error": "; ".join(failed_mirrors),
+            }
+
         return {
             "name": "Telegram Bot API",
             "status": "OK",
             "latency_ms": latency_ms,
-            "details": f"Бот: @{me.username} (ID: {me.id}, {me.first_name})",
+            "details": f"Бот: @{me.username}{mirror_summary}",
             "error": None,
         }
     except Exception as e:

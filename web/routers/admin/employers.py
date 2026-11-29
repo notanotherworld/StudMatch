@@ -364,9 +364,7 @@ async def grant_access(
 
         # Уведомляем студента в Telegram с информацией о работодателе и открытых вакансиях
         if student_prof and emp:
-            from aiogram import Bot
-            from bot.config import settings
-            bot = Bot(token=settings.BOT_TOKEN)
+            from bot.utils.multi_bot import send_message_to_user
             try:
                 msg = (
                     f"👔 <b>Вашей анкетой заинтересовался работодатель!</b>\n\n"
@@ -382,11 +380,9 @@ async def grant_access(
                 elif emp.website:
                     msg += f"\n🌐 <b>Сайт компании:</b> {html.escape(emp.website)}"
 
-                await bot.send_message(student_prof.user_id, msg, parse_mode="HTML")
+                await send_message_to_user(student_prof.user_id, msg, db=db)
             except Exception as notify_err:
                 logger.warning(f"Failed to notify student {student_prof.user_id} on employer grant: {notify_err}")
-            finally:
-                await bot.session.close()
 
         return RedirectResponse(f"/admin/employers/{employer_id}?success=Кандидат+успешно+выдан+работодателю", status_code=302)
     except Exception as e:

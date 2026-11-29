@@ -94,17 +94,14 @@ async def approve_doc(
             details=f"Одобрен документ '{ach.title}' (+{ach.score:.0f} баллов) для студента #{ach.user_id}",
         )
         try:
-            from aiogram import Bot
-            from bot.config import settings
-            bot = Bot(token=settings.BOT_TOKEN)
-            await bot.send_message(
+            from bot.utils.multi_bot import send_message_to_user
+            await send_message_to_user(
                 ach.user_id,
                 f"✅ <b>Достижение подтверждено!</b>\n\n"
                 f"🏆 {ach.title}\n"
                 f"💫 Начислено: +{ach.score:.0f} баллов к рейтингу",
-                parse_mode="HTML",
+                db=db,
             )
-            await bot.session.close()
         except Exception:
             pass
 
@@ -133,18 +130,15 @@ async def reject_doc(
             details=f"Отклонен документ '{ach.title}' студента #{ach.user_id}. Причина: {clean_reason}",
         )
         try:
-            from aiogram import Bot
-            from bot.config import settings
-            bot = Bot(token=settings.BOT_TOKEN)
-            await bot.send_message(
+            from bot.utils.multi_bot import send_message_to_user
+            await send_message_to_user(
                 ach.user_id,
                 f"❌ <b>Достижение отклонено</b>\n\n"
                 f"🏷 {ach.title}\n"
                 f"📋 Причина: {clean_reason}\n\n"
                 f"Ты можешь загрузить исправленный документ.",
-                parse_mode="HTML",
+                db=db,
             )
-            await bot.session.close()
         except Exception:
             pass
 
@@ -172,17 +166,14 @@ async def approve_all_by_user(
 
     if achievements:
         try:
-            from aiogram import Bot
-            from bot.config import settings
-            bot = Bot(token=settings.BOT_TOKEN)
-            await bot.send_message(
+            from bot.utils.multi_bot import send_message_to_user
+            await send_message_to_user(
                 user_id,
                 f"✅ <b>Все ваши достижения подтверждены!</b>\n\n"
                 f"Одобрено: {len(achievements)} достижений.\n"
                 f"Рейтинг обновлён 🏆",
-                parse_mode="HTML",
+                db=db,
             )
-            await bot.session.close()
         except Exception:
             pass
 
@@ -217,20 +208,17 @@ async def approve_by_type(
 
     # Уведомляем каждого студента один раз
     try:
-        from aiogram import Bot
-        from bot.config import settings
-        bot = Bot(token=settings.BOT_TOKEN)
+        from bot.utils.multi_bot import send_message_to_user
         for uid in notified:
             try:
-                await bot.send_message(
+                await send_message_to_user(
                     uid,
                     f"✅ <b>Достижение подтверждено!</b>\n\n"
                     f"Тип: {ACHIEVEMENT_LABELS.get(ach_type, ach_type)}\nРейтинг обновлён.",
-                    parse_mode="HTML",
+                    db=db,
                 )
             except Exception:
                 pass
-        await bot.session.close()
     except Exception:
         pass
 
@@ -254,21 +242,16 @@ async def batch_approve_docs(
             notified.add(ach.user_id)
 
     if notified:
-        from aiogram import Bot
-        from bot.config import settings
-        bot = Bot(token=settings.BOT_TOKEN)
-        try:
-            for uid in notified:
-                try:
-                    await bot.send_message(
-                        uid,
-                        "✅ <b>Ваши достижения подтверждены!</b>\n\nБаллы начислены в рейтинг 🏆",
-                        parse_mode="HTML",
-                    )
-                except Exception:
-                    pass
-        finally:
-            await bot.session.close()
+        from bot.utils.multi_bot import send_message_to_user
+        for uid in notified:
+            try:
+                await send_message_to_user(
+                    uid,
+                    "✅ <b>Ваши достижения подтверждены!</b>\n\nБаллы начислены в рейтинг 🏆",
+                    db=db,
+                )
+            except Exception:
+                pass
 
     return RedirectResponse("/admin/documents", status_code=302)
 
@@ -292,21 +275,16 @@ async def batch_reject_docs(
             notified.add(ach.user_id)
 
     if notified:
-        from aiogram import Bot
-        from bot.config import settings
-        bot = Bot(token=settings.BOT_TOKEN)
-        try:
-            safe_reason = _html.escape(reason)
-            for uid in notified:
-                try:
-                    await bot.send_message(
-                        uid,
-                        f"❌ <b>Достижения отклонены</b>\n\n📋 Причина: {safe_reason}",
-                        parse_mode="HTML",
-                    )
-                except Exception:
-                    pass
-        finally:
-            await bot.session.close()
+        from bot.utils.multi_bot import send_message_to_user
+        safe_reason = _html.escape(reason)
+        for uid in notified:
+            try:
+                await send_message_to_user(
+                    uid,
+                    f"❌ <b>Достижения отклонены</b>\n\n📋 Причина: {safe_reason}",
+                    db=db,
+                )
+            except Exception:
+                pass
 
     return RedirectResponse("/admin/documents", status_code=302)

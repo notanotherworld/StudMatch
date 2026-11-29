@@ -71,10 +71,20 @@ async def get_user(db: AsyncSession, user_id: int) -> Optional[User]:
     return result.scalar_one_or_none()
 
 
-async def get_or_create_user(db: AsyncSession, user_id: int, tg_username: Optional[str] = None) -> User:
+async def get_or_create_user(
+    db: AsyncSession,
+    user_id: int,
+    tg_username: Optional[str] = None,
+    source_bot_id: Optional[int] = None,
+) -> User:
     user = await get_user(db, user_id)
     if not user:
-        user = User(id=user_id, tg_username=tg_username, university_id=1)
+        user = User(
+            id=user_id,
+            tg_username=tg_username,
+            university_id=1,
+            source_bot_id=source_bot_id,
+        )
         db.add(user)
         await db.commit()
         # Загружаем через get_user для гарантированной жадной загрузки связей (profile, university, privacy)
@@ -87,6 +97,9 @@ async def get_or_create_user(db: AsyncSession, user_id: int, tg_username: Option
             updated = True
         if user.university_id is None:
             user.university_id = 1
+            updated = True
+        if source_bot_id is not None and user.source_bot_id != source_bot_id:
+            user.source_bot_id = source_bot_id
             updated = True
         if updated:
             await db.commit()

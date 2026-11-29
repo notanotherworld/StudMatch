@@ -154,9 +154,9 @@ async def execute_broadcast_delivery(bot: Bot, broadcast_id: uuid.UUID) -> dict:
             except Exception:
                 filters = {}
 
-        query = build_recipients_query(filters)
+        query = build_recipients_query(filters).with_only_columns(User.id, User.source_bot_id)
         user_res = await db.execute(query)
-        user_ids = [row[0] for row in user_res.all()]
+        recipients = [(row[0], row[1]) for row in user_res.all()]
 
         kb = build_broadcast_keyboard(blog.button_text, blog.button_url)
         photo_input = get_media_input(blog.photo_url)
@@ -166,36 +166,51 @@ async def execute_broadcast_delivery(bot: Bot, broadcast_id: uuid.UUID) -> dict:
     failed = 0
     final_status = "completed"
 
-    logger.info(f"📢 Отправка рассылки #{broadcast_id} для {len(user_ids)} пользователей...")
+    logger.info(f"📢 Отправка рассылки #{broadcast_id} для {len(recipients)} пользователей...")
+
+    from bot.utils.multi_bot import send_message_to_user, send_photo_to_user
 
     try:
-        for uid in user_ids:
+        for uid, src_bot_id in recipients:
             try:
+                ok_res = None
                 if photo_input:
                     if len(text_content) <= 1024:
-                        await bot.send_photo(
-                            chat_id=uid,
-                            photo=photo_input,
+                        ok_res = await send_photo_to_user(
+                            uid,
+                            photo_input,
                             caption=text_content,
-                            parse_mode="HTML",
+                            source_bot_id=src_bot_id,
+                            default_bot=bot,
                             reply_markup=kb,
                         )
                     else:
-                        await bot.send_photo(chat_id=uid, photo=photo_input)
-                        await bot.send_message(
-                            chat_id=uid,
-                            text=text_content,
-                            parse_mode="HTML",
-                            reply_markup=kb,
+                        photo_res = await send_photo_to_user(
+                            uid,
+                            photo_input,
+                            source_bot_id=src_bot_id,
+                            default_bot=bot,
                         )
+                        if photo_res is not None:
+                            ok_res = await send_message_to_user(
+                                uid,
+                                text_content,
+                                source_bot_id=src_bot_id,
+                                default_bot=bot,
+                                reply_markup=kb,
+                            )
                 else:
-                    await bot.send_message(
-                        chat_id=uid,
-                        text=text_content,
-                        parse_mode="HTML",
+                    ok_res = await send_message_to_user(
+                        uid,
+                        text_content,
+                        source_bot_id=src_bot_id,
+                        default_bot=bot,
                         reply_markup=kb,
                     )
-                sent += 1
+                if ok_res is not None:
+                    sent += 1
+                else:
+                    failed += 1
             except Exception as e:
                 logger.debug(f"Ошибка отправки рассылки user_id={uid}: {e}")
                 failed += 1
@@ -279,16 +294,17 @@ async def streak_reminders_loop(bot: Bot) -> None:
             if now_msk.hour == 18 and not await _has_daily_job_run("streak_1800", today_str):
                 await _mark_daily_job_run("streak_1800", today_str)
                 logger.info("🔥 Запуск рассылки 18:00 МСК для сохранения стриков...")
+                from bot.utils.multi_bot import send_message_to_user
                 recipients_1800 = []
                 async with AsyncSessionLocal() as db:
                     res = await db.execute(
-                        select(User.id, User.streak_days, User.last_streak_date, User.last_activity_date, User.today_swipes_count).where(
+                        select(User.id, User.source_bot_id, User.streak_days, User.last_streak_date, User.last_activity_date, User.today_swipes_count).where(
                             User.is_active == True,
                             User.is_fake == False,
                             User.streak_days >= 2,
                         )
                     )
-                    for uid, s_days, last_s, last_a, today_sw in res.all():
+                    for uid, src_bot_id, s_days, last_s, last_a, today_sw in res.all():
                         last_streak_msk = (
                             last_s.astimezone(MSK_TZ).date()
                             if last_s and last_s.tzinfo
@@ -302,9 +318,9 @@ async def streak_reminders_loop(bot: Bot) -> None:
                             else (last_a.replace(tzinfo=timezone.utc).astimezone(MSK_TZ).date() if last_a else None)
                         )
                         swipes_today = today_sw if last_act_msk == today_date else 0
-                        recipients_1800.append((uid, s_days, max(1, 5 - swipes_today)))
+                        recipients_1800.append((uid, src_bot_id, s_days, max(1, 5 - swipes_today)))
 
-                for uid, s_days, needed in recipients_1800:
+                for uid, src_bot_id, s_days, needed in recipients_1800:
                     kb = InlineKeyboardMarkup(inline_keyboard=[[
                         InlineKeyboardButton(text="🔥 Зажечь огонёк (лента)", web_app=WebAppInfo(url=settings.webapp_url))
                     ]])
@@ -314,7 +330,13 @@ async def streak_reminders_loop(bot: Bot) -> None:
                         f"Сделай всего <b>{needed} свайпов</b> в приложении до полуночи, чтобы сохранить огонь и получить стипендию!"
                     )
                     try:
-                        await bot.send_message(chat_id=uid, text=text, parse_mode="HTML", reply_markup=kb)
+                        await send_message_to_user(
+                            uid,
+                            text,
+                            source_bot_id=src_bot_id,
+                            default_bot=bot,
+                            reply_markup=kb,
+                        )
                         await asyncio.sleep(0.05)
                     except Exception as e:
                         logger.debug(f"Не удалось отправить 18:00 напоминание стрика {uid}: {e}")
@@ -323,16 +345,17 @@ async def streak_reminders_loop(bot: Bot) -> None:
             if now_msk.hour == 22 and now_msk.minute >= 30 and not await _has_daily_job_run("streak_2230", today_str):
                 await _mark_daily_job_run("streak_2230", today_str)
                 logger.info("⚡️ Запуск срочной рассылки 22:30 МСК для спасения стриков...")
+                from bot.utils.multi_bot import send_message_to_user
                 recipients_2230 = []
                 async with AsyncSessionLocal() as db:
                     res = await db.execute(
-                        select(User.id, User.streak_days, User.last_streak_date, User.last_activity_date, User.today_swipes_count).where(
+                        select(User.id, User.source_bot_id, User.streak_days, User.last_streak_date, User.last_activity_date, User.today_swipes_count).where(
                             User.is_active == True,
                             User.is_fake == False,
                             User.streak_days >= 2,
                         )
                     )
-                    for uid, s_days, last_s, last_a, today_sw in res.all():
+                    for uid, src_bot_id, s_days, last_s, last_a, today_sw in res.all():
                         last_streak_msk = (
                             last_s.astimezone(MSK_TZ).date()
                             if last_s and last_s.tzinfo
@@ -346,9 +369,9 @@ async def streak_reminders_loop(bot: Bot) -> None:
                             else (last_a.replace(tzinfo=timezone.utc).astimezone(MSK_TZ).date() if last_a else None)
                         )
                         swipes_today = today_sw if last_act_msk == today_date else 0
-                        recipients_2230.append((uid, s_days, max(1, 5 - swipes_today)))
+                        recipients_2230.append((uid, src_bot_id, s_days, max(1, 5 - swipes_today)))
 
-                for uid, s_days, needed in recipients_2230:
+                for uid, src_bot_id, s_days, needed in recipients_2230:
                     kb = InlineKeyboardMarkup(inline_keyboard=[[
                         InlineKeyboardButton(text="⚡️ Спасти стрик прямо сейчас", web_app=WebAppInfo(url=settings.webapp_url))
                     ]])
@@ -358,7 +381,13 @@ async def streak_reminders_loop(bot: Bot) -> None:
                         f"Не дай огню угаснуть!"
                     )
                     try:
-                        await bot.send_message(chat_id=uid, text=text, parse_mode="HTML", reply_markup=kb)
+                        await send_message_to_user(
+                            uid,
+                            text,
+                            source_bot_id=src_bot_id,
+                            default_bot=bot,
+                            reply_markup=kb,
+                        )
                         await asyncio.sleep(0.05)
                     except Exception as e:
                         logger.debug(f"Не удалось отправить 22:30 напоминание стрика {uid}: {e}")
@@ -367,6 +396,7 @@ async def streak_reminders_loop(bot: Bot) -> None:
             if now_msk.hour == 0 and now_msk.minute >= 5 and not await _has_daily_job_run("streak_0005", today_str):
                 await _mark_daily_job_run("streak_0005", today_str)
                 logger.info("🌙 Обработка сгорания и заморозки стриков в 00:05 МСК...")
+                from bot.utils.multi_bot import send_message_to_user
                 async with AsyncSessionLocal() as db:
                     res_dict = await process_daily_streak_expiration(db)
 
@@ -376,10 +406,10 @@ async def streak_reminders_loop(bot: Bot) -> None:
                         InlineKeyboardButton(text="🔥 Открыть StudMatch", web_app=WebAppInfo(url=settings.webapp_url))
                     ]])
                     try:
-                        await bot.send_message(
-                            chat_id=uid,
-                            text=f"🧊 <b>«Справка от врача» спасла твою серию!</b>\n\nТвой стрик <b>{streak} дн.</b> заморожен и сохранён. Зайди сегодня, чтобы продолжить огонь!",
-                            parse_mode="HTML",
+                        await send_message_to_user(
+                            uid,
+                            f"🧊 <b>«Справка от врача» спасла твою серию!</b>\n\nТвой стрик <b>{streak} дн.</b> заморожен и сохранён. Зайди сегодня, чтобы продолжить огонь!",
+                            default_bot=bot,
                             reply_markup=kb,
                         )
                         await asyncio.sleep(0.05)
@@ -392,14 +422,14 @@ async def streak_reminders_loop(bot: Bot) -> None:
                         InlineKeyboardButton(text="🩹 Отработать пропуск (25 🎓)", web_app=WebAppInfo(url=settings.webapp_url))
                     ]])
                     try:
-                        await bot.send_message(
-                            chat_id=uid,
-                            text=(
+                        await send_message_to_user(
+                            uid,
+                            (
                                 f"💔 <b>Твоя серия {streak} дн. прервалась...</b>\n\n"
                                 f"Но у тебя есть <b>48 часов</b> на «Отработку долга» за 25 🎓, чтобы полностью восстановить серию!\n"
                                 f"Не теряй накопленные дни!"
                             ),
-                            parse_mode="HTML",
+                            default_bot=bot,
                             reply_markup=kb,
                         )
                         await asyncio.sleep(0.05)

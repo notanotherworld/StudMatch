@@ -1304,38 +1304,49 @@ async def send_like_notification(
                     media_group.append(InputMediaVideo(media=v_input))
 
         if media_group:
-            try:
-                await bot.send_media_group(chat_id=target_user_id, media=media_group)
-                await bot.send_message(
-                    chat_id=target_user_id,
-                    text="👇 <b>Твой ответ:</b>",
-                    parse_mode="HTML",
-                    reply_markup=kb,
-                )
-                return
-            except Exception as e:
-                logger.warning(f"send_like_notification media group failed: {e}")
+            from bot.utils.multi_bot import get_ordered_running_bots, resolve_user_source_bot_id
+            target_src_bot_id = await resolve_user_source_bot_id(target_user_id, db=db)
+            mg_bots = get_ordered_running_bots(source_bot_id=target_src_bot_id, default_bot=bot)
+            for candidate_bot in mg_bots:
+                if candidate_bot is None:
+                    continue
+                try:
+                    await candidate_bot.send_media_group(chat_id=target_user_id, media=media_group)
+                    await candidate_bot.send_message(
+                        chat_id=target_user_id,
+                        text="👇 <b>Твой ответ:</b>",
+                        parse_mode="HTML",
+                        reply_markup=kb,
+                    )
+                    return
+                except Exception as e:
+                    logger.warning(f"send_like_notification media group failed: {e}")
+
+    from bot.utils.multi_bot import send_message_to_user, send_photo_to_user
 
     if photos:
         p_input = _get_photo_input(photos[0])
         if p_input:
             try:
-                await bot.send_photo(
-                    chat_id=target_user_id,
-                    photo=p_input,
+                sent_photo = await send_photo_to_user(
+                    target_user_id,
+                    p_input,
                     caption=media_full_caption,
-                    parse_mode="HTML",
+                    db=db,
+                    default_bot=bot,
                     reply_markup=kb,
                 )
-                return
+                if sent_photo is not None:
+                    return
             except Exception as e:
                 logger.warning(f"send_like_notification photo failed: {e}")
 
     try:
-        await bot.send_message(
-            chat_id=target_user_id,
-            text=full_caption,
-            parse_mode="HTML",
+        await send_message_to_user(
+            target_user_id,
+            full_caption,
+            db=db,
+            default_bot=bot,
             reply_markup=kb,
         )
     except Exception as e:
@@ -1388,12 +1399,14 @@ async def process_incoming_like(callback: CallbackQuery, user: User, db: AsyncSe
 
         # Уведомляем инициатора первого лайка
         try:
-            await callback.bot.send_message(
+            from bot.utils.multi_bot import send_message_to_user
+            await send_message_to_user(
                 target_id,
                 f"🎉 <b>Это взаимно!</b>\n\n"
                 f"<b>{html.escape(my_name)}</b> ответил(а) взаимностью на твой лайк!\n\n"
                 f"💬 Начните общение во встроенном чате приложения. Прямой контакт в Telegram откроется только по обоюдному согласию.",
-                parse_mode="HTML",
+                db=db,
+                default_bot=callback.bot,
                 reply_markup=match_keyboard(match_id=match_id),
             )
         except Exception:
@@ -1624,12 +1637,14 @@ async def swipe_callback(callback: CallbackQuery, user: User, db: AsyncSession):
 
         # Уведомляем вторую сторону
         try:
-            await callback.bot.send_message(
+            from bot.utils.multi_bot import send_message_to_user
+            await send_message_to_user(
                 target_id,
                 f"🎉 <b>Это взаимно!</b>\n\n"
                 f"<b>{html.escape(my_name)}</b> и ты понравились друг другу!\n\n"
                 f"💬 Начните общение во встроенном чате приложения. Прямой контакт в Telegram откроется только по обоюдному согласию.",
-                parse_mode="HTML",
+                db=db,
+                default_bot=callback.bot,
                 reply_markup=match_keyboard(match_id=match_id),
             )
         except Exception:
@@ -1743,20 +1758,24 @@ async def pswipe_like_callback(callback: CallbackQuery, user: User, db: AsyncSes
     kb = founder_candidate_keyboard(project.id, user.id)
 
     try:
+        from bot.utils.multi_bot import send_message_to_user, send_photo_to_user
         photo_input = _get_photo_input(user.profile.avatar_file_id) if user.profile else None
+        sent_res = None
         if photo_input:
-            await callback.bot.send_photo(
-                chat_id=founder_id,
-                photo=photo_input,
+            sent_res = await send_photo_to_user(
+                founder_id,
+                photo_input,
                 caption=_safe_media_caption(notify_text),
-                parse_mode="HTML",
+                db=db,
+                default_bot=callback.bot,
                 reply_markup=kb,
             )
-        else:
-            await callback.bot.send_message(
-                chat_id=founder_id,
-                text=notify_text,
-                parse_mode="HTML",
+        if sent_res is None:
+            await send_message_to_user(
+                founder_id,
+                notify_text,
+                db=db,
+                default_bot=callback.bot,
                 reply_markup=kb,
             )
     except Exception as e:
@@ -1896,20 +1915,24 @@ async def pswipe_superlike_callback(callback: CallbackQuery, user: User, db: Asy
     kb = founder_candidate_keyboard(project.id, user.id)
 
     try:
+        from bot.utils.multi_bot import send_message_to_user, send_photo_to_user
         photo_input = _get_photo_input(user.profile.avatar_file_id) if user.profile else None
+        sent_res = None
         if photo_input:
-            await callback.bot.send_photo(
-                chat_id=founder_id,
-                photo=photo_input,
+            sent_res = await send_photo_to_user(
+                founder_id,
+                photo_input,
                 caption=_safe_media_caption(notify_text),
-                parse_mode="HTML",
+                db=db,
+                default_bot=callback.bot,
                 reply_markup=kb,
             )
-        else:
-            await callback.bot.send_message(
-                chat_id=founder_id,
-                text=notify_text,
-                parse_mode="HTML",
+        if sent_res is None:
+            await send_message_to_user(
+                founder_id,
+                notify_text,
+                db=db,
+                default_bot=callback.bot,
                 reply_markup=kb,
             )
     except Exception as e:
@@ -2022,12 +2045,14 @@ async def fcand_accept_callback(callback: CallbackQuery, user: User, db: AsyncSe
     b_cand.adjust(1)
 
     try:
-        await callback.bot.send_message(
+        from bot.utils.multi_bot import send_message_to_user
+        await send_message_to_user(
             cand_id,
             f"🎉 <b>Твой отклик на проект «{html.escape(project.title)}» принят!</b>\n\n"
             f"Фаундер <b>{html.escape(founder_name)}</b> одобрил(а) твою кандидатуру и ждёт тебя в команде!\n\n"
             f"Открой встроенный чат для обсуждения задач и старта: 👇",
-            parse_mode="HTML",
+            db=db,
+            default_bot=callback.bot,
             reply_markup=b_cand.as_markup(),
         )
     except Exception as e:
@@ -2152,12 +2177,14 @@ async def send_letter(message: Message, state: FSMContext, user: User, db: Async
             reply_markup=match_keyboard(match_id=match_id),
         )
         try:
-            await message.bot.send_message(
+            from bot.utils.multi_bot import send_message_to_user
+            await send_message_to_user(
                 target_id,
                 f"🎉 <b>Это взаимно!</b>\n\n"
                 f"<b>{html.escape(my_name)}</b> и ты понравились друг другу!\n\n"
                 f"💬 Начните общение во встроенном чате приложения. Прямой контакт в Telegram откроется только по обоюдному согласию.",
-                parse_mode="HTML",
+                db=db,
+                default_bot=message.bot,
                 reply_markup=match_keyboard(match_id=match_id),
             )
         except Exception:

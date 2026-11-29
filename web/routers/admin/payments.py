@@ -274,13 +274,12 @@ async def send_user_data(
 
     json_str = json.dumps(data, ensure_ascii=False, indent=2)
 
-    from aiogram import Bot
     from aiogram.types import BufferedInputFile
+    from bot.utils.multi_bot import send_document_to_user
 
-    bot = Bot(token=settings.BOT_TOKEN)
     sent_ok = False
     try:
-        await bot.send_document(
+        sent_res = await send_document_to_user(
             user.id,
             BufferedInputFile(json_str.encode("utf-8"), filename="my_data_studmatch.json"),
             caption=(
@@ -288,13 +287,12 @@ async def send_user_data(
                 "Этот файл содержит все данные, хранящиеся о вас на платформе.\n"
                 "Дата выгрузки: " + datetime.now(timezone.utc).strftime("%d.%m.%Y")
             ),
-            parse_mode="HTML",
+            source_bot_id=getattr(user, "source_bot_id", None),
+            db=db,
         )
-        sent_ok = True
+        sent_ok = sent_res is not None
     except Exception as send_err:
         logger.error(f"[DATA_EXPORT] Failed to deliver export {export_req.id} to user {user.id}: {send_err}")
-    finally:
-        await bot.session.close()
 
     if not sent_ok:
         return RedirectResponse(
@@ -431,10 +429,9 @@ async def yookassa_webhook(request: Request, db: AsyncSession = Depends(get_db))
         if refunded_payment:
             logger.info(f"[PAYMENTS] Payment {yk_id} processed for {event} (user={refunded_payment.user_id})")
             if settings.SUPERADMIN_ID:
-                from aiogram import Bot
-                bot = Bot(token=settings.BOT_TOKEN)
+                from bot.utils.multi_bot import send_message_to_user
                 try:
-                    await bot.send_message(
+                    await send_message_to_user(
                         settings.SUPERADMIN_ID,
                         f"⚠️ <b>Возврат платежа / Chargeback</b> ({event})\n\n"
                         f"ID платежа: <code>{refunded_payment.id}</code>\n"
@@ -443,12 +440,10 @@ async def yookassa_webhook(request: Request, db: AsyncSession = Depends(get_db))
                         f"Сумма: {refunded_payment.amount_rub} ₽\n"
                         f"Статус: <b>{refunded_payment.status.value}</b>.\n"
                         f"Все начисленные услуги/зачёты автоматически отозваны.",
-                        parse_mode="HTML",
+                        db=db,
                     )
                 except Exception as notify_err:
                     logger.warning(f"Failed to notify admin about refund: {notify_err}")
-                finally:
-                    await bot.session.close()
 
         return {"status": "ok", "event": event, "processed": bool(refunded_payment)}
 
@@ -515,18 +510,15 @@ async def yookassa_webhook(request: Request, db: AsyncSession = Depends(get_db))
     from database.crud import confirm_payment
     payment = await confirm_payment(db, yk_id)
     if payment:
-        from aiogram import Bot
-        bot = Bot(token=settings.BOT_TOKEN)
+        from bot.utils.multi_bot import send_message_to_user
         try:
-            await bot.send_message(
+            await send_message_to_user(
                 payment.user_id,
                 "🎉 <b>Оплата прошла успешно!</b>\n\n"
                 "Услуга / тариф успешно активированы на вашем аккаунте. Спасибо за поддержку СтудМэч! 🤲🏻",
-                parse_mode="HTML",
+                db=db,
             )
         except Exception as notify_err:
             logger.warning(f"Failed to notify user {payment.user_id} about payment: {notify_err}")
-        finally:
-            await bot.session.close()
 
     return {"status": "ok"}

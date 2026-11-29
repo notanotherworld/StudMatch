@@ -57,11 +57,14 @@ async def run_weekly_rank_notifications(bot: Bot) -> dict:
     sent = 0
     failed = 0
 
+    from bot.utils.multi_bot import send_message_to_user
+
     for rank, profile in enumerate(profiles, start=1):
         if not profile.user or not profile.user.is_active:
             continue
 
         user_id = profile.user_id
+        src_bot_id = getattr(profile.user, "source_bot_id", None)
         score = profile.rating_score or 0.0
 
         if rank <= 12:
@@ -85,13 +88,17 @@ async def run_weekly_rank_notifications(bot: Bot) -> dict:
             )
 
         try:
-            await bot.send_message(
+            ok_res = await send_message_to_user(
                 user_id,
                 text,
-                parse_mode="HTML",
+                source_bot_id=src_bot_id,
+                default_bot=bot,
                 reply_markup=get_notification_keyboard(),
             )
-            sent += 1
+            if ok_res is not None:
+                sent += 1
+            else:
+                failed += 1
         except Exception as e:
             logger.warning(f"Не удалось отправить рассылку user_id={user_id}: {e}")
             failed += 1
@@ -108,8 +115,8 @@ async def run_weekly_challenge_notifications(bot: Bot) -> dict:
         conditions = [User.is_active == True]
         if getattr(settings, "EMAIL_VERIFICATION_ENABLED", False):
             conditions.append(User.email_verified == True)
-        result = await db.execute(select(User.id).where(*conditions))
-        user_ids = [row[0] for row in result.all()]
+        result = await db.execute(select(User.id, User.source_bot_id).where(*conditions))
+        recipients = [(row[0], row[1]) for row in result.all()]
 
     text = (
         "📢 <b>Карьерный челлендж недели</b>\n\n"
@@ -123,16 +130,21 @@ async def run_weekly_challenge_notifications(bot: Bot) -> dict:
 
     sent = 0
     failed = 0
+    from bot.utils.multi_bot import send_message_to_user
 
-    for uid in user_ids:
+    for uid, src_bot_id in recipients:
         try:
-            await bot.send_message(
+            ok_res = await send_message_to_user(
                 uid,
                 text,
-                parse_mode="HTML",
+                source_bot_id=src_bot_id,
+                default_bot=bot,
                 reply_markup=get_challenge_keyboard(),
             )
-            sent += 1
+            if ok_res is not None:
+                sent += 1
+            else:
+                failed += 1
         except Exception as e:
             logger.warning(f"Не удалось отправить челлендж user_id={uid}: {e}")
             failed += 1

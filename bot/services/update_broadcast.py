@@ -44,36 +44,41 @@ async def send_update_announcement(bot: Bot, custom_text: Optional[str] = None) 
         ]
         if getattr(settings, "EMAIL_VERIFICATION_ENABLED", False):
             conditions.append(User.email_verified == True)
-        result = await db.execute(select(User.id).where(*conditions))
-        user_ids = [row[0] for row in result.all()]
+        result = await db.execute(select(User.id, User.source_bot_id).where(*conditions))
+        recipients = [(row[0], row[1]) for row in result.all()]
 
-    if not user_ids:
+    if not recipients:
         logger.info("ℹ️ Рассылка обновления: нет активных пользователей.")
         return {"sent": 0, "failed": 0, "total": 0}
 
     text_to_send = custom_text or UPDATE_TEXT
-    logger.info(f"📢 Запуск рассылки обновления для {len(user_ids)} пользователей...")
+    logger.info(f"📢 Запуск рассылки обновления для {len(recipients)} пользователей...")
     sent = 0
     failed = 0
     kb = get_update_keyboard()
+    from bot.utils.multi_bot import send_message_to_user
 
-    for uid in user_ids:
+    for uid, src_bot_id in recipients:
         try:
-            await bot.send_message(
-                chat_id=uid,
-                text=text_to_send,
-                parse_mode="HTML",
+            ok_res = await send_message_to_user(
+                uid,
+                text_to_send,
+                source_bot_id=src_bot_id,
+                default_bot=bot,
                 reply_markup=kb,
             )
-            sent += 1
+            if ok_res is not None:
+                sent += 1
+            else:
+                failed += 1
         except Exception as e:
             logger.debug(f"Не удалось отправить уведомление user_id={uid}: {e}")
             failed += 1
 
         await asyncio.sleep(0.05)  # 20 msg/s throttle
 
-    logger.info(f"✅ Рассылка обновления завершена: отправлено {sent}, ошибок {failed} (всего {len(user_ids)})")
-    return {"sent": sent, "failed": failed, "total": len(user_ids)}
+    logger.info(f"✅ Рассылка обновления завершена: отправлено {sent}, ошибок {failed} (всего {len(recipients)})")
+    return {"sent": sent, "failed": failed, "total": len(recipients)}
 
 
 async def run_startup_update_broadcast(bot: Bot) -> None:

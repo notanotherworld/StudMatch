@@ -570,15 +570,12 @@ async def unban_user_flood(
 
     # Уведомляем пользователя в Telegram
     try:
-        from aiogram import Bot
-        from bot.config import settings
-        bot = Bot(token=settings.BOT_TOKEN)
-        await bot.send_message(
+        from bot.utils.multi_bot import send_message_to_user
+        await send_message_to_user(
             user_id,
             "🟢 <b>Блокировка за частые запросы снята администратором!</b>\n\nВы снова можете полноценно пользоваться ботом (/start).",
-            parse_mode="HTML"
+            db=db,
         )
-        await bot.session.close()
     except Exception:
         pass
 
@@ -608,11 +605,8 @@ async def ban_user(
 
     # Уведомляем пользователя
     try:
-        from aiogram import Bot
-        from bot.config import settings
-        bot = Bot(token=settings.BOT_TOKEN)
-        await bot.send_message(user_id, "🚫 Ваш аккаунт заблокирован модератором.")
-        await bot.session.close()
+        from bot.utils.multi_bot import send_message_to_user
+        await send_message_to_user(user_id, "🚫 Ваш аккаунт заблокирован модератором.", db=db, parse_mode=None)
     except Exception:
         pass
 
@@ -880,16 +874,13 @@ async def verify_user_manually(
 
         # Уведомляем пользователя в Telegram
         try:
-            from aiogram import Bot
-            from bot.config import settings
-            bot = Bot(token=settings.BOT_TOKEN)
-            await bot.send_message(
+            from bot.utils.multi_bot import send_message_to_user
+            await send_message_to_user(
                 user_id,
                 "✅ <b>Ваш студенческий статус подтверждён модератором!</b>\n\n"
                 "Вам присвоен бейдж <b>🎓 [Верифицирован]</b> и начислено +100 баллов рейтинга!",
-                parse_mode="HTML",
+                db=db,
             )
-            await bot.session.close()
         except Exception:
             pass
 
@@ -943,15 +934,12 @@ async def set_user_premium_admin(
                 ip_address=client_ip,
             )
             try:
-                from aiogram import Bot
-                from bot.config import settings
-                bot = Bot(token=settings.BOT_TOKEN)
-                await bot.send_message(
+                from bot.utils.multi_bot import send_message_to_user
+                await send_message_to_user(
                     user_id,
                     "ℹ️ <b>Ваш Премиум-статус был отключён администрацией.</b>",
-                    parse_mode="HTML",
+                    db=db,
                 )
-                await bot.session.close()
             except Exception:
                 pass
         else:
@@ -963,18 +951,15 @@ async def set_user_premium_admin(
                 ip_address=client_ip,
             )
             try:
-                from aiogram import Bot
-                from bot.config import settings
-                bot = Bot(token=settings.BOT_TOKEN)
-                await bot.send_message(
+                from bot.utils.multi_bot import send_message_to_user
+                await send_message_to_user(
                     user_id,
                     f"💎 <b>Вам подключён Премиум-профиль!</b>\n\n"
                     f"Срок действия: до <b>{date_str}</b> (+{days} дн.)\n"
                     f"Теперь ваша анкета показывается с наивысшим приоритетом в ленте, "
                     f"вам доступен бейдж <b>[Премиум]</b> и раздел «💌 Кто меня лайкнул»!",
-                    parse_mode="HTML",
+                    db=db,
                 )
-                await bot.session.close()
             except Exception:
                 pass
 
@@ -1007,18 +992,15 @@ async def adjust_superlikes(
         )
 
         try:
-            from aiogram import Bot
-            from bot.config import settings
-            bot = Bot(token=settings.BOT_TOKEN)
-            await bot.send_message(
+            from bot.utils.multi_bot import send_message_to_user
+            await send_message_to_user(
                 user_id,
                 f"⭐️ <b>Баланс суперлайков обновлён!</b>\n\n"
                 f"Изменение: <b>{sign}{delta} ⭐️</b>\n"
                 f"Текущий баланс: <b>{new_balance} ⭐️</b>\n"
                 f"Причина: <i>{html.escape(reason)}</i>",
-                parse_mode="HTML",
+                db=db,
             )
-            await bot.session.close()
         except Exception:
             pass
 
@@ -1136,18 +1118,19 @@ async def send_message_to_user(
     """Отправить сообщение студенту через бот."""
     safe_text = html.escape(text.strip()[:4096])
     try:
-        from aiogram import Bot
-        from bot.config import settings
-        bot = Bot(token=settings.BOT_TOKEN)
-        await bot.send_message(user_id, f"💬 <b>Сообщение от администрации:</b>\n\n{safe_text}", parse_mode="HTML")
-        await bot.session.close()
-
-        client_ip = request.client.host if request.client else None
-        await log_admin_action(
-            db, admin, action="send_direct_message", target_type="user", target_id=str(user_id),
-            details=f"Отправлено сообщение: {text[:150]}",
-            ip_address=client_ip,
+        from bot.utils.multi_bot import send_message_to_user
+        sent = await send_message_to_user(
+            user_id,
+            f"💬 <b>Сообщение от администрации:</b>\n\n{safe_text}",
+            db=db,
         )
+        if sent is not None:
+            client_ip = request.client.host if request.client else None
+            await log_admin_action(
+                db, admin, action="send_direct_message", target_type="user", target_id=str(user_id),
+                details=f"Отправлено сообщение: {text[:150]}",
+                ip_address=client_ip,
+            )
     except Exception:
         pass
 
@@ -1184,18 +1167,15 @@ async def adjust_rating(
 
         # Уведомляем студента
         try:
-            from aiogram import Bot
-            from bot.config import settings
-            bot = Bot(token=settings.BOT_TOKEN)
-            await bot.send_message(
+            from bot.utils.multi_bot import send_message_to_user
+            await send_message_to_user(
                 user_id,
                 f"⭐ <b>Рейтинг обновлён модератором</b>\n\n"
                 f"Изменение: <b>{sign}{delta:.0f} баллов</b>\n"
                 f"Причина: {reason}\n"
                 f"Новый рейтинг: <b>{new_score:.0f} б.</b>",
-                parse_mode="HTML",
+                db=db,
             )
-            await bot.session.close()
         except Exception:
             pass
 

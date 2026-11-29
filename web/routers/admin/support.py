@@ -142,33 +142,29 @@ async def reply_support_ticket(
     # Отправляем сообщение студенту через Telegram Bot
     if clean_reply:
         try:
-            from aiogram import Bot
-            bot = Bot(token=settings.BOT_TOKEN)
-            try:
-                cat_names = {
-                    "bug": "🐛 Ошибка / Баг",
-                    "feature": "💡 Идея / Предложение",
-                    "question": "❓ Вопрос по работе",
-                    "account": "👤 Профиль / ВУЗ",
-                    "other": "💬 Другое обращение",
-                }
-                cat_title = cat_names.get(ticket.category, ticket.category)
-                status_labels = {
-                    "open": "🟡 Открыто",
-                    "in_progress": "🔵 В работе",
-                    "resolved": "🟢 Решено",
-                    "closed": "⚫ Закрыто",
-                }
-                st_text = status_labels.get(ticket.status.value, ticket.status.value)
-                msg_text = (
-                    f"💬 <b>Ответ службы заботы StudMatch</b>\n\n"
-                    f"<i>По вашему обращению #{str(ticket.id)[:8]} ({cat_title}):</i>\n\n"
-                    f"{html.escape(clean_reply)}\n\n"
-                    f"Статус обращения: <b>{st_text}</b>"
-                )
-                await bot.send_message(ticket.user_id, msg_text, parse_mode="HTML")
-            finally:
-                await bot.session.close()
+            from bot.utils.multi_bot import send_message_to_user
+            cat_names = {
+                "bug": "🐛 Ошибка / Баг",
+                "feature": "💡 Идея / Предложение",
+                "question": "❓ Вопрос по работе",
+                "account": "👤 Профиль / ВУЗ",
+                "other": "💬 Другое обращение",
+            }
+            cat_title = cat_names.get(ticket.category, ticket.category)
+            status_labels = {
+                "open": "🟡 Открыто",
+                "in_progress": "🔵 В работе",
+                "resolved": "🟢 Решено",
+                "closed": "⚫ Закрыто",
+            }
+            st_text = status_labels.get(ticket.status.value, ticket.status.value)
+            msg_text = (
+                f"💬 <b>Ответ службы заботы StudMatch</b>\n\n"
+                f"<i>По вашему обращению #{str(ticket.id)[:8]} ({cat_title}):</i>\n\n"
+                f"{html.escape(clean_reply)}\n\n"
+                f"Статус обращения: <b>{st_text}</b>"
+            )
+            await send_message_to_user(ticket.user_id, msg_text, db=db)
         except Exception as e:
             logger.warning(f"Failed to send ticket reply to user {ticket.user_id}: {e}")
 

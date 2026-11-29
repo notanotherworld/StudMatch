@@ -1,6 +1,6 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import field_validator
-from typing import List, Any
+from typing import List, Dict, Any
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -14,6 +14,46 @@ class Settings(BaseSettings):
     # Bot
     BOT_TOKEN: str
     BOT_USERNAME: str = "edudating_bot"
+    EXTRA_BOT_TOKENS: str = ""  # Токены дополнительных зеркал-ботов через запятую/перенос строки
+
+    @property
+    def extra_bot_tokens(self) -> List[str]:
+        import re
+        primary = str(self.BOT_TOKEN or "").strip().strip("\"'").strip()
+        raw = str(self.EXTRA_BOT_TOKENS or "")
+        tokens: List[str] = []
+        seen = set()
+        if primary:
+            seen.add(primary)
+        for part in re.split(r"[,;\r\n]+", raw):
+            tok = part.strip().strip("\"'").strip()
+            if tok and tok not in seen:
+                seen.add(tok)
+                tokens.append(tok)
+        return tokens
+
+    @property
+    def all_bot_tokens(self) -> List[str]:
+        primary = str(self.BOT_TOKEN or "").strip().strip("\"'").strip()
+        tokens: List[str] = []
+        seen = set()
+        if primary:
+            tokens.append(primary)
+            seen.add(primary)
+        for tok in self.extra_bot_tokens:
+            if tok not in seen:
+                seen.add(tok)
+                tokens.append(tok)
+        return tokens
+
+    @property
+    def bot_tokens_by_id(self) -> Dict[int, str]:
+        mapping: Dict[int, str] = {}
+        for tok in self.all_bot_tokens:
+            prefix = tok.split(":", 1)[0].strip()
+            if prefix.isdigit():
+                mapping[int(prefix)] = tok
+        return mapping
     ADMIN_TG_IDS: str = ""  # "123,456"
     MASTER_VERIFY_CODE: str = ""  # Резервный мастер-код для саппорта (например: "777888")
     EMAIL_VERIFICATION_ENABLED: bool = False  # Временное отключение email-верификации (True для включения)

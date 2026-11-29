@@ -110,17 +110,14 @@ async def resolve_ban(
 
     # Уведомляем нарушителя в боте
     try:
-        from aiogram import Bot
-        from bot.config import settings
-        bot = Bot(token=settings.BOT_TOKEN)
-        await bot.send_message(
+        from bot.utils.multi_bot import send_message_to_user
+        await send_message_to_user(
             report.reported_id,
             f"🚫 <b>Ваш аккаунт заблокирован</b> модератором.\n\n"
             f"Причина: <i>{resolution_text}</i>\n\n"
             "Если вы считаете это ошибкой — обратитесь в поддержку.",
-            parse_mode="HTML",
+            db=db,
         )
-        await bot.session.close()
     except Exception:
         pass
 
