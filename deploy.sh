@@ -59,11 +59,21 @@ fi
 
 if [ "$NEED_BUILD" = "true" ]; then
   echo "🐳 Собираем и запускаем контейнеры (web, bot, backup)..."
-  docker compose up -d --build web bot backup
-  docker image prune -f || true
+  COMPOSE_CMD=(docker compose up -d --build web bot backup)
 else
   echo "⚡ Применяем изменения и принудительно перезапускаем Python-процессы..."
-  docker compose up -d --force-recreate web bot backup
+  COMPOSE_CMD=(docker compose up -d --force-recreate web bot backup)
+fi
+
+if ! "${COMPOSE_CMD[@]}"; then
+  echo "❌ Ошибка запуска контейнеров!"
+  docker compose ps || true
+  docker compose logs --tail=80 web || true
+  exit 1
+fi
+
+if [ "$NEED_BUILD" = "true" ]; then
+  docker image prune -f || true
 fi
 
 echo "🩺 Ждём запуска веб-сервиса (127.0.0.1:8000)..."
