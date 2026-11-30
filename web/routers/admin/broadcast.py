@@ -180,7 +180,6 @@ async def send_broadcast_action(
         )
     else:
         # Отправляем прямо сейчас
-        from bot.config import settings
         from aiogram import Bot
         bot = Bot(token=settings.BOT_TOKEN)
         try:
@@ -244,7 +243,6 @@ async def send_system_update(
     db: AsyncSession = Depends(get_db),
 ):
     """Ручной запуск рассылки об обновлении платформы."""
-    from bot.config import settings
     from aiogram import Bot
     from bot.services.update_broadcast import send_update_announcement
 
