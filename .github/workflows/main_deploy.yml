@@ -5,16 +5,22 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      force_rebuild:
+        description: "Принудительно пересобрать Docker-образы (--build)"
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: studmatch-deploy-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   deploy:
     name: 🚀 Fast Lint & Deploy
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 20
 
     steps:
       - name: Checkout code
@@ -24,11 +30,10 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          cache: "pip"
 
       - name: Fast Lint Check
         run: |
-          pip install ruff
+          pip install -q ruff
           ruff check . --select E9,F63,F7,F82
 
       - name: Show deploy info
@@ -36,30 +41,112 @@ jobs:
           DEPLOY_SHA: ${{ github.sha }}
           DEPLOY_ACTOR: ${{ github.actor }}
           COMMIT_MSG: ${{ github.event.head_commit.message }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild || false }}
         run: |
           printf '📦 Deploying commit: %s\n' "$DEPLOY_SHA"
           printf '👤 Author: %s\n' "$DEPLOY_ACTOR"
           printf '💬 Message: %s\n' "$COMMIT_MSG"
+          printf '🔨 Force rebuild: %s\n' "$FORCE_REBUILD"
+
+      - name: Validate deploy secrets
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          HOST_VAL=$(printf '%s' "${VPS_HOST:-}" | tr -d '[:space:]')
+          USER_VAL=$(printf '%s' "${VPS_USER:-}" | tr -d '[:space:]')
+          PORT_VAL=$(printf '%s' "${VPS_PORT:-}" | tr -d '[:space:]')
+
+          if [ -z "$HOST_VAL" ] || [ -z "$USER_VAL" ] || [ -z "$PORT_VAL" ] || [ -z "${VPS_SSH_KEY:-}" ]; then
+            echo "::error::Не заполнены обязательные GitHub Secrets: VPS_HOST, VPS_USER, VPS_PORT, VPS_SSH_KEY."
+            exit 1
+          fi
+          if ! printf '%s' "$PORT_VAL" | grep -Eq '^[0-9]+$' || [ "$PORT_VAL" -lt 1 ] || [ "$PORT_VAL" -gt 65535 ]; then
+            echo "::error::VPS_PORT должен быть числом от 1 до 65535."
+            exit 1
+          fi
+
+          TMP_KEY=$(mktemp)
+          trap 'rm -f "$TMP_KEY"' EXIT
+          printf '%s\n' "$VPS_SSH_KEY" | tr -d '\r' > "$TMP_KEY"
+          chmod 600 "$TMP_KEY"
+
+          if ! ssh-keygen -y -P "" -f "$TMP_KEY" >/dev/null 2>&1; then
+            echo "::error::VPS_SSH_KEY должен быть валидным незашифрованным ПРИВАТНЫМ ключом (-----BEGIN OPENSSH PRIVATE KEY-----), а не .pub ключом."
+            exit 1
+          fi
+          echo "✅ Deploy secrets validated."
 
       - name: Deploy via SSH
-        uses: appleboy/ssh-action@v1.0.3
-        with:
-          host:     ${{ secrets.VPS_HOST }}
-          username: ${{ secrets.VPS_USER }}
-          key:      ${{ secrets.VPS_SSH_KEY }}
-          port:     ${{ secrets.VPS_PORT || 22 }}
-          command_timeout: 8m
-          script_stop: true
-          script: |
-            set -e
-            echo "📁 Переходим в папку проекта..."
-            cd ~/apps/bot-univer
+        timeout-minutes: 15
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST_KEY: ${{ secrets.VPS_HOST_KEY }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild || false }}
+        run: |
+          set -euo pipefail
+          HOST_VAL=$(printf '%s' "$VPS_HOST" | tr -d '[:space:]')
+          USER_VAL=$(printf '%s' "$VPS_USER" | tr -d '[:space:]')
+          PORT_VAL=$(printf '%s' "$VPS_PORT" | tr -d '[:space:]')
+          if [ "${FORCE_REBUILD:-false}" = "true" ]; then
+            FORCE_VAL="true"
+          else
+            FORCE_VAL="false"
+          fi
+
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          trap 'rm -f ~/.ssh/deploy_key ~/.ssh/known_hosts' EXIT
+
+          printf '%s\n' "$VPS_SSH_KEY" | tr -d '\r' > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+
+          if [ -n "${VPS_HOST_KEY:-}" ]; then
+            printf '%s\n' "$VPS_HOST_KEY" | tr -d '\r' > ~/.ssh/known_hosts
+            chmod 600 ~/.ssh/known_hosts
+            STRICT_HOST_KEY="yes"
+          else
+            STRICT_HOST_KEY="accept-new"
+          fi
+
+          ssh -i ~/.ssh/deploy_key -p "$PORT_VAL" \
+            -o IdentitiesOnly=yes \
+            -o BatchMode=yes \
+            -o PreferredAuthentications=publickey \
+            -o PubkeyAuthentication=yes \
+            -o ConnectTimeout=20 \
+            -o ServerAliveInterval=30 \
+            -o ServerAliveCountMax=30 \
+            -o StrictHostKeyChecking="$STRICT_HOST_KEY" \
+            "${USER_VAL}@${HOST_VAL}" "bash -s -- ${FORCE_VAL}" <<'REMOTE_EOF'
+          set -euo pipefail
+          FORCE_REBUILD="${1:-false}"
+          mkdir -p ~/apps
+          FRESH_CLONE=false
+          if [ ! -d ~/apps/bot-univer/.git ]; then
+            echo "⬇️ Клонируем репозиторий в ~/apps/bot-univer..."
+            git clone https://github.com/notanotherworld/StudMatch.git ~/apps/bot-univer
+            FRESH_CLONE=true
+          fi
+          echo "📁 Переходим в папку проекта..."
+          cd ~/apps/bot-univer
+          if [ "$FRESH_CLONE" = "true" ]; then
+            PREV_COMMIT=""
+          else
             PREV_COMMIT=$(git rev-parse HEAD 2>/dev/null || echo "")
-            git remote set-url origin https://github.com/notanotherworld/StudMatch.git 2>/dev/null || true
-            git fetch origin main
-            git reset --hard origin/main
-            NEW_COMMIT=$(git rev-parse HEAD 2>/dev/null || echo "")
-            bash ./deploy.sh "$PREV_COMMIT" "$NEW_COMMIT"
+          fi
+          git remote set-url origin https://github.com/notanotherworld/StudMatch.git 2>/dev/null || true
+          git fetch origin main
+          git reset --hard origin/main
+          NEW_COMMIT=$(git rev-parse HEAD 2>/dev/null || echo "")
+          bash ./deploy.sh "$PREV_COMMIT" "$NEW_COMMIT" "$FORCE_REBUILD"
+          REMOTE_EOF
 
       - name: Notify Telegram (success)
         if: success()
@@ -70,10 +157,12 @@ jobs:
           SHA: ${{ github.sha }}
           ACTOR: ${{ github.actor }}
         run: |
-          if [ -n "$BOT_TOKEN" ] && [ -n "$CHAT_ID" ]; then
-            curl -s --connect-timeout 5 --max-time 10 -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
-              -H "Content-Type: application/json" \
-              -d "{\"chat_id\": \"${CHAT_ID}\", \"text\": \"⚡ Деплой завершён за секунды!\n\n📦 Коммит: ${SHA:0:7}\n👤 Автор: ${ACTOR}\"}"
+          if [ -n "${BOT_TOKEN:-}" ] && [ -n "${CHAT_ID:-}" ]; then
+            MSG=$'⚡ Деплой завершён!\n\n📦 Коммит: '"${SHA:0:7}"$'\n👤 Автор: '"${ACTOR}"
+            curl -fsS --connect-timeout 5 --max-time 10 -X POST \
+              "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
+              --data-urlencode "chat_id=${CHAT_ID}" \
+              --data-urlencode "text=${MSG}" >/dev/null
           fi
 
       - name: Notify Telegram (failure)
@@ -87,8 +176,10 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           REPO: ${{ github.repository }}
         run: |
-          if [ -n "$BOT_TOKEN" ] && [ -n "$CHAT_ID" ]; then
-            curl -s --connect-timeout 5 --max-time 10 -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
-              -H "Content-Type: application/json" \
-              -d "{\"chat_id\": \"${CHAT_ID}\", \"text\": \"❌ Ошибка деплоя!\n\n📦 Коммит: ${SHA:0:7}\n👤 Автор: ${ACTOR}\n🔗 https://github.com/${REPO}/actions/runs/${RUN_ID}\"}"
+          if [ -n "${BOT_TOKEN:-}" ] && [ -n "${CHAT_ID:-}" ]; then
+            MSG=$'❌ Ошибка деплоя!\n\n📦 Коммит: '"${SHA:0:7}"$'\n👤 Автор: '"${ACTOR}"$'\n🔗 https://github.com/'"${REPO}"$'/actions/runs/'"${RUN_ID}"
+            curl -fsS --connect-timeout 5 --max-time 10 -X POST \
+              "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
+              --data-urlencode "chat_id=${CHAT_ID}" \
+              --data-urlencode "text=${MSG}" >/dev/null
           fi
