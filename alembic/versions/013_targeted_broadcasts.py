@@ -13,12 +13,17 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.add_column("broadcast_logs", sa.Column("target_filters", sa.Text(), nullable=True))
-    op.add_column("broadcast_logs", sa.Column("photo_url", sa.String(length=300), nullable=True))
-    op.add_column("broadcast_logs", sa.Column("button_text", sa.String(length=100), nullable=True))
-    op.add_column("broadcast_logs", sa.Column("button_url", sa.String(length=500), nullable=True))
-    op.add_column("broadcast_logs", sa.Column("scheduled_at", sa.DateTime(timezone=True), nullable=True))
-    op.add_column("broadcast_logs", sa.Column("status", sa.String(length=20), nullable=False, server_default="completed"))
+    existing_cols = {c["name"] for c in sa.inspect(op.get_bind()).get_columns("broadcast_logs")}
+    for col in [
+        sa.Column("target_filters", sa.Text(), nullable=True),
+        sa.Column("photo_url", sa.String(length=300), nullable=True),
+        sa.Column("button_text", sa.String(length=100), nullable=True),
+        sa.Column("button_url", sa.String(length=500), nullable=True),
+        sa.Column("scheduled_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("status", sa.String(length=20), nullable=False, server_default="completed"),
+    ]:
+        if col.name not in existing_cols:
+            op.add_column("broadcast_logs", col)
 
 
 def downgrade() -> None:

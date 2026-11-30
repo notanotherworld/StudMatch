@@ -66,6 +66,12 @@ services:
         condition: service_started
     volumes:
       - .:/app
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/admin/login"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 15s
 
   # ── Telegram Bot ───────────────────────────────────────────
   bot:
@@ -82,7 +88,7 @@ services:
       redis:
         condition: service_healthy
       web:
-        condition: service_started
+        condition: service_healthy
     volumes:
       - .:/app
 

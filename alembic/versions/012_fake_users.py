@@ -13,8 +13,13 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.add_column("users", sa.Column("is_fake", sa.Boolean(), nullable=False, server_default="false"))
-    op.add_column("users", sa.Column("auto_match_mode", sa.String(length=20), nullable=True, server_default="instant"))
+    existing_cols = {c["name"] for c in sa.inspect(op.get_bind()).get_columns("users")}
+    for col in [
+        sa.Column("is_fake", sa.Boolean(), nullable=False, server_default="false"),
+        sa.Column("auto_match_mode", sa.String(length=20), nullable=True, server_default="instant"),
+    ]:
+        if col.name not in existing_cols:
+            op.add_column("users", col)
 
 
 def downgrade() -> None:

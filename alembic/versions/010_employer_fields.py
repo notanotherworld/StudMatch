@@ -13,10 +13,15 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.add_column("employers", sa.Column("company_description", sa.Text(), nullable=True))
-    op.add_column("employers", sa.Column("vacancies_description", sa.Text(), nullable=True))
-    op.add_column("employers", sa.Column("tg_contact", sa.String(length=100), nullable=True))
-    op.add_column("employers", sa.Column("website", sa.String(length=200), nullable=True))
+    existing_cols = {c["name"] for c in sa.inspect(op.get_bind()).get_columns("employers")}
+    for col in [
+        sa.Column("company_description", sa.Text(), nullable=True),
+        sa.Column("vacancies_description", sa.Text(), nullable=True),
+        sa.Column("tg_contact", sa.String(length=100), nullable=True),
+        sa.Column("website", sa.String(length=200), nullable=True),
+    ]:
+        if col.name not in existing_cols:
+            op.add_column("employers", col)
 
 
 def downgrade() -> None:

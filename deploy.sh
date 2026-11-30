@@ -70,7 +70,8 @@ echo "🩺 Ждём запуска веб-сервиса (127.0.0.1:8000)..."
 HEALTHY=false
 STATUS="000"
 for i in $(seq 1 30); do
-  STATUS=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 3 --max-time 5 http://127.0.0.1:8000/admin/login || echo "000")
+  STATUS=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 3 --max-time 5 http://127.0.0.1:8000/admin/login || true)
+  STATUS="${STATUS:-000}"
   if [ "$STATUS" = "200" ] || [ "$STATUS" = "302" ]; then
     HEALTHY=true
     break
