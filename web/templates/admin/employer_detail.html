@@ -115,6 +115,141 @@
       </form>
     </div>
 
+    <!-- Тариф и квоты HR -->
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:8px;">
+        <div style="font-size:16px;font-weight:700;">💎 Тариф и квоты HR</div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <span class="badge {% if effective_quotas.is_tariff_expired %}badge-danger{% else %}badge-purple{% endif %}">
+            {{ effective_quotas.tariff_name|upper }}{% if effective_quotas.is_tariff_expired %} (истёк){% endif %}
+          </span>
+          <span style="font-size:12px;color:var(--muted);" class="mono">
+            Вакансии: {{ vacancy_quota.used }}/{{ vacancy_quota.limit }} · Лайки: {{ likes_quota.used }}/{{ likes_quota.limit }}
+          </span>
+        </div>
+      </div>
+
+      <form method="POST" action="/admin/employers/{{ employer.id }}/tariff">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token or request.state.csrf_token or '' }}">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(160px, 1fr));gap:12px;">
+          <div class="form-group" style="margin-bottom:0;">
+            <label>Тариф</label>
+            <input type="text" name="tariff_name" value="{{ employer.tariff_name or 'free' }}" list="tariffPresets" required>
+            <datalist id="tariffPresets">
+              <option value="free">
+              <option value="start">
+              <option value="pro">
+              <option value="business">
+            </datalist>
+          </div>
+          <div class="form-group" style="margin-bottom:0;">
+            <label>Макс. активных вакансий</label>
+            <input type="number" name="max_active_vacancies" value="{{ employer.max_active_vacancies if employer.max_active_vacancies is not none else 3 }}" min="0" max="100000" required>
+          </div>
+          <div class="form-group" style="margin-bottom:0;">
+            <label>Лайков HR в день</label>
+            <input type="number" name="daily_likes_limit" value="{{ employer.daily_likes_limit if employer.daily_likes_limit is not none else 30 }}" min="0" max="100000" required>
+          </div>
+          <div class="form-group" style="margin-bottom:0;">
+            <label>Действует до</label>
+            <input type="date" name="tariff_until" value="{{ tariff_until_input }}">
+          </div>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;flex-wrap:wrap;gap:8px;">
+          <small style="color:var(--muted);font-size:11px;">
+            Оставьте дату пустой для бессрочного тарифа. По истечении квоты вернутся к системным дефолтам.
+          </small>
+          <button type="submit" class="btn btn-primary btn-sm">💾 Сохранить тариф</button>
+        </div>
+      </form>
+    </div>
+
+    <!-- Инвайт-ссылки для Telegram-рекрутеров -->
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:8px;">
+        <div style="font-size:16px;font-weight:700;">🔗 Инвайт-ссылки для рекрутеров (/start hr_...)</div>
+        <span style="font-size:12px;color:var(--muted);">Бот: @{{ bot_username }}</span>
+      </div>
+
+      <form method="POST" action="/admin/employers/{{ employer.id }}/invites" style="display:grid;grid-template-columns:1fr 1fr auto;gap:12px;align-items:end;margin-bottom:16px;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token or request.state.csrf_token or '' }}">
+        <div class="form-group" style="margin-bottom:0;">
+          <label>Макс. использований</label>
+          <input type="number" name="max_uses" value="1" min="1" max="1000" required>
+        </div>
+        <div class="form-group" style="margin-bottom:0;">
+          <label>Срок действия (часов)</label>
+          <input type="number" name="expires_hours" value="72" min="1" max="8760" required>
+        </div>
+        <button type="submit" class="btn btn-primary btn-sm">➕ Создать инвайт</button>
+      </form>
+
+      {% if invite_rows %}
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        {% for row in invite_rows %}
+        <div style="padding:10px 12px;background:var(--surface2);border:1px solid var(--border);border-radius:8px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+          <div style="min-width:200px;flex:1;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+              <code class="mono" style="font-size:12px;color:var(--accent2);">{{ row.start_cmd }}</code>
+              {% if row.is_expired %}
+                <span class="badge badge-danger" style="font-size:10px;">Истекла</span>
+              {% elif row.is_exhausted %}
+                <span class="badge badge-warning" style="font-size:10px;">Исчерпана</span>
+              {% else %}
+                <span class="badge badge-success" style="font-size:10px;">Активна</span>
+              {% endif %}
+              <span style="font-size:11px;color:var(--muted);" class="mono">{{ row.uses_count }}/{{ row.max_uses }} исп.</span>
+            </div>
+            <div style="font-size:11px;color:var(--muted);word-break:break-all;">
+              <a href="{{ row.deep_link }}" target="_blank" rel="noopener noreferrer" style="color:var(--accent2);text-decoration:none;">{{ row.deep_link }}</a>
+              {% if row.expires_at %} · до {{ row.expires_at.strftime('%d.%m.%Y %H:%M') }} UTC{% endif %}
+            </div>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" data-copy="{{ row.deep_link }}" onclick="copyInviteValue(this)">📋 Копировать</button>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <div style="font-size:13px;color:var(--muted);text-align:center;padding:12px;background:var(--surface2);border-radius:8px;">
+        Инвайт-ссылки ещё не создавались
+      </div>
+      {% endif %}
+    </div>
+
+    <!-- Привязанные рекрутеры -->
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+        <div style="font-size:16px;font-weight:700;">👥 Привязанные рекрутеры ({{ recruiters|length }})</div>
+      </div>
+
+      {% if recruiters %}
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        {% for rec in recruiters %}
+        <div style="padding:10px 12px;background:var(--surface2);border:1px solid var(--border);border-radius:8px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+          <div>
+            <div style="font-weight:600;font-size:14px;">
+              {{ rec.display_name }}
+              <span class="badge badge-purple" style="font-size:10px;margin-left:6px;">{{ rec.role }}</span>
+            </div>
+            <div style="font-size:12px;color:var(--muted);margin-top:2px;" class="mono">
+              {% if rec.user and rec.user.tg_username %}@{{ rec.user.tg_username }} · {% endif %}TG #{{ rec.tg_user_id }} · via {{ rec.linked_via }}
+            </div>
+          </div>
+          <form method="POST" action="/admin/employers/{{ employer.id }}/recruiters/revoke" style="margin:0;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token or request.state.csrf_token or '' }}">
+            <input type="hidden" name="recruiter_id" value="{{ rec.id }}">
+            <button type="submit" class="btn btn-danger btn-sm">🚫 Отозвать</button>
+          </form>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <div style="font-size:13px;color:var(--muted);text-align:center;padding:12px;background:var(--surface2);border-radius:8px;">
+        Нет активных привязанных рекрутеров
+      </div>
+      {% endif %}
+    </div>
+
     <!-- Выданные анкеты -->
     <div>
       <div style="font-size:16px;font-weight:700;margin-bottom:14px;">
@@ -129,6 +264,7 @@
               <tr>
                 <th>Студент</th>
                 <th>Направление</th>
+                <th>Источник</th>
                 <th>Рейтинг</th>
                 <th>Пометка</th>
                 <th>Выдано</th>
@@ -150,6 +286,13 @@
                   {% else %}—{% endif %}
                 </td>
                 <td style="font-size:13px;">{{ p.major if p else '—' }}</td>
+                <td>
+                  {% if access.source == 'vacancy_match' %}
+                    <span class="badge badge-purple" style="font-size:10px;">Мэтч вакансии</span>
+                  {% else %}
+                    <span class="badge badge-success" style="font-size:10px;">Выдан админом</span>
+                  {% endif %}
+                </td>
                 <td>
                   <strong style="color:var(--accent2);" class="mono">{{ p.rating_score|int if p else 0 }}</strong>
                 </td>
@@ -284,6 +427,18 @@ function toggleEditForm() {
   } else {
     form.style.display = 'none';
     view.style.display = 'block';
+  }
+}
+
+function copyInviteValue(btn) {
+  const val = btn.getAttribute('data-copy') || '';
+  if (!val) return;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(val).then(() => {
+      const orig = btn.textContent;
+      btn.textContent = '✅ Скопировано';
+      setTimeout(() => { btn.textContent = orig; }, 1500);
+    });
   }
 }
 </script>

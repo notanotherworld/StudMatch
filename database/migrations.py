@@ -391,36 +391,254 @@ MIGRATION_STATEMENTS = [
     ON matches (LEAST(user1_id, user2_id), GREATEST(user1_id, user2_id), project_id)
     WHERE project_id IS NOT NULL;
     """,
-    """
-    CREATE UNIQUE INDEX IF NOT EXISTS uq_employer_profile_access_pair
-    ON employer_profile_access (employer_id, profile_id);
-    """,
     # 033_multi_bot_source_bot_id (идентификатор зеркала-бота, через который пришёл пользователь)
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS source_bot_id BIGINT;",
     "CREATE INDEX IF NOT EXISTS idx_users_source_bot_id ON users (source_bot_id);",
+    # 034_hr_vacancies_matching (тарифы HR, рекрутеры, инвайты, вакансии, свайпы, мэтчи, чат, жалобы)
+    "ALTER TABLE employers ADD COLUMN IF NOT EXISTS max_active_vacancies INTEGER NOT NULL DEFAULT 3;",
+    "ALTER TABLE employers ADD COLUMN IF NOT EXISTS daily_likes_limit INTEGER NOT NULL DEFAULT 30;",
+    "ALTER TABLE employers ADD COLUMN IF NOT EXISTS tariff_name VARCHAR(30) NOT NULL DEFAULT 'free';",
+    "ALTER TABLE employers ADD COLUMN IF NOT EXISTS tariff_until TIMESTAMP WITH TIME ZONE;",
+    "ALTER TABLE employers ADD COLUMN IF NOT EXISTS logo_url VARCHAR(300);",
+    """
+    DO $$ BEGIN
+        CREATE TYPE reportstatus AS ENUM ('pending', 'resolved', 'dismissed');
+    EXCEPTION WHEN duplicate_object THEN null;
+    END $$;
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS employer_recruiters (
+        id UUID PRIMARY KEY,
+        employer_id INTEGER NOT NULL REFERENCES employers(id) ON DELETE CASCADE,
+        tg_user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        display_name VARCHAR(100) NOT NULL,
+        role VARCHAR(30) NOT NULL DEFAULT 'recruiter',
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        linked_via VARCHAR(20) NOT NULL DEFAULT 'invite',
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT now(),
+        CONSTRAINT uq_employer_recruiter_pair UNIQUE (employer_id, tg_user_id)
+    );
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_employer_recruiters_employer_id ON employer_recruiters (employer_id);",
+    "CREATE INDEX IF NOT EXISTS idx_employer_recruiters_tg_user_id ON employer_recruiters (tg_user_id);",
+    """
+    CREATE TABLE IF NOT EXISTS employer_invite_tokens (
+        id UUID PRIMARY KEY,
+        employer_id INTEGER NOT NULL REFERENCES employers(id) ON DELETE CASCADE,
+        token VARCHAR(64) NOT NULL UNIQUE,
+        created_by_admin_id INTEGER REFERENCES admins(id) ON DELETE SET NULL,
+        max_uses INTEGER NOT NULL DEFAULT 1,
+        uses_count INTEGER NOT NULL DEFAULT 0,
+        expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT now()
+    );
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_employer_invite_tokens_employer_id ON employer_invite_tokens (employer_id);",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_employer_invite_tokens_token ON employer_invite_tokens (token);",
+    """
+    CREATE TABLE IF NOT EXISTS vacancies (
+        id UUID PRIMARY KEY,
+        employer_id INTEGER NOT NULL REFERENCES employers(id) ON DELETE CASCADE,
+        responsible_recruiter_id UUID REFERENCES employer_recruiters(id) ON DELETE SET NULL,
+        title VARCHAR(200) NOT NULL,
+        direction VARCHAR(50) NOT NULL DEFAULT 'it',
+        employment_type VARCHAR(30) NOT NULL DEFAULT 'internship',
+        work_format VARCHAR(30) NOT NULL DEFAULT 'remote',
+        city VARCHAR(100),
+        salary_min INTEGER,
+        salary_max INTEGER,
+        is_paid BOOLEAN NOT NULL DEFAULT TRUE,
+        salary_comment VARCHAR(120),
+        required_skills TEXT[] NOT NULL DEFAULT '{}',
+        target_min_year INTEGER,
+        target_max_year INTEGER,
+        short_pitch VARCHAR(300) NOT NULL,
+        description TEXT NOT NULL,
+        status VARCHAR(20) NOT NULL DEFAULT 'active',
+        moderation_note TEXT,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT now(),
+        updated_at TIMESTAMP WITH TIME ZONE DEFAULT now(),
+        published_at TIMESTAMP WITH TIME ZONE
+    );
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_vacancies_employer_id ON vacancies (employer_id);",
+    "CREATE INDEX IF NOT EXISTS idx_vacancies_status ON vacancies (status);",
+    "CREATE INDEX IF NOT EXISTS idx_vacancies_status_published ON vacancies (status, published_at);",
+    "CREATE INDEX IF NOT EXISTS idx_vacancies_employer_status ON vacancies (employer_id, status);",
+    "CREATE INDEX IF NOT EXISTS idx_vacancies_filters ON vacancies (direction, work_format, employment_type);",
+    """
+    CREATE TABLE IF NOT EXISTS vacancy_swipes (
+        id UUID PRIMARY KEY,
+        vacancy_id UUID NOT NULL REFERENCES vacancies(id) ON DELETE CASCADE,
+        employer_id INTEGER NOT NULL REFERENCES employers(id) ON DELETE CASCADE,
+        candidate_user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        actor_side VARCHAR(15) NOT NULL,
+        actor_recruiter_id UUID REFERENCES employer_recruiters(id) ON DELETE SET NULL,
+        action VARCHAR(15) NOT NULL,
+        comment VARCHAR(300),
+        is_response_to_incoming BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT now(),
+        CONSTRAINT uq_vacancy_swipe_side UNIQUE (vacancy_id, candidate_user_id, actor_side)
+    );
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_vswipe_vacancy_id ON vacancy_swipes (vacancy_id);",
+    "CREATE INDEX IF NOT EXISTS idx_vswipe_employer_id ON vacancy_swipes (employer_id);",
+    "CREATE INDEX IF NOT EXISTS idx_vswipe_candidate_user_id ON vacancy_swipes (candidate_user_id);",
+    "CREATE INDEX IF NOT EXISTS idx_vswipe_hr_quota ON vacancy_swipes (employer_id, actor_side, action, created_at);",
+    "CREATE INDEX IF NOT EXISTS idx_vswipe_cand_quota ON vacancy_swipes (candidate_user_id, actor_side, action, is_response_to_incoming, created_at);",
+    "CREATE INDEX IF NOT EXISTS idx_vswipe_incoming_hr ON vacancy_swipes (vacancy_id, actor_side, action, created_at);",
+    "CREATE INDEX IF NOT EXISTS idx_vswipe_incoming_cand ON vacancy_swipes (candidate_user_id, actor_side, action, created_at);",
+    """
+    CREATE TABLE IF NOT EXISTS vacancy_matches (
+        id UUID PRIMARY KEY,
+        vacancy_id UUID NOT NULL REFERENCES vacancies(id) ON DELETE CASCADE,
+        employer_id INTEGER NOT NULL REFERENCES employers(id) ON DELETE CASCADE,
+        candidate_user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        candidate_tg_approved BOOLEAN NOT NULL DEFAULT FALSE,
+        hr_tg_approved BOOLEAN NOT NULL DEFAULT FALSE,
+        tg_unlocked_at TIMESTAMP WITH TIME ZONE,
+        status VARCHAR(20) NOT NULL DEFAULT 'active',
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT now(),
+        CONSTRAINT uq_vacancy_match_pair UNIQUE (vacancy_id, candidate_user_id)
+    );
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_vmatch_vacancy_id ON vacancy_matches (vacancy_id);",
+    "CREATE INDEX IF NOT EXISTS idx_vmatch_employer_id ON vacancy_matches (employer_id);",
+    "CREATE INDEX IF NOT EXISTS idx_vmatch_candidate_user_id ON vacancy_matches (candidate_user_id);",
+    "CREATE INDEX IF NOT EXISTS idx_vmatch_emp_created ON vacancy_matches (employer_id, created_at);",
+    "CREATE INDEX IF NOT EXISTS idx_vmatch_cand_created ON vacancy_matches (candidate_user_id, created_at);",
+    """
+    CREATE TABLE IF NOT EXISTS vacancy_chat_messages (
+        id UUID PRIMARY KEY,
+        match_id UUID NOT NULL REFERENCES vacancy_matches(id) ON DELETE CASCADE,
+        sender_side VARCHAR(15) NOT NULL,
+        sender_user_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
+        sender_recruiter_id UUID REFERENCES employer_recruiters(id) ON DELETE SET NULL,
+        sender_name VARCHAR(100),
+        text TEXT NOT NULL,
+        msg_type VARCHAR(20) NOT NULL DEFAULT 'text',
+        is_read_by_candidate BOOLEAN NOT NULL DEFAULT FALSE,
+        is_read_by_hr BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT now()
+    );
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_vchat_match_id ON vacancy_chat_messages (match_id);",
+    "CREATE INDEX IF NOT EXISTS idx_vchat_match_created ON vacancy_chat_messages (match_id, created_at);",
+    """
+    CREATE TABLE IF NOT EXISTS vacancy_reports (
+        id UUID PRIMARY KEY,
+        vacancy_id UUID NOT NULL REFERENCES vacancies(id) ON DELETE CASCADE,
+        reporter_user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        reason VARCHAR(500) NOT NULL,
+        status reportstatus NOT NULL DEFAULT 'pending',
+        resolved_by INTEGER REFERENCES admins(id) ON DELETE SET NULL,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT now(),
+        CONSTRAINT uq_vacancy_report_pair UNIQUE (vacancy_id, reporter_user_id)
+    );
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_vreport_vacancy_id ON vacancy_reports (vacancy_id);",
+    "CREATE INDEX IF NOT EXISTS idx_vreport_reporter_user_id ON vacancy_reports (reporter_user_id);",
+    "CREATE INDEX IF NOT EXISTS idx_vreport_status ON vacancy_reports (status);",
+    "ALTER TABLE employer_profile_access ADD COLUMN IF NOT EXISTS vacancy_id UUID REFERENCES vacancies(id) ON DELETE SET NULL;",
+    "ALTER TABLE employer_profile_access ADD COLUMN IF NOT EXISTS vacancy_match_id UUID REFERENCES vacancy_matches(id) ON DELETE SET NULL;",
+    "ALTER TABLE employer_profile_access ADD COLUMN IF NOT EXISTS source VARCHAR(20) NOT NULL DEFAULT 'admin_grant';",
+    "CREATE INDEX IF NOT EXISTS idx_epa_vacancy_id ON employer_profile_access (vacancy_id);",
+    "CREATE INDEX IF NOT EXISTS idx_epa_vacancy_match_id ON employer_profile_access (vacancy_match_id);",
+    "ALTER TABLE employer_profile_access DROP CONSTRAINT IF EXISTS uq_employer_profile_access_pair;",
+    "DROP INDEX IF EXISTS uq_employer_profile_access_pair;",
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_epa_legacy_pair
+    ON employer_profile_access (employer_id, profile_id)
+    WHERE vacancy_id IS NULL;
+    """,
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_epa_vacancy_pair
+    ON employer_profile_access (employer_id, profile_id, vacancy_id)
+    WHERE vacancy_id IS NOT NULL;
+    """,
+    """
+    INSERT INTO system_settings (key, value, description)
+    VALUES ('vacancies_premoderation', 'false', 'Включить обязательную премодерацию новых и изменённых вакансий HR')
+    ON CONFLICT (key) DO NOTHING;
+    """,
+    """
+    INSERT INTO system_settings (key, value, description)
+    VALUES ('default_hr_max_active_vacancies', '3', 'Лимит активных вакансий компании по умолчанию (или после истечения тарифа)')
+    ON CONFLICT (key) DO NOTHING;
+    """,
+    """
+    INSERT INTO system_settings (key, value, description)
+    VALUES ('default_hr_daily_likes_limit', '30', 'Дневной лимит исходящих лайков HR по умолчанию (или после истечения тарифа)')
+    ON CONFLICT (key) DO NOTHING;
+    """,
+    """
+    INSERT INTO system_settings (key, value, description)
+    VALUES ('student_daily_vacancy_likes_limit', '10', 'Дневной лимит исходящих откликов студента на вакансии (без Premium)')
+    ON CONFLICT (key) DO NOTHING;
+    """,
 ]
 
 ALEMBIC_SYNC_STATEMENT = """
     DO $$
     BEGIN
         IF EXISTS (SELECT FROM information_schema.tables WHERE table_name = 'alembic_version') THEN
-            ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(64);
-            UPDATE alembic_version SET version_num = '033_multi_bot_source_bot_id';
+            ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(128);
+            UPDATE alembic_version SET version_num = '034_hr_vacancies_matching';
         ELSE
-            CREATE TABLE alembic_version (version_num VARCHAR(64) NOT NULL, CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num));
-            INSERT INTO alembic_version (version_num) VALUES ('033_multi_bot_source_bot_id');
+            CREATE TABLE alembic_version (version_num VARCHAR(128) NOT NULL, CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num));
+            INSERT INTO alembic_version (version_num) VALUES ('034_hr_vacancies_matching');
         END IF;
     END $$;
 """
+
+
+def _format_sqlite_default(col) -> str:
+    """Форматирует DEFAULT-значение колонки для SQLite ALTER TABLE ADD COLUMN."""
+    import re
+    if col.server_default is not None and hasattr(col.server_default, "arg"):
+        arg = col.server_default.arg
+        if isinstance(arg, str):
+            s = arg.strip()
+            low = s.lower()
+            if low == "true":
+                return " DEFAULT 1"
+            if low == "false":
+                return " DEFAULT 0"
+            if s.startswith("'") and s.endswith("'") and len(s) >= 2:
+                return f" DEFAULT {s}"
+            if re.fullmatch(r"-?\d+(\.\d+)?", s):
+                return f" DEFAULT {s}"
+            if s.upper() in ("CURRENT_TIMESTAMP", "CURRENT_DATE", "CURRENT_TIME", "NULL"):
+                return f" DEFAULT {s.upper()}"
+            if "(" in s:
+                return ""
+            escaped = s.replace("'", "''")
+            return f" DEFAULT '{escaped}'"
+        if hasattr(arg, "text"):
+            t = str(arg.text).strip()
+            if not t or "(" in t:
+                return ""
+            return f" DEFAULT {t}"
+        return ""
+    if col.default is not None and hasattr(col.default, "arg") and not callable(col.default.arg):
+        val = col.default.arg
+        if isinstance(val, bool):
+            return f" DEFAULT {'1' if val else '0'}"
+        if isinstance(val, (int, float)):
+            return f" DEFAULT {val}"
+        if isinstance(val, str):
+            escaped = val.replace("'", "''")
+            return f" DEFAULT '{escaped}'"
+    return ""
 
 
 async def ensure_database_schema(engine: AsyncEngine) -> None:
     """Выполняет DDL-скрипты добавления новых колонок при старте без остановки приложения."""
     if engine.dialect.name == "sqlite":
         from database.models import Base, ShopItem, Admin, AdminRole
-        from database.session import AsyncSessionLocal
+        from sqlalchemy.ext.asyncio import async_sessionmaker, AsyncSession
         from sqlalchemy import select, update
-        import bcrypt
 
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
@@ -434,17 +652,7 @@ async def ensure_database_schema(engine: AsyncEngine) -> None:
                     for col in table.columns:
                         if col.name not in existing_cols:
                             col_type = col.type.compile(engine.dialect)
-                            default_clause = ""
-                            if col.server_default is not None and hasattr(col.server_default, "arg"):
-                                default_clause = f" DEFAULT {col.server_default.arg}"
-                            elif col.default is not None and hasattr(col.default, "arg") and not callable(col.default.arg):
-                                val = col.default.arg
-                                if isinstance(val, bool):
-                                    default_clause = f" DEFAULT {'1' if val else '0'}"
-                                elif isinstance(val, (int, float)):
-                                    default_clause = f" DEFAULT {val}"
-                                elif isinstance(val, str):
-                                    default_clause = f" DEFAULT '{val}'"
+                            default_clause = _format_sqlite_default(col)
                             sql = f"ALTER TABLE {table_name} ADD COLUMN {col.name} {col_type}{default_clause}"
                             try:
                                 sync_conn.exec_driver_sql(sql)
@@ -455,18 +663,74 @@ async def ensure_database_schema(engine: AsyncEngine) -> None:
             await conn.run_sync(sync_sqlite_columns)
 
             def create_sqlite_indexes(sync_conn):
-                try:
-                    sync_conn.exec_driver_sql(
+                index_ddls = [
+                    (
                         "CREATE UNIQUE INDEX IF NOT EXISTS uq_econ_tx_onboarding "
                         "ON economy_transactions (user_id, reference_id) "
                         "WHERE tx_type IN ('onboarding', 'referral');"
-                    )
+                    ),
+                    (
+                        "CREATE UNIQUE INDEX IF NOT EXISTS uq_epa_legacy_pair "
+                        "ON employer_profile_access (employer_id, profile_id) "
+                        "WHERE vacancy_id IS NULL;"
+                    ),
+                    (
+                        "CREATE UNIQUE INDEX IF NOT EXISTS uq_epa_vacancy_pair "
+                        "ON employer_profile_access (employer_id, profile_id, vacancy_id) "
+                        "WHERE vacancy_id IS NOT NULL;"
+                    ),
+                    "CREATE INDEX IF NOT EXISTS idx_epa_vacancy_id ON employer_profile_access (vacancy_id);",
+                    "CREATE INDEX IF NOT EXISTS idx_epa_vacancy_match_id ON employer_profile_access (vacancy_match_id);",
+                    "CREATE INDEX IF NOT EXISTS idx_employer_recruiters_employer_id ON employer_recruiters (employer_id);",
+                    "CREATE INDEX IF NOT EXISTS idx_employer_recruiters_tg_user_id ON employer_recruiters (tg_user_id);",
+                    "CREATE INDEX IF NOT EXISTS idx_employer_invite_tokens_employer_id ON employer_invite_tokens (employer_id);",
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_employer_invite_tokens_token ON employer_invite_tokens (token);",
+                    "CREATE INDEX IF NOT EXISTS idx_vacancies_status_published ON vacancies (status, published_at);",
+                    "CREATE INDEX IF NOT EXISTS idx_vacancies_employer_status ON vacancies (employer_id, status);",
+                    "CREATE INDEX IF NOT EXISTS idx_vacancies_filters ON vacancies (direction, work_format, employment_type);",
+                    "CREATE INDEX IF NOT EXISTS idx_vswipe_hr_quota ON vacancy_swipes (employer_id, actor_side, action, created_at);",
+                    "CREATE INDEX IF NOT EXISTS idx_vswipe_cand_quota ON vacancy_swipes (candidate_user_id, actor_side, action, is_response_to_incoming, created_at);",
+                    "CREATE INDEX IF NOT EXISTS idx_vswipe_incoming_hr ON vacancy_swipes (vacancy_id, actor_side, action, created_at);",
+                    "CREATE INDEX IF NOT EXISTS idx_vswipe_incoming_cand ON vacancy_swipes (candidate_user_id, actor_side, action, created_at);",
+                    "CREATE INDEX IF NOT EXISTS idx_vmatch_emp_created ON vacancy_matches (employer_id, created_at);",
+                    "CREATE INDEX IF NOT EXISTS idx_vmatch_cand_created ON vacancy_matches (candidate_user_id, created_at);",
+                    "CREATE INDEX IF NOT EXISTS idx_vchat_match_created ON vacancy_chat_messages (match_id, created_at);",
+                ]
+                try:
+                    sync_conn.exec_driver_sql("DROP INDEX IF EXISTS uq_employer_profile_access_pair;")
                 except Exception as e:
-                    logger.debug(f"SQLite unique index note: {e}")
+                    logger.debug(f"SQLite drop legacy index note: {e}")
+
+                for ddl in index_ddls:
+                    try:
+                        sync_conn.exec_driver_sql(ddl)
+                    except Exception as e:
+                        logger.debug(f"SQLite index note: {e}")
 
             await conn.run_sync(create_sqlite_indexes)
 
-        async with AsyncSessionLocal() as session:
+            def seed_sqlite_settings(sync_conn):
+                default_settings = [
+                    ("vacancies_premoderation", "false", "Включить обязательную премодерацию новых и изменённых вакансий HR"),
+                    ("default_hr_max_active_vacancies", "3", "Лимит активных вакансий компании по умолчанию (или после истечения тарифа)"),
+                    ("default_hr_daily_likes_limit", "30", "Дневной лимит исходящих лайков HR по умолчанию (или после истечения тарифа)"),
+                    ("student_daily_vacancy_likes_limit", "10", "Дневной лимит исходящих откликов студента на вакансии (без Premium)"),
+                ]
+                for key, val, desc in default_settings:
+                    sync_conn.exec_driver_sql(
+                        "INSERT OR IGNORE INTO system_settings (key, value, description) VALUES (?, ?, ?);",
+                        (key, val, desc),
+                    )
+
+            await conn.run_sync(seed_sqlite_settings)
+
+        local_session_factory = async_sessionmaker(
+            bind=engine,
+            class_=AsyncSession,
+            expire_on_commit=False,
+            autoflush=False,
+        )
+        async with local_session_factory() as session:
             # Посев каталога товаров
             items_count = (await session.execute(select(ShopItem))).scalars().first()
             if not items_count:

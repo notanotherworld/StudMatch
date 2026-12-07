@@ -7,13 +7,27 @@ from sqlalchemy import select, update, or_
 from sqlalchemy.orm import selectinload
 from typing import Optional
 from urllib.parse import quote_plus
+from datetime import datetime, timezone
 import html
 import logging
 import uuid
 
 from web.dependencies import get_db, get_current_admin, require_superadmin, hash_password, check_csrf, generate_csrf_token, validate_password_strength
 from web.routers.webapp import sanitize_portfolio_url
+from database.crud import _to_utc_aware
 from database.models import Employer, EmployerProfileAccess, Profile, User, University, EmployerRequest, UserPrivacy
+from database.vacancy_crud import (
+    create_invite_token,
+    list_employer_invites,
+    get_active_recruiters_for_employer,
+    revoke_recruiter_by_id,
+)
+from services.vacancy_matching import (
+    get_effective_employer_quotas,
+    get_employer_vacancy_quota_status,
+    get_hr_daily_likes_status,
+)
+from bot.config import settings as app_settings
 from web.utils.audit import log_admin_action
 
 logger = logging.getLogger(__name__)
@@ -161,7 +175,7 @@ async def employer_detail(
     )
     employer = result.scalar_one_or_none()
     if not employer:
-        return RedirectResponse("/admin/employers")
+        return RedirectResponse("/admin/employers", status_code=302)
 
     # Получаем список вузов для фильтра
     unis_res = await db.execute(select(University).where(University.is_active == True).order_by(University.name))
@@ -200,8 +214,12 @@ async def employer_detail(
     if year:
         conditions.append(Profile.year == year)
 
-    # Исключаем анкеты, к которым уже выдан доступ этому работодателю
-    already_granted_profile_ids = [acc.profile_id for acc in employer.profile_accesses if acc.profile_id]
+    # Исключаем анкеты, к которым уже выдан legacy-доступ этому работодателю (vacancy_id IS NULL)
+    already_granted_profile_ids = [
+        acc.profile_id
+        for acc in employer.profile_accesses
+        if acc.profile_id and acc.vacancy_id is None
+    ]
     if already_granted_profile_ids:
         conditions.append(~Profile.id.in_(already_granted_profile_ids))
 
@@ -221,6 +239,38 @@ async def employer_detail(
         )
         search_profiles = search_result.scalars().all()
 
+    invites = await list_employer_invites(db, employer_id)
+    recruiters = await get_active_recruiters_for_employer(db, employer_id)
+    effective_quotas = await get_effective_employer_quotas(employer)
+    vacancy_quota = await get_employer_vacancy_quota_status(db, employer)
+    likes_quota = await get_hr_daily_likes_status(db, employer)
+
+    now_utc = datetime.now(timezone.utc)
+    bot_username = (getattr(app_settings, "BOT_USERNAME", "") or "edudating_bot").strip().lstrip("@")
+    invite_rows = []
+    for inv in invites:
+        exp_utc = _to_utc_aware(inv.expires_at)
+        is_expired = bool(exp_utc is not None and exp_utc <= now_utc)
+        is_exhausted = bool(inv.uses_count >= inv.max_uses or not inv.is_active)
+        invite_rows.append(
+            {
+                "id": inv.id,
+                "token": inv.token,
+                "max_uses": inv.max_uses,
+                "uses_count": inv.uses_count,
+                "expires_at": exp_utc,
+                "is_active": inv.is_active,
+                "is_expired": is_expired,
+                "is_exhausted": is_exhausted,
+                "start_cmd": f"/start hr_{inv.token}",
+                "deep_link": f"https://t.me/{bot_username}?start=hr_{inv.token}",
+                "created_at": _to_utc_aware(inv.created_at),
+            }
+        )
+
+    tariff_until_dt = _to_utc_aware(employer.tariff_until)
+    tariff_until_input = tariff_until_dt.strftime("%Y-%m-%d") if tariff_until_dt else ""
+
     token_str = generate_csrf_token(request.cookies.get("admin_token", ""))
 
     return templates.TemplateResponse(
@@ -234,6 +284,13 @@ async def employer_detail(
             "year": year,
             "universities": universities,
             "search_profiles": search_profiles,
+            "invite_rows": invite_rows,
+            "recruiters": recruiters,
+            "bot_username": bot_username,
+            "effective_quotas": effective_quotas,
+            "vacancy_quota": vacancy_quota,
+            "likes_quota": likes_quota,
+            "tariff_until_input": tariff_until_input,
             "csrf_token": token_str,
             "error_msg": error,
             "success_msg": success,
@@ -324,11 +381,12 @@ async def grant_access(
                 status_code=302,
             )
 
-        # Проверяем, существует ли уже доступ
+        # Проверяем, существует ли уже legacy-доступ (vacancy_id IS NULL)
         existing = await db.scalar(
             select(EmployerProfileAccess).where(
                 EmployerProfileAccess.employer_id == employer_id,
                 EmployerProfileAccess.profile_id == profile_uuid,
+                EmployerProfileAccess.vacancy_id.is_(None),
             )
         )
         if existing:
@@ -341,6 +399,8 @@ async def grant_access(
             id=uuid.uuid4(),
             employer_id=employer_id,
             profile_id=profile_uuid,
+            vacancy_id=None,
+            source="admin_grant",
             granted_by=admin.id,
             note=note.strip() or None,
         )
@@ -443,3 +503,162 @@ async def update_employer_request_status(
         )
 
     return RedirectResponse("/admin/employers?success=Статус+заявки+обновлен", status_code=302)
+
+
+@router.post("/employers/{employer_id}/tariff", dependencies=[Depends(check_csrf)])
+async def update_employer_tariff(
+    employer_id: int,
+    tariff_name: str = Form(default="free"),
+    max_active_vacancies: int = Form(default=3),
+    daily_likes_limit: int = Form(default=30),
+    tariff_until: Optional[str] = Form(default=None),
+    admin=Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    employer = await db.scalar(select(Employer).where(Employer.id == employer_id))
+    if not employer:
+        return RedirectResponse("/admin/employers", status_code=302)
+
+    clean_tariff = (tariff_name or "free").strip()[:30] or "free"
+    clean_vac_limit = min(100_000, max(0, int(max_active_vacancies)))
+    clean_likes_limit = min(100_000, max(0, int(daily_likes_limit)))
+
+    parsed_until: Optional[datetime] = None
+    raw_until = (tariff_until or "").strip()
+    if raw_until:
+        try:
+            if len(raw_until) == 10:
+                parsed_until = datetime.strptime(raw_until, "%Y-%m-%d").replace(
+                    hour=23, minute=59, second=59, tzinfo=timezone.utc
+                )
+            else:
+                parsed_until = _to_utc_aware(datetime.fromisoformat(raw_until))
+        except ValueError:
+            return RedirectResponse(
+                f"/admin/employers/{employer_id}?error={quote_plus('Некорректный формат даты тарифа')}",
+                status_code=302,
+            )
+
+    employer.tariff_name = clean_tariff
+    employer.max_active_vacancies = clean_vac_limit
+    employer.daily_likes_limit = clean_likes_limit
+    employer.tariff_until = parsed_until
+    await db.commit()
+
+    until_label = parsed_until.strftime("%Y-%m-%d") if parsed_until else "бессрочно"
+    await log_admin_action(
+        db=db,
+        admin=admin,
+        action="update_employer_tariff",
+        target_type="employer",
+        target_id=str(employer_id),
+        details=(
+            f"Обновлён тариф работодателя #{employer_id} «{employer.company_name}»: "
+            f"tariff={clean_tariff}, max_vac={clean_vac_limit}, daily_likes={clean_likes_limit}, until={until_label}"
+        ),
+    )
+
+    return RedirectResponse(
+        f"/admin/employers/{employer_id}?success={quote_plus('Тариф и квоты обновлены')}",
+        status_code=302,
+    )
+
+
+@router.post("/employers/{employer_id}/invites", dependencies=[Depends(check_csrf)])
+async def create_employer_invite(
+    employer_id: int,
+    max_uses: int = Form(default=1),
+    expires_hours: Optional[int] = Form(default=None),
+    expires_days: Optional[int] = Form(default=None),
+    admin=Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    employer = await db.scalar(select(Employer).where(Employer.id == employer_id))
+    if not employer:
+        return RedirectResponse("/admin/employers", status_code=302)
+
+    if expires_hours is not None:
+        resolved_hours = int(expires_hours)
+    elif expires_days is not None:
+        resolved_hours = int(expires_days) * 24
+    else:
+        resolved_hours = 72
+    resolved_hours = max(1, min(resolved_hours, 24 * 365))
+    resolved_uses = max(1, min(int(max_uses), 1000))
+
+    invite = await create_invite_token(
+        db,
+        employer_id=employer_id,
+        created_by_admin_id=admin.id,
+        max_uses=resolved_uses,
+        expires_hours=resolved_hours,
+    )
+
+    await log_admin_action(
+        db=db,
+        admin=admin,
+        action="create_employer_invite",
+        target_type="employer",
+        target_id=str(employer_id),
+        details=(
+            f"Создана инвайт-ссылка для работодателя #{employer_id} «{employer.company_name}»: "
+            f"max_uses={resolved_uses}, expires_hours={resolved_hours}, token_prefix={invite.token[:8]}"
+        ),
+    )
+
+    return RedirectResponse(
+        f"/admin/employers/{employer_id}?success={quote_plus('Инвайт-ссылка создана')}",
+        status_code=302,
+    )
+
+
+@router.post("/employers/{employer_id}/recruiters/revoke", dependencies=[Depends(check_csrf)])
+async def revoke_employer_recruiter(
+    employer_id: int,
+    recruiter_id: str = Form(...),
+    admin=Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        rec_uuid = uuid.UUID(str(recruiter_id).strip())
+    except ValueError:
+        return RedirectResponse(
+            f"/admin/employers/{employer_id}?error={quote_plus('Некорректный ID рекрутера')}",
+            status_code=302,
+        )
+
+    ok = await revoke_recruiter_by_id(db, rec_uuid, employer_id=employer_id)
+    if not ok:
+        return RedirectResponse(
+            f"/admin/employers/{employer_id}?error={quote_plus('Рекрутер не найден или уже отозван')}",
+            status_code=302,
+        )
+
+    await log_admin_action(
+        db=db,
+        admin=admin,
+        action="revoke_employer_recruiter",
+        target_type="employer",
+        target_id=str(employer_id),
+        details=f"Отозван доступ рекрутера {rec_uuid} у работодателя #{employer_id}",
+    )
+
+    return RedirectResponse(
+        f"/admin/employers/{employer_id}?success={quote_plus('Доступ рекрутера отозван')}",
+        status_code=302,
+    )
+
+
+@router.post("/employers/{employer_id}/recruiters/{recruiter_id}/revoke", dependencies=[Depends(check_csrf)])
+async def revoke_employer_recruiter_by_path(
+    employer_id: int,
+    recruiter_id: str,
+    admin=Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    return await revoke_employer_recruiter(
+        employer_id=employer_id,
+        recruiter_id=recruiter_id,
+        admin=admin,
+        db=db,
+    )

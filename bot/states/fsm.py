@@ -89,3 +89,20 @@ class ProjectCreateState(StatesGroup):
     waiting_deck = State()
 
 
+class VacancySwipeState(StatesGroup):
+    """FSM состояния при свайпе вакансий соискателем."""
+    waiting_cover_letter = State()
+
+
+class VacancyFilterState(StatesGroup):
+    """FSM состояния для текстового поиска в фильтрах вакансий."""
+    waiting_query = State()
+
+
+class HRSwipeState(StatesGroup):
+    """FSM состояния для HR-подбора (приглашение с сообщением и фильтр по навыкам)."""
+    waiting_invite_note = State()
+    waiting_skills_filter = State()
+
+
+

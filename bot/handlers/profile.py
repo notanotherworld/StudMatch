@@ -1,6 +1,7 @@
 """
 Создание анкеты — 5 вопросов + фото (FSM).
 """
+import asyncio
 import html
 import uuid
 from typing import Optional, List, Dict, Any, Set
@@ -638,8 +639,25 @@ async def process_media_cancel_callback(callback: CallbackQuery, state: FSMConte
     await show_my_profile(callback.message, user, db)
 
 
+_MEDIA_UPLOAD_LOCKS: Dict[int, asyncio.Lock] = {}
+
+
 @router.message(ProfileState.waiting_photo, F.photo | F.video | F.video_note | F.document)
 async def process_media_upload(
+    message: Message,
+    state: FSMContext,
+    user: User,
+    db: AsyncSession,
+    album: Optional[List[Message]] = None,
+):
+    # Сериализуем обработку по пользователю: параллельные хендлеры (фото, отправленные
+    # по одному) иначе перезаписывают друг другу список photos в FSM.
+    lock = _MEDIA_UPLOAD_LOCKS.setdefault(user.id, asyncio.Lock())
+    async with lock:
+        await _process_media_upload_locked(message, state, user, db, album)
+
+
+async def _process_media_upload_locked(
     message: Message,
     state: FSMContext,
     user: User,

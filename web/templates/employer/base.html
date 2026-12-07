@@ -261,6 +261,7 @@
     justify-content: center;
     font-size: 18px;
     flex-shrink: 0;
+    overflow: hidden;
   }
 
   .company-info {
@@ -570,10 +571,25 @@
         <span class="nav-item-icon">📊</span>
         <span>Дашборд</span>
       </a>
-      <a href="/employer/profiles" class="nav-item {% if request.url.path == '/employer/profiles' and request.query_params.get('view') != 'kanban' %}active{% endif %}">
+      <a href="/employer/vacancies" class="nav-item {% if '/employer/vacancies' in request.url.path %}active{% endif %}">
+        <span class="nav-item-icon">💼</span>
+        <span>Вакансии</span>
+      </a>
+      <a href="/employer/swipe" class="nav-item {% if '/employer/swipe' in request.url.path %}active{% endif %}">
+        <span class="nav-item-icon">🎯</span>
+        <span>Свайп кандидатов</span>
+      </a>
+      <a href="/employer/chats" class="nav-item {% if '/employer/chats' in request.url.path %}active{% endif %}">
+        <span class="nav-item-icon">💬</span>
+        <span>Мэтчи и чаты</span>
+        {% if unread_chats_count is defined and unread_chats_count %}
+          <span class="nav-badge" id="navChatsUnread">{{ unread_chats_count }}</span>
+        {% endif %}
+      </a>
+      <a href="/employer/profiles" class="nav-item {% if '/employer/profiles' in request.url.path and request.query_params.get('view') != 'kanban' %}active{% endif %}">
         <span class="nav-item-icon">👥</span>
         <span>База кандидатов</span>
-        {% if counts and counts.all is defined %}
+        {% if counts is defined and counts and counts.all is defined %}
           <span class="nav-badge">{{ counts.all }}</span>
         {% endif %}
       </a>
@@ -605,7 +621,13 @@
 
       {% if employer %}
       <div class="company-card-mini">
-        <div class="company-avatar">🏢</div>
+        <div class="company-avatar">
+          {% if employer.logo_url %}
+            <img src="{{ employer.logo_url }}" alt="{{ employer.company_name }}" style="width:100%;height:100%;object-fit:cover;border-radius:10px;">
+          {% else %}
+            🏢
+          {% endif %}
+        </div>
         <div class="company-info">
           <div class="company-name" title="{{ employer.company_name }}">{{ employer.company_name }}</div>
           <div class="company-recruiter">{{ employer.contact_name or 'Рекрутер' }}</div>

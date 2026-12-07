@@ -402,7 +402,7 @@
 <!-- Верхняя навигация хлебных крошек -->
 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px;flex-wrap:wrap;gap:12px;">
   <div style="display:flex;align-items:center;gap:10px;">
-    <a href="/employer/profiles" class="btn btn-secondary btn-sm">
+    <a href="/employer/profiles{% if selected_vacancy_id is defined and selected_vacancy_id %}?vacancy_id={{ selected_vacancy_id }}{% endif %}" class="btn btn-secondary btn-sm">
       ← К базе кандидатов
     </a>
     <span style="color:var(--text-muted);font-size:13px;">/</span>
@@ -468,22 +468,40 @@
         <span class="profile-meta-pill">
           💼 {{ profile.career_work_format or 'Удаленно / Офис' }}
         </span>
+        {% if access.vacancy is defined and access.vacancy %}
+        <span class="profile-meta-pill" style="border-color:var(--primary);color:var(--primary);">
+          🎯 Вакансия: {{ access.vacancy.title }}
+        </span>
+        {% endif %}
       </div>
     </div>
 
     <!-- Быстрые действия с кандидатом -->
+    {% set unlocked = contacts_unlocked if contacts_unlocked is defined else ((access.source is not defined or access.source != 'vacancy_match') or (access.vacancy_match is defined and access.vacancy_match and (access.vacancy_match.tg_unlocked_at or (access.vacancy_match.candidate_tg_approved and access.vacancy_match.hr_tg_approved)))) %}
     <div style="display:flex;flex-direction:column;gap:8px;align-items:flex-end;">
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        {% if user.tg_username %}
+      <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+        {% if access.vacancy_match_id is defined and access.vacancy_match_id %}
+        <a href="/employer/chats?match_id={{ access.vacancy_match_id }}" class="btn btn-secondary btn-sm">
+          💬 Чат с кандидатом
+        </a>
+        {% endif %}
+
+        {% if unlocked and user.tg_username %}
         <a href="https://t.me/{{ user.tg_username }}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">
           💬 Написать в Telegram (@{{ user.tg_username }})
         </a>
         {% endif %}
 
-        {% if user.email and not hide_email %}
+        {% if unlocked and user.email and not hide_email %}
         <a href="mailto:{{ user.email }}" class="btn btn-outline btn-sm">
           ✉️ {{ user.email }}
         </a>
+        {% endif %}
+
+        {% if not unlocked %}
+        <span class="badge badge-archived" style="font-size:12px;">
+          🔒 Контакты скрыты до взаимного согласия в чате
+        </span>
         {% endif %}
       </div>
 
@@ -584,9 +602,11 @@
     <div class="scorecard-card">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
         <div style="font-size:14px;font-weight:800;color:var(--text);">⭐️ Оценка рекрутера</div>
+        {% set raw_hr_r = access.hr_rating if (access.hr_rating is integer and access.hr_rating is not sameas true and access.hr_rating is not sameas false) else 0 %}
+        {% set safe_hr_r = [[raw_hr_r|int, 0]|max, 5]|min %}
         <div class="star-picker" id="starPicker">
           {% for s in range(1, 6) %}
-            <span onclick="setStarRating({{ s }})" class="{% if (access.hr_rating or 0) >= s %}active{% endif %}" data-star="{{ s }}">★</span>
+            <span onclick="setStarRating({{ s }})" class="{% if safe_hr_r >= s %}active{% endif %}" data-star="{{ s }}">★</span>
           {% endfor %}
         </div>
       </div>
@@ -813,8 +833,9 @@
 </div>
 
 <script>
+  {% set raw_js_r = access.hr_rating if (access.hr_rating is integer and access.hr_rating is not sameas true and access.hr_rating is not sameas false) else 0 %}
   let currentScorecard = {
-    hr_rating: {{ access.hr_rating or 0 }},
+    hr_rating: {{ [[raw_js_r|int, 0]|max, 5]|min }},
     hr_recommendation: {{ (access.hr_recommendation or "neutral") | tojson }},
     hr_tags: {{ (access.hr_tags or "") | tojson }},
   };

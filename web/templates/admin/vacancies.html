@@ -1,0 +1,263 @@
+{% extends "admin/base.html" %}
+{% block title %}Вакансии HR и модерация — СтудМэч Admin{% endblock %}
+
+{% block content %}
+<div class="page-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+  <div>
+    <h1>💼 Вакансии HR и модерация</h1>
+    <p>Премодерация, управление публикациями компаний и разбор жалоб студентов</p>
+  </div>
+  <div style="display:flex;gap:8px;align-items:center;">
+    <a href="/admin/vacancies?status=pending_review" class="btn btn-ghost btn-sm">
+      ⏳ На проверке ({{ status_counts.get('pending_review', 0) }})
+    </a>
+    <a href="#vacancy-reports" class="btn btn-ghost btn-sm">
+      🚨 Жалобы ({{ pending_reports_count }})
+    </a>
+  </div>
+</div>
+
+{% set err = error_msg or request.query_params.get('error') %}
+{% set ok = success_msg or request.query_params.get('success') %}
+{% if err %}
+<div class="card" style="background:rgba(239,68,68,0.12);border:1px solid var(--danger);color:var(--danger);padding:12px 16px;margin-bottom:16px;font-size:14px;">
+  ❌ <strong>Ошибка:</strong> {{ err }}
+</div>
+{% endif %}
+{% if ok %}
+<div class="card" style="background:rgba(16,185,129,0.12);border:1px solid var(--success);color:var(--success);padding:12px 16px;margin-bottom:16px;font-size:14px;">
+  ✅ {{ ok }}
+</div>
+{% endif %}
+
+<!-- Фильтры и поиск -->
+<div class="card" style="margin-bottom:20px;">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      {% set status_tabs = [
+        ('all', 'Все'),
+        ('pending_review', '⏳ На проверке'),
+        ('active', '✅ Активные'),
+        ('paused', '⏸ На паузе'),
+        ('rejected', '🚫 Отклонённые'),
+        ('closed', '🔒 Закрытые'),
+        ('draft', '📝 Черновики'),
+      ] %}
+      {% for st_key, st_label in status_tabs %}
+      <a href="/admin/vacancies?status={{ st_key }}{% if q %}&q={{ q|urlencode }}{% endif %}&report_status={{ current_report_status }}"
+         class="btn btn-sm {% if current_status == st_key %}btn-primary{% else %}btn-ghost{% endif %}">
+        {{ st_label }} ({{ status_counts.get(st_key, 0) }})
+      </a>
+      {% endfor %}
+    </div>
+
+    <form method="GET" action="/admin/vacancies" style="display:flex;gap:8px;align-items:center;">
+      <input type="hidden" name="status" value="{{ current_status }}">
+      <input type="hidden" name="report_status" value="{{ current_report_status }}">
+      <input type="text" name="q" value="{{ q }}" placeholder="Поиск по названию, компании, городу..." style="min-width:240px;">
+      <button type="submit" class="btn btn-primary btn-sm">🔍 Найти</button>
+      {% if q %}
+      <a href="/admin/vacancies?status={{ current_status }}&report_status={{ current_report_status }}" class="btn btn-ghost btn-sm">✕</a>
+      {% endif %}
+    </form>
+  </div>
+</div>
+
+<!-- Список вакансий -->
+{% if vacancies %}
+<div style="display:flex;flex-direction:column;gap:14px;margin-bottom:32px;">
+  {% for v in vacancies %}
+  {% set st = stats_map.get(v.id, {'responses_count': 0, 'hr_likes_count': 0, 'matches_count': 0}) %}
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;">
+      <div style="flex:1;min-width:260px;">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px;">
+          <span style="font-size:16px;font-weight:700;">{{ v.title }}</span>
+          {% if v.status == 'active' %}
+            <span class="badge badge-success">Активна</span>
+          {% elif v.status == 'pending_review' %}
+            <span class="badge badge-warning">На проверке</span>
+          {% elif v.status == 'paused' %}
+            <span class="badge badge-purple">На паузе</span>
+          {% elif v.status == 'rejected' %}
+            <span class="badge badge-danger">Отклонена</span>
+          {% elif v.status == 'closed' %}
+            <span class="badge">Закрыта</span>
+          {% else %}
+            <span class="badge">Черновик</span>
+          {% endif %}
+          <span style="font-size:12px;color:var(--muted);" class="mono">
+            Создана {{ v.created_at.strftime('%d.%m.%Y %H:%M') if v.created_at else '' }}
+          </span>
+        </div>
+
+        <div style="font-size:13px;color:var(--muted);margin-bottom:8px;display:flex;gap:12px;flex-wrap:wrap;">
+          <span>
+            🏢
+            {% if v.employer %}
+              <a href="/admin/employers/{{ v.employer_id }}" style="color:var(--accent2);text-decoration:none;font-weight:600;">
+                {{ v.employer.company_name }}
+              </a>
+            {% else %}
+              Компания #{{ v.employer_id }}
+            {% endif %}
+          </span>
+          <span>📂 {{ v.direction }}</span>
+          <span>💼 {{ v.employment_type }}</span>
+          <span>📍 {{ v.work_format }}{% if v.city %} ({{ v.city }}){% endif %}</span>
+          {% if v.salary_min or v.salary_max %}
+          <span>💰 {{ v.salary_min or '—' }} – {{ v.salary_max or '—' }} ₽</span>
+          {% elif not v.is_paid %}
+          <span>Без оплаты</span>
+          {% endif %}
+        </div>
+
+        <div style="font-size:13px;line-height:1.45;margin-bottom:8px;">
+          {{ v.short_pitch }}
+        </div>
+
+        {% if v.moderation_note %}
+        <div style="font-size:12px;color:var(--danger);background:rgba(239,68,68,0.08);border-left:3px solid var(--danger);padding:6px 10px;border-radius:6px;margin-bottom:8px;">
+          <strong>Комментарий модератора:</strong> {{ v.moderation_note }}
+        </div>
+        {% endif %}
+
+        <div style="display:flex;gap:14px;font-size:12px;color:var(--muted);" class="mono">
+          <span>📥 Отклики: <strong>{{ st.responses_count }}</strong></span>
+          <span>💘 Лайки HR: <strong>{{ st.hr_likes_count }}</strong></span>
+          <span>🤝 Мэтчи: <strong>{{ st.matches_count }}</strong></span>
+        </div>
+      </div>
+
+      <!-- Действия модерации -->
+      <div style="display:flex;flex-direction:column;gap:8px;min-width:250px;">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          {% if v.status != 'active' %}
+          <form method="POST" action="/admin/vacancies/{{ v.id }}/approve" style="margin:0;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token or request.state.csrf_token or '' }}">
+            <input type="hidden" name="status" value="active">
+            <input type="hidden" name="action" value="approve">
+            <button type="submit" class="btn btn-success btn-sm">✅ Одобрить</button>
+          </form>
+          {% endif %}
+
+          {% if v.status in ('active', 'pending_review') %}
+          <form method="POST" action="/admin/vacancies/{{ v.id }}/pause" style="margin:0;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token or request.state.csrf_token or '' }}">
+            <input type="hidden" name="status" value="paused">
+            <input type="hidden" name="action" value="pause">
+            <button type="submit" class="btn btn-ghost btn-sm">⏸ На паузу</button>
+          </form>
+          {% endif %}
+
+          {% if v.status != 'closed' %}
+          <form method="POST" action="/admin/vacancies/{{ v.id }}/close" style="margin:0;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token or request.state.csrf_token or '' }}">
+            <input type="hidden" name="status" value="closed">
+            <input type="hidden" name="action" value="close">
+            <button type="submit" class="btn btn-ghost btn-sm">🔒 Закрыть</button>
+          </form>
+          {% endif %}
+        </div>
+
+        {% if v.status != 'rejected' %}
+        <form method="POST" action="/admin/vacancies/{{ v.id }}/reject" style="display:flex;gap:6px;margin:0;">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token or request.state.csrf_token or '' }}">
+          <input type="hidden" name="status" value="rejected">
+          <input type="hidden" name="action" value="reject">
+          <input type="text" name="moderation_note" placeholder="Причина отклонения..." style="font-size:12px;padding:6px 8px;flex:1;">
+          <button type="submit" class="btn btn-danger btn-sm">🚫 Отклонить</button>
+        </form>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% else %}
+<div class="card" style="text-align:center;padding:40px;color:var(--muted);margin-bottom:32px;">
+  Вакансий по выбранным фильтрам не найдено
+</div>
+{% endif %}
+
+<!-- Раздел жалоб на вакансии -->
+<div id="vacancy-reports">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:14px;">
+    <h2 style="font-size:18px;font-weight:700;">🚨 Жалобы на вакансии</h2>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      {% for r_key, r_label in [('pending', '⏳ Ожидают'), ('resolved', '✅ Решённые'), ('dismissed', '🚫 Отклонённые'), ('all', 'Все')] %}
+      <a href="/admin/vacancies?status={{ current_status }}{% if q %}&q={{ q|urlencode }}{% endif %}&report_status={{ r_key }}#vacancy-reports"
+         class="btn btn-sm {% if current_report_status == r_key %}btn-primary{% else %}btn-ghost{% endif %}">
+        {{ r_label }}
+      </a>
+      {% endfor %}
+    </div>
+  </div>
+
+  {% if reports %}
+  <div style="display:flex;flex-direction:column;gap:12px;">
+    {% for rep in reports %}
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;">
+        <div style="flex:1;min-width:260px;">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+            <span style="font-weight:700;">
+              {{ rep.vacancy.title if rep.vacancy else 'Вакансия' }}
+            </span>
+            {% if rep.vacancy and rep.vacancy.employer %}
+            <a href="/admin/employers/{{ rep.vacancy.employer_id }}" style="font-size:13px;color:var(--accent2);text-decoration:none;">
+              {{ rep.vacancy.employer.company_name }}
+            </a>
+            {% endif %}
+            {% if rep.status.value == 'pending' %}
+              <span class="badge badge-warning">Ожидает</span>
+            {% elif rep.status.value == 'resolved' %}
+              <span class="badge badge-success">Решена</span>
+            {% else %}
+              <span class="badge">Снята</span>
+            {% endif %}
+            <span style="font-size:12px;color:var(--muted);margin-left:auto;" class="mono">
+              {{ rep.created_at.strftime('%d.%m.%Y %H:%M') if rep.created_at else '' }}
+            </span>
+          </div>
+
+          <div style="font-size:12px;color:var(--muted);margin-bottom:8px;">
+            Отправитель:
+            <a href="/admin/users/{{ rep.reporter_user_id }}" style="color:var(--accent2);text-decoration:none;">
+              {% if rep.reporter and rep.reporter.tg_username %}@{{ rep.reporter.tg_username }}{% else %}#{{ rep.reporter_user_id }}{% endif %}
+            </a>
+            {% if rep.resolver %} · Обработал: {{ rep.resolver.login }}{% endif %}
+          </div>
+
+          <div style="background:var(--surface2);border-left:3px solid var(--danger);padding:10px 12px;border-radius:8px;font-size:13px;">
+            {{ rep.reason }}
+          </div>
+        </div>
+
+        {% if rep.status.value == 'pending' %}
+        <div style="display:flex;flex-direction:column;gap:8px;min-width:170px;">
+          <form method="POST" action="/admin/vacancies/reports/{{ rep.id }}/resolve" style="margin:0;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token or request.state.csrf_token or '' }}">
+            <input type="hidden" name="status" value="resolved">
+            <input type="hidden" name="action" value="resolve">
+            <button type="submit" class="btn btn-success btn-sm" style="width:100%;justify-content:center;">✅ Принять меры</button>
+          </form>
+          <form method="POST" action="/admin/vacancies/reports/{{ rep.id }}/dismiss" style="margin:0;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token or request.state.csrf_token or '' }}">
+            <input type="hidden" name="status" value="dismissed">
+            <input type="hidden" name="action" value="dismiss">
+            <button type="submit" class="btn btn-ghost btn-sm" style="width:100%;justify-content:center;">✕ Отклонить жалобу</button>
+          </form>
+        </div>
+        {% endif %}
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="card" style="text-align:center;padding:32px;color:var(--muted);">
+    Жалоб на вакансии в выбранном статусе нет
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

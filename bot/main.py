@@ -16,7 +16,7 @@ from bot.middlewares.throttling import ThrottlingMiddleware, CallbackThrottlingM
 from bot.middlewares.maintenance import MaintenanceMiddleware
 from bot.middlewares.media_group import MediaGroupMiddleware
 from bot.middlewares.retry import create_resilient_bot_session
-from bot.handlers import start, auth, profile, browse, settings as settings_handler, rating, payments, reports as reports_handler, promo as promo_handler, shop as shop_handler, quests as quests_handler
+from bot.handlers import start, auth, profile, vacancies, browse, settings as settings_handler, rating, payments, reports as reports_handler, promo as promo_handler, shop as shop_handler, quests as quests_handler
 
 logging.basicConfig(
     level=logging.INFO,
@@ -128,6 +128,7 @@ async def main() -> None:
     dp.include_router(start.router)
     dp.include_router(auth.router)
     dp.include_router(profile.router)
+    dp.include_router(vacancies.router)
     dp.include_router(browse.router)
     dp.include_router(shop_handler.router)
     dp.include_router(quests_handler.router)

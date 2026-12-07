@@ -31,6 +31,14 @@
     {{ profile.major if profile and profile.major else 'Специальность не указана' }}
   </div>
 
+  {% if acc.vacancy is defined and acc.vacancy %}
+  <div style="margin-bottom:8px;">
+    <span style="display:inline-block;font-size:10px;padding:2px 7px;border-radius:8px;background:var(--info-light);color:var(--info);font-weight:700;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+      💼 {{ acc.vacancy.title }}
+    </span>
+  </div>
+  {% endif %}
+
   <!-- Recommendation and tags -->
   <div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:10px;">
     {% if acc.hr_recommendation == 'strong_yes' %}
@@ -54,15 +62,21 @@
 
   <div style="display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--border);padding-top:8px;margin-top:8px;">
     <div class="star-rating" style="font-size:11px;">
-      {% set r = acc.hr_rating or 0 %}
+      {% set raw_r = acc.hr_rating if (acc.hr_rating is integer and acc.hr_rating is not sameas true and acc.hr_rating is not sameas false) else 0 %}
+      {% set r = [[raw_r|int, 0]|max, 5]|min %}
       {{ '★' * r }}{{ '☆' * (5 - r) }}
     </div>
 
     <div style="display:flex;gap:4px;">
+      {% if acc.vacancy_match_id is defined and acc.vacancy_match_id %}
+      <a href="/employer/chats?match_id={{ acc.vacancy_match_id }}" class="btn btn-ghost btn-sm" style="padding:2px 6px;font-size:11px;" title="Чат с кандидатом">
+        💬
+      </a>
+      {% endif %}
       <button type="button" onclick="openQuickDrawer('{{ acc.id }}')" class="btn btn-ghost btn-sm" style="padding:2px 6px;font-size:11px;" title="Быстрый предпросмотр">
         👁
       </button>
-      <a href="/employer/profiles/{{ acc.id }}" class="btn btn-outline btn-sm" style="padding:2px 8px;font-size:11px;">
+      <a href="/employer/profiles/{{ acc.id }}{% if selected_vacancy_id is defined and selected_vacancy_id %}?vacancy_id={{ selected_vacancy_id }}{% endif %}" class="btn btn-outline btn-sm" style="padding:2px 8px;font-size:11px;">
         Профиль →
       </a>
     </div>

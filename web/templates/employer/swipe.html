@@ -1,0 +1,767 @@
+{% extends "employer/base.html" %}
+{% block title %}Свайп кандидатов — {{ employer.company_name }} | СтудМэч HR{% endblock %}
+{% block page_title %}🎯 Свайп кандидатов{% endblock %}
+
+{% block extra_head %}
+<style>
+  .swipe-top-bar {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+    padding: 18px 22px;
+    margin-bottom: 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 16px;
+  }
+
+  .swipe-workspace {
+    display: grid;
+    grid-template-columns: 320px 1fr;
+    gap: 24px;
+    align-items: start;
+  }
+
+  .filters-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+    padding: 20px;
+  }
+
+  .form-group {
+    margin-bottom: 14px;
+  }
+
+  .form-label {
+    display: block;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text-secondary);
+    margin-bottom: 6px;
+  }
+
+  .form-control {
+    width: 100%;
+    padding: 9px 12px;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--text);
+    font-size: 13px;
+    font-family: inherit;
+    outline: none;
+  }
+
+  .form-control:focus {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px var(--primary-light);
+  }
+
+  .candidate-deck-wrap {
+    max-width: 680px;
+    width: 100%;
+    margin: 0 auto;
+  }
+
+  .swipe-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+    overflow: hidden;
+    box-shadow: var(--shadow-md);
+  }
+
+  .swipe-photo-box {
+    position: relative;
+    height: 300px;
+    background: var(--surface2);
+    overflow: hidden;
+  }
+
+  .swipe-photo-box img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .swipe-photo-box img.is-private {
+    filter: blur(18px) brightness(0.65);
+    transform: scale(1.08);
+  }
+
+  .photo-dots {
+    position: absolute;
+    top: 12px;
+    left: 14px;
+    right: 14px;
+    display: flex;
+    gap: 6px;
+    z-index: 3;
+  }
+
+  .photo-dot {
+    flex: 1;
+    height: 4px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.35);
+    cursor: pointer;
+    border: none;
+    padding: 0;
+  }
+
+  .photo-dot.active {
+    background: #fff;
+  }
+
+  .photo-nav-btn {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    background: rgba(15, 23, 42, 0.55);
+    color: #fff;
+    font-size: 16px;
+    cursor: pointer;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .photo-private-overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    background: rgba(9, 13, 22, 0.45);
+    font-weight: 700;
+    font-size: 13px;
+    z-index: 2;
+    text-align: center;
+    padding: 16px;
+  }
+
+  .swipe-card-body {
+    padding: 22px 24px;
+  }
+
+  .incoming-banner {
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.16), rgba(99, 102, 241, 0.14));
+    border: 1px solid rgba(16, 185, 129, 0.4);
+    border-radius: var(--radius-md);
+    padding: 12px 14px;
+    margin-bottom: 14px;
+  }
+
+  .skill-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 10px;
+    border-radius: 14px;
+    font-size: 12px;
+    font-weight: 600;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+  }
+
+  .skill-chip.matched {
+    background: var(--success-light);
+    border-color: rgba(16, 185, 129, 0.4);
+    color: var(--success);
+  }
+
+  .swipe-actions-bar {
+    display: grid;
+    grid-template-columns: 1fr 1.2fr 1fr;
+    gap: 12px;
+    padding: 18px 24px;
+    border-top: 1px solid var(--border);
+    background: var(--surface2);
+  }
+
+  .quota-exhausted-banner {
+    display: none;
+    background: var(--warning-light);
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    color: var(--text);
+    border-radius: var(--radius-lg);
+    padding: 16px 20px;
+    margin-bottom: 18px;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
+  .quota-exhausted-banner.open {
+    display: flex;
+  }
+
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.65);
+    backdrop-filter: blur(4px);
+    z-index: 1000;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+
+  .modal-backdrop.open {
+    display: flex;
+  }
+
+  .modal-box {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+    width: 100%;
+    max-width: 480px;
+    padding: 24px;
+    box-shadow: var(--shadow-lg);
+  }
+
+  @media (max-width: 1024px) {
+    .swipe-workspace { grid-template-columns: 1fr; }
+  }
+
+  @media (max-width: 640px) {
+    .swipe-actions-bar { grid-template-columns: 1fr; }
+    .swipe-photo-box { height: 240px; }
+  }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="swipe-top-bar">
+  <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;flex:1;min-width:260px;">
+    <label for="vacancySelector" style="font-size:13px;font-weight:800;color:var(--text-secondary);">Вакансия:</label>
+    <select id="vacancySelector" class="form-control" style="max-width:380px;" onchange="onVacancyChange()">
+      {% if vacancies %}
+        {% for v in vacancies %}
+          <option value="{{ v.id }}" {% if v.id == selected_vacancy_id %}selected{% endif %}>
+            {{ v.title }} ({% if v.status == 'active' %}Активна{% elif v.status == 'paused' %}На паузе{% elif v.status == 'pending_review' %}На модерации{% else %}{{ v.status }}{% endif %})
+          </option>
+        {% endfor %}
+      {% else %}
+        <option value="">Нет созданных вакансий</option>
+      {% endif %}
+    </select>
+  </div>
+
+  <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+    <div class="topbar-badge" id="dailyLikesBadge">
+      <span>❤️ Лайки сегодня:</span>
+      <strong id="likesRemainingText" style="color:var(--primary);">{{ likes_quota.remaining }} / {{ likes_quota.limit }}</strong>
+    </div>
+    <a href="/employer/vacancies" class="btn btn-outline btn-sm">💼 Вакансии</a>
+    <a href="/employer/chats" class="btn btn-secondary btn-sm">💬 Чаты</a>
+  </div>
+</div>
+
+<!-- Баннер исчерпанной квоты 429 -->
+<div id="quotaExhaustedBanner" class="quota-exhausted-banner">
+  <div>
+    <div style="font-size:14px;font-weight:800;color:var(--warning);">⏳ Дневной лимит лайков исчерпан</div>
+    <div id="quotaExhaustedDesc" style="font-size:12px;color:var(--text-secondary);margin-top:2px;">
+      Пропуск кандидатов по-прежнему доступен, а лимит лайков обновится в 00:00 МСК.
+    </div>
+  </div>
+  <button type="button" class="btn btn-primary btn-sm" onclick="requestMoreQuota()">📈 Запросить расширение</button>
+</div>
+
+{% if not vacancies %}
+<div class="card" style="text-align:center;padding:52px 20px;">
+  <div style="font-size:44px;margin-bottom:12px;">💼</div>
+  <h2 style="font-size:20px;font-weight:800;">Сначала создайте вакансию</h2>
+  <p style="color:var(--text-muted);font-size:13px;margin:8px 0 20px;">
+    Чтобы подбирать и свайпать кандидатов, добавьте хотя бы одну активную вакансию.
+  </p>
+  <a href="/employer/vacancies" class="btn btn-primary">➕ Перейти к вакансиям</a>
+</div>
+{% else %}
+<div class="swipe-workspace">
+  <!-- Фильтры -->
+  <div class="filters-card">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
+      <h3 style="font-size:15px;font-weight:800;">🔎 Фильтры ленты</h3>
+      <button type="button" class="btn btn-outline btn-sm" onclick="resetFilters()">Сброс</button>
+    </div>
+
+    <div class="form-group">
+      <label class="form-label">ВУЗ</label>
+      <select id="filterUniversity" class="form-control">
+        <option value="">Любой университет</option>
+        {% for u in universities %}
+          <option value="{{ u.id }}">{{ u.short_name or u.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;" class="form-group">
+      <div>
+        <label class="form-label">Курс от</label>
+        <select id="filterMinYear" class="form-control">
+          <option value="">Любой</option>
+          <option value="1">1</option>
+          <option value="2">2</option>
+          <option value="3">3</option>
+          <option value="4">4</option>
+          <option value="5">5</option>
+          <option value="6">6</option>
+        </select>
+      </div>
+      <div>
+        <label class="form-label">Курс до</label>
+        <select id="filterMaxYear" class="form-control">
+          <option value="">Любой</option>
+          <option value="1">1</option>
+          <option value="2">2</option>
+          <option value="3">3</option>
+          <option value="4">4</option>
+          <option value="5">5</option>
+          <option value="6">6</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="form-group">
+      <label class="form-label">Формат работы</label>
+      <select id="filterWorkFormat" class="form-control">
+        <option value="">Любой формат</option>
+        <option value="remote">Удалённо</option>
+        <option value="hybrid">Гибрид</option>
+        <option value="office">Офис</option>
+      </select>
+    </div>
+
+    <div class="form-group">
+      <label class="form-label">Мин. рейтинг портфолио</label>
+      <input type="number" id="filterMinRating" class="form-control" min="0" step="10" placeholder="Например: 50">
+    </div>
+
+    <div class="form-group">
+      <label class="form-label">Навыки / стек</label>
+      <input type="text" id="filterSkillsQ" class="form-control" placeholder="Python, React, SQL">
+    </div>
+
+    <div class="form-group" style="display:flex;align-items:center;gap:8px;">
+      <input type="checkbox" id="filterOnlyVerified" style="width:16px;height:16px;">
+      <label for="filterOnlyVerified" style="font-size:13px;font-weight:600;cursor:pointer;">Только с подтверждённой почтой ВУЗа</label>
+    </div>
+
+    <button type="button" class="btn btn-primary" style="width:100%;" onclick="loadFeed()">Применить фильтры</button>
+    <div style="font-size:11px;color:var(--text-muted);margin-top:12px;text-align:center;">
+      Горячие клавиши: <strong>←</strong> Пропустить • <strong>→</strong> Лайк
+    </div>
+  </div>
+
+  <!-- Стек карточек -->
+  <div class="candidate-deck-wrap">
+    <div id="deckContainer">
+      <div class="card" style="text-align:center;padding:60px 20px;color:var(--text-muted);">
+        Загрузка кандидатов...
+      </div>
+    </div>
+  </div>
+</div>
+{% endif %}
+
+<!-- Модалка приглашения с комментарием -->
+<div class="modal-backdrop" id="inviteModalBackdrop">
+  <div class="modal-box">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+      <h3 style="font-size:17px;font-weight:800;">💌 Пригласить с сообщением</h3>
+      <button type="button" class="btn btn-outline btn-sm" onclick="closeInviteModal()">✕</button>
+    </div>
+    <p style="font-size:13px;color:var(--text-secondary);margin-bottom:12px;">
+      Кандидат увидит ваше сообщение сразу в ленте входящих приглашений и в первом сообщении чата при мэтче.
+    </p>
+    <form onsubmit="submitInviteWithComment(event)">
+      <div class="form-group">
+        <label class="form-label">Сопроводительное сообщение (до 300 символов)</label>
+        <textarea id="inviteCommentInput" class="form-control" rows="3" maxlength="300" required placeholder="Привет! Очень понравился ваш стек, приглашаем обсудить стажировку."></textarea>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:10px;">
+        <button type="button" class="btn btn-secondary" onclick="closeInviteModal()">Отмена</button>
+        <button type="submit" class="btn btn-primary">Отправить приглашение</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Модалка взаимного мэтча -->
+<div class="modal-backdrop" id="matchModalBackdrop">
+  <div class="modal-box" style="text-align:center;">
+    <div style="font-size:48px;margin-bottom:10px;">🎉</div>
+    <h2 style="font-size:22px;font-weight:800;margin-bottom:8px;">Взаимный мэтч!</h2>
+    <p id="matchModalText" style="font-size:14px;color:var(--text-secondary);margin-bottom:20px;line-height:1.5;">
+      Кандидат уже добавлен в воронку найма и готов к общению в чате.
+    </p>
+    <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
+      <a id="matchOpenChatBtn" href="/employer/chats" class="btn btn-primary">💬 Открыть чат</a>
+      <button type="button" class="btn btn-secondary" onclick="closeMatchModal()">Продолжить свайп</button>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+  const vacanciesList = {{ vacancies | tojson }};
+  let currentVacancyId = {{ selected_vacancy_id | tojson }};
+  let likesQuota = {{ likes_quota | tojson }};
+  let feedQueue = [];
+  let currentPhotoIdx = 0;
+  let swipeBusy = false;
+
+  function escapeHtml(val) {
+    return String(val ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function safeHttpUrl(raw) {
+    const u = String(raw || '').trim();
+    return /^https?:\/\//i.test(u) ? u : '';
+  }
+
+  function updateLikesQuotaUI(q) {
+    if (!q) return;
+    likesQuota = q;
+    const el = document.getElementById('likesRemainingText');
+    if (el) el.textContent = `${q.remaining ?? 0} / ${q.limit ?? 0}`;
+    const banner = document.getElementById('quotaExhaustedBanner');
+    if (banner) {
+      banner.classList.toggle('open', Number(q.remaining ?? 0) <= 0);
+    }
+  }
+
+  function onVacancyChange() {
+    const sel = document.getElementById('vacancySelector');
+    if (!sel) return;
+    currentVacancyId = sel.value;
+    currentPhotoIdx = 0;
+    loadFeed();
+  }
+
+  function resetFilters() {
+    document.getElementById('filterUniversity').value = '';
+    document.getElementById('filterMinYear').value = '';
+    document.getElementById('filterMaxYear').value = '';
+    document.getElementById('filterWorkFormat').value = '';
+    document.getElementById('filterMinRating').value = '';
+    document.getElementById('filterSkillsQ').value = '';
+    document.getElementById('filterOnlyVerified').checked = false;
+    loadFeed();
+  }
+
+  async function loadFeed() {
+    const deck = document.getElementById('deckContainer');
+    if (!deck || !currentVacancyId) return;
+
+    const vacMeta = vacanciesList.find(v => v.id === currentVacancyId);
+    if (vacMeta && vacMeta.status !== 'active') {
+      deck.innerHTML = `
+        <div class="card" style="text-align:center;padding:48px 20px;">
+          <div style="font-size:38px;margin-bottom:10px;">⏸</div>
+          <h3 style="font-size:18px;font-weight:800;">Вакансия неактивна (${escapeHtml(vacMeta.status)})</h3>
+          <p style="font-size:13px;color:var(--text-muted);margin:6px 0 16px;">Активируйте вакансию в разделе «Вакансии», чтобы продолжить свайп кандидатов.</p>
+          <a href="/employer/vacancies" class="btn btn-primary btn-sm">Перейти к вакансиям</a>
+        </div>
+      `;
+      return;
+    }
+
+    deck.innerHTML = '<div class="card" style="text-align:center;padding:60px 20px;color:var(--text-muted);">Загрузка кандидатов...</div>';
+
+    const params = new URLSearchParams({ limit: '30' });
+    const univ = document.getElementById('filterUniversity')?.value;
+    const minY = document.getElementById('filterMinYear')?.value;
+    const maxY = document.getElementById('filterMaxYear')?.value;
+    const wf = document.getElementById('filterWorkFormat')?.value;
+    const minR = document.getElementById('filterMinRating')?.value;
+    const skQ = document.getElementById('filterSkillsQ')?.value.trim();
+    const onlyV = document.getElementById('filterOnlyVerified')?.checked;
+
+    if (univ) params.set('university_id', univ);
+    if (minY) params.set('min_year', minY);
+    if (maxY) params.set('max_year', maxY);
+    if (wf) params.set('work_format', wf);
+    if (minR) params.set('min_rating', minR);
+    if (skQ) params.set('skills_q', skQ);
+    if (onlyV) params.set('only_verified', 'true');
+
+    try {
+      const res = await fetch(`/api/hr/vacancies/${encodeURIComponent(currentVacancyId)}/feed?${params.toString()}`);
+      const data = await res.json();
+      if (!res.ok) {
+        deck.innerHTML = `<div class="card" style="text-align:center;padding:44px 20px;color:var(--danger);">${escapeHtml(data.detail || 'Ошибка загрузки фида')}</div>`;
+        return;
+      }
+      feedQueue = Array.isArray(data.items) ? data.items : [];
+      currentPhotoIdx = 0;
+      if (data.quota) updateLikesQuotaUI(data.quota);
+      renderCurrentCard();
+    } catch (e) {
+      deck.innerHTML = '<div class="card" style="text-align:center;padding:44px 20px;color:var(--danger);">Ошибка соединения с сервером</div>';
+    }
+  }
+
+  function switchPhoto(idx) {
+    const cand = feedQueue[0];
+    if (!cand) return;
+    const photosMeta = Array.isArray(cand.photos_meta) && cand.photos_meta.length
+      ? cand.photos_meta
+      : [{ url: '/static/webapp/assets/default_avatar.jpg', is_private: false }];
+    currentPhotoIdx = Math.max(0, Math.min(idx, photosMeta.length - 1));
+    renderCurrentCard();
+  }
+
+  function stepPhoto(delta) {
+    const cand = feedQueue[0];
+    if (!cand) return;
+    const total = (cand.photos_meta || []).length || 1;
+    switchPhoto((currentPhotoIdx + delta + total) % total);
+  }
+
+  function renderCurrentCard() {
+    const deck = document.getElementById('deckContainer');
+    if (!deck) return;
+
+    if (!feedQueue.length) {
+      deck.innerHTML = `
+        <div class="card" style="text-align:center;padding:54px 24px;">
+          <div style="font-size:44px;margin-bottom:10px;">✨</div>
+          <h3 style="font-size:19px;font-weight:800;">Новые кандидаты закончились</h3>
+          <p style="font-size:13px;color:var(--text-muted);margin:8px 0 18px;">
+            Попробуйте ослабить фильтры слева или переключиться на другую вакансию.
+          </p>
+          <button type="button" class="btn btn-primary btn-sm" onclick="resetFilters()">Сбросить фильтры</button>
+        </div>
+      `;
+      return;
+    }
+
+    const c = feedQueue[0];
+    const photosMeta = Array.isArray(c.photos_meta) && c.photos_meta.length
+      ? c.photos_meta
+      : [{ url: '/static/webapp/assets/default_avatar.jpg', is_private: false }];
+    if (currentPhotoIdx >= photosMeta.length) currentPhotoIdx = 0;
+    const curPhoto = photosMeta[currentPhotoIdx];
+
+    const dotsHtml = photosMeta.length > 1
+      ? `<div class="photo-dots">${photosMeta.map((_, i) => `<button type="button" class="photo-dot ${i === currentPhotoIdx ? 'active' : ''}" onclick="switchPhoto(${i})"></button>`).join('')}</div>`
+      : '';
+
+    const navBtns = photosMeta.length > 1
+      ? `<button type="button" class="photo-nav-btn" style="left:12px;" onclick="stepPhoto(-1)">‹</button>
+         <button type="button" class="photo-nav-btn" style="right:12px;" onclick="stepPhoto(1)">›</button>`
+      : '';
+
+    const privateOverlay = curPhoto.is_private
+      ? `<div class="photo-private-overlay">🔒 Дополнительное фото скрыто<br><span style="font-weight:500;font-size:12px;opacity:0.85;">Откроется автоматически после взаимного мэтча</span></div>`
+      : '';
+
+    const incomingHtml = c.has_candidate_response
+      ? `<div class="incoming-banner">
+           <div style="font-size:13px;font-weight:800;color:var(--success);">📩 Кандидат уже откликнулся на эту вакансию!</div>
+           ${c.candidate_comment ? `<div style="font-size:13px;color:var(--text);margin-top:4px;">«${escapeHtml(c.candidate_comment)}»</div>` : ''}
+         </div>`
+      : '';
+
+    const matchingSet = new Set((c.matching_skills || []).map(s => String(s).toLowerCase()));
+    const allSkills = Array.isArray(c.skills) ? c.skills : [];
+    const skillsHtml = allSkills.map(s => {
+      const isMatched = matchingSet.has(String(s).toLowerCase());
+      return `<span class="skill-chip ${isMatched ? 'matched' : ''}">${isMatched ? '✓ ' : ''}${escapeHtml(s)}</span>`;
+    }).join('');
+
+    const safePortfolio = safeHttpUrl(c.career_portfolio_url);
+    const metaParts = [
+      c.university ? escapeHtml(c.university) : 'ВУЗ не указан',
+      c.year ? `${escapeHtml(c.year)} курс` : 'Курс скрыт',
+      c.age ? `${escapeHtml(c.age)} лет` : null,
+      c.career_work_format ? escapeHtml(c.career_work_format) : null,
+    ].filter(Boolean);
+
+    deck.innerHTML = `
+      <div class="swipe-card">
+        <div class="swipe-photo-box">
+          ${dotsHtml}
+          ${navBtns}
+          <img src="${escapeHtml(curPhoto.url)}" alt="${escapeHtml(c.name)}" class="${curPhoto.is_private ? 'is-private' : ''}">
+          ${privateOverlay}
+          <div style="position:absolute;bottom:12px;left:14px;right:14px;display:flex;justify-content:space-between;align-items:center;z-index:3;">
+            <span class="badge" style="background:rgba(15,23,42,0.8);color:#fff;backdrop-filter:blur(6px);">
+              Match ${Number(c.match_score || 0)}%
+            </span>
+            <div style="display:flex;gap:6px;">
+              ${c.is_verified ? '<span class="badge" style="background:rgba(16,185,129,0.9);color:#fff;">✓ ВУЗ</span>' : ''}
+              ${c.is_premium ? '<span class="badge" style="background:rgba(168,85,247,0.9);color:#fff;">💎 PRO</span>' : ''}
+            </div>
+          </div>
+        </div>
+
+        <div class="swipe-card-body">
+          ${incomingHtml}
+
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:8px;">
+            <div>
+              <h2 style="font-size:21px;font-weight:800;color:var(--text);">${escapeHtml(c.name)}</h2>
+              <div style="font-size:13px;font-weight:700;color:var(--primary);margin-top:2px;">${escapeHtml(c.major || 'Специальность не указана')}</div>
+            </div>
+            <div style="text-align:right;">
+              <div style="font-size:15px;font-weight:800;color:var(--warning);">⭐ ${Number(c.rating_score || 0)}</div>
+              <div style="font-size:11px;color:var(--text-muted);">рейтинг</div>
+            </div>
+          </div>
+
+          <div style="font-size:13px;color:var(--text-secondary);margin-bottom:14px;">
+            ${metaParts.join(' • ')}
+          </div>
+
+          ${skillsHtml ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px;">${skillsHtml}</div>` : ''}
+
+          <div style="font-size:13px;line-height:1.55;color:var(--text);background:var(--surface2);border:1px solid var(--border);border-radius:var(--radius-md);padding:12px 14px;margin-bottom:12px;">
+            ${escapeHtml(c.career_goal || 'Карьерная цель не указана')}
+          </div>
+
+          ${safePortfolio ? `<a href="${escapeHtml(safePortfolio)}" target="_blank" rel="noopener noreferrer" style="font-size:13px;font-weight:700;color:var(--primary);text-decoration:underline;">🔗 Открыть портфолио / резюме</a>` : ''}
+        </div>
+
+        <div class="swipe-actions-bar">
+          <button type="button" class="btn btn-secondary" onclick="performSwipe('skip')">✕ Пропустить</button>
+          <button type="button" class="btn btn-outline" onclick="openInviteModal()">💌 С сообщением</button>
+          <button type="button" class="btn btn-primary" onclick="performSwipe('like')">❤️ Пригласить</button>
+        </div>
+      </div>
+    `;
+  }
+
+  async function performSwipe(action, comment = null) {
+    if (swipeBusy || !feedQueue.length || !currentVacancyId) return;
+    const cand = feedQueue[0];
+    swipeBusy = true;
+
+    try {
+      const res = await fetch(`/api/hr/vacancies/${encodeURIComponent(currentVacancyId)}/swipe`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          candidate_user_id: cand.user_id,
+          action,
+          comment: comment || null,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        if (res.status === 429 || data.code === 'QUOTA_EXCEEDED') {
+          updateLikesQuotaUI({ remaining: 0, limit: data.limit ?? likesQuota.limit, reset_at: data.reset_at });
+          showToast(`⚠️ ${escapeHtml(data.detail || 'Дневной лимит лайков исчерпан')}`);
+          return;
+        }
+        showToast(`⚠️ ${escapeHtml(data.detail || 'Ошибка при обработке свайпа')}`);
+        return;
+      }
+
+      if (data.quota) updateLikesQuotaUI(data.quota);
+      feedQueue.shift();
+      currentPhotoIdx = 0;
+      renderCurrentCard();
+
+      if (data.is_match) {
+        const matchId = data.match_id || (data.match && data.match.id) || '';
+        document.getElementById('matchModalText').textContent =
+          `У вас взаимный мэтч с кандидатом ${cand.name}! Карточка уже появилась в воронке и в чатах.`;
+        document.getElementById('matchOpenChatBtn').href = matchId
+          ? `/employer/chats?match_id=${encodeURIComponent(matchId)}`
+          : '/employer/chats';
+        document.getElementById('matchModalBackdrop').classList.add('open');
+      } else if (action === 'like') {
+        showToast(`💌 Приглашение отправлено кандидату <strong>${escapeHtml(cand.name)}</strong>`);
+      }
+
+      if (feedQueue.length <= 2) {
+        // Предзагрузка не обязательна при малом пуле, оставляем текущий стек до конца
+      }
+    } catch (e) {
+      showToast('⚠️ Ошибка соединения при отправке свайпа');
+    } finally {
+      swipeBusy = false;
+    }
+  }
+
+  function openInviteModal() {
+    if (!feedQueue.length) return;
+    document.getElementById('inviteCommentInput').value = '';
+    document.getElementById('inviteModalBackdrop').classList.add('open');
+  }
+
+  function closeInviteModal() {
+    document.getElementById('inviteModalBackdrop').classList.remove('open');
+  }
+
+  async function submitInviteWithComment(e) {
+    e.preventDefault();
+    const text = document.getElementById('inviteCommentInput').value.trim();
+    closeInviteModal();
+    await performSwipe('like', text);
+  }
+
+  function closeMatchModal() {
+    document.getElementById('matchModalBackdrop').classList.remove('open');
+  }
+
+  async function requestMoreQuota() {
+    try {
+      const res = await fetch('/api/hr/quota-request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: 'Просим увеличить дневной лимит лайков HR в свайп-ленте.' }),
+      });
+      if (res.ok) {
+        showToast('📩 Запрос на расширение лимита отправлен администратору');
+      } else {
+        showToast('⚠️ Не удалось отправить запрос');
+      }
+    } catch (e) {
+      showToast('⚠️ Ошибка сети');
+    }
+  }
+
+  document.addEventListener('keydown', (e) => {
+    const tag = (document.activeElement?.tagName || '').toUpperCase();
+    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return;
+    if (document.querySelector('.modal-backdrop.open')) return;
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      performSwipe('skip');
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      performSwipe('like');
+    }
+  });
+
+  document.addEventListener('DOMContentLoaded', () => {
+    updateLikesQuotaUI(likesQuota);
+    if (currentVacancyId) loadFeed();
+  });
+</script>
+{% endblock %}

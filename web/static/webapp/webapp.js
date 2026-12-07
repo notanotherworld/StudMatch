@@ -51,12 +51,65 @@
     feed: [],
     currentCardIndex: 0,
     matches: [],
+    vacancyMatches: [],
     incomingLikes: [],
     activeTab: "explore",
     isSwiping: false,
     selectedCandidateForSuperlike: null,
     selectedCandidateForReport: null,
   };
+
+  // M4: Student Vacancies & HR Mode States
+  const vacancyState = {
+    feed: [],
+    currentIndex: 0,
+    swipedIds: new Set(),
+    quota: null,
+    careerIsComplete: true,
+    isSwiping: false,
+    isLoading: false,
+    requestSeq: 0,
+    filters: {
+      q: "",
+      direction: "",
+      work_format: "",
+      employment_type: "",
+      only_paid: false,
+    },
+    selectedForModal: null,
+    coverNoteContext: null, // { mode: "student"|"hr", item, vacancyId?, cardEl? }
+    reportTargetVacancy: null,
+    lastMatch: null,
+  };
+
+  const hrState = {
+    activeRole: "student", // "student" | "hr"
+    activeEmployerId: localStorage.getItem("studmatch_hr_employer_id") || "",
+    activeTab: "swipes", // "swipes" | "vacancies" | "chats"
+    vacancies: [],
+    activeVacancyId: "",
+    vacancyStatusFilter: "all",
+    feed: [],
+    currentIndex: 0,
+    swipedIds: new Set(),
+    quota: null,
+    likesQuota: null,
+    matches: [],
+    chatsVacancyFilter: "",
+    candFilters: {
+      work_format: "",
+      min_year: "",
+      max_year: "",
+      only_verified: false,
+      min_rating: "",
+      skills_q: "",
+    },
+    isSwiping: false,
+    feedRequestSeq: 0,
+  };
+
+  let vacancyDragAbortController = null;
+  let hrDragAbortController = null;
 
   const GIFTS_ASSET_VERSION = "20261001_v4";
   const DEFAULT_FALLBACK_AVATAR = "/static/webapp/assets/default_avatar.jpg";
@@ -68,9 +121,16 @@
   function safeUrl(url, allowStatic = true) {
     if (!url || typeof url !== "string") return "";
     const trimmed = url.trim();
-    if (!trimmed || /[\s"'<>]/.test(trimmed)) return "";
+    if (!trimmed || /[\s"'<>]/.test(trimmed) || trimmed.includes("..")) return "";
     if (/^https?:\/\//i.test(trimmed)) return trimmed;
-    if (allowStatic && trimmed.startsWith("/static/")) return trimmed;
+    if (
+      allowStatic &&
+      (trimmed.startsWith("/static/") ||
+        trimmed.startsWith("/uploads/") ||
+        trimmed.startsWith("/api/webapp/photo/"))
+    ) {
+      return trimmed;
+    }
     return "";
   }
 
@@ -198,6 +258,8 @@
   // API helper with Authorization header, 401 retry and HTTP status propagation (FE-H3)
   async function apiFetch(url, options = {}) {
     const fetchOpts = { ...options };
+    delete fetchOpts.skipAuthRetry;
+    delete fetchOpts._retried;
     const headers = { ...(options.headers || {}) };
     if (state.token) {
       headers["Authorization"] = `Bearer ${state.token}`;
@@ -208,7 +270,7 @@
     fetchOpts.headers = headers;
 
     const res = await fetch(url, fetchOpts);
-    if (res.status === 401 && !options._retried) {
+    if (res.status === 401 && !options._retried && !options.skipAuthRetry) {
       console.warn("[StudMatch] Token expired or 401, re-authenticating...");
       await authenticateUser();
       if (state.token) {
@@ -236,6 +298,31 @@
       }
     }
     return data;
+  }
+
+  function getEffectiveEmployerId() {
+    const profiles = Array.isArray(state.currentUser?.hr_profiles) ? state.currentUser.hr_profiles : [];
+    if (profiles.length === 0) {
+      hrState.activeEmployerId = "";
+      return "";
+    }
+    const found = profiles.find((p) => String(p.employer_id) === String(hrState.activeEmployerId));
+    if (found) return String(found.employer_id);
+    const firstId = String(profiles[0].employer_id);
+    hrState.activeEmployerId = firstId;
+    try {
+      localStorage.setItem("studmatch_hr_employer_id", firstId);
+    } catch (e) {}
+    return firstId;
+  }
+
+  async function hrApiFetch(url, options = {}) {
+    const empId = getEffectiveEmployerId();
+    const headers = { ...(options.headers || {}) };
+    if (empId) {
+      headers["X-Employer-Id"] = empId;
+    }
+    return apiFetch(url, { ...options, headers });
   }
 
   let isAuthenticating = false;
@@ -353,6 +440,14 @@
       try { activeCardDragAbortController.abort(); } catch (e) {}
       activeCardDragAbortController = null;
     }
+    if (vacancyDragAbortController) {
+      try { vacancyDragAbortController.abort(); } catch (e) {}
+      vacancyDragAbortController = null;
+    }
+    if (hrDragAbortController) {
+      try { hrDragAbortController.abort(); } catch (e) {}
+      hrDragAbortController = null;
+    }
 
     // 2. Закрываем активные модальные окна
     for (let i = 0; i < 10; i++) {
@@ -365,6 +460,7 @@
       localStorage.removeItem("studmatch_tg_user_id");
       localStorage.removeItem("studmatch_mode");
       localStorage.removeItem("studmatch_notifications");
+      localStorage.removeItem("studmatch_hr_employer_id");
       sessionStorage.removeItem("maintenance_modal_seen");
     } catch (e) {}
 
@@ -373,10 +469,47 @@
     state.feed = [];
     state.currentCardIndex = 0;
     state.matches = [];
+    state.vacancyMatches = [];
     state.incomingLikes = [];
     state.isSwiping = false;
     state.selectedCandidateForSuperlike = null;
     state.selectedCandidateForReport = null;
+
+    vacancyState.feed = [];
+    vacancyState.currentIndex = 0;
+    vacancyState.swipedIds.clear();
+    vacancyState.isSwiping = false;
+    vacancyState.quota = null;
+    vacancyState.selectedForModal = null;
+    vacancyState.coverNoteContext = null;
+    vacancyState.reportTargetVacancy = null;
+    vacancyState.lastMatch = null;
+
+    hrState.activeRole = "student";
+    hrState.activeEmployerId = "";
+    hrState.activeTab = "swipes";
+    hrState.vacancies = [];
+    hrState.activeVacancyId = "";
+    hrState.feed = [];
+    hrState.currentIndex = 0;
+    hrState.swipedIds.clear();
+    hrState.isSwiping = false;
+    hrState.matches = [];
+    document.body.classList.remove("hr-mode");
+    const hrBar = document.getElementById("hrHeaderContextBar");
+    if (hrBar) hrBar.style.display = "none";
+    const hrNav = document.getElementById("hrBottomNavWrap");
+    if (hrNav) hrNav.style.display = "none";
+    const hrScr = document.getElementById("screen-hr");
+    if (hrScr) {
+      hrScr.classList.remove("active");
+      hrScr.style.display = "none";
+    }
+    const roleBtn = document.getElementById("hrRoleSwitcherBtn");
+    if (roleBtn) roleBtn.style.display = "none";
+
+    currentChatKind = "regular";
+    currentChatVacancyRole = "candidate";
     currentChatMatchId = null;
     currentChatPartner = null;
     currentChatMatchData = null;
@@ -657,6 +790,9 @@
     document.getElementById("pillProjects")?.classList.toggle("active", curMode === "projects");
     document.body.classList.toggle("career-theme", curMode === "career");
     document.body.classList.toggle("projects-theme", curMode === "projects");
+    if (typeof updateHrRoleHeaderUI === "function") {
+      updateHrRoleHeaderUI();
+    }
   }
 
   // 2. Навигация по табам
@@ -1347,9 +1483,10 @@
   async function fetchInitialBadges() {
     try {
       const curMode = state.currentUser?.mode || localStorage.getItem("studmatch_mode") || "dating";
-      const [likesData, matchesData] = await Promise.allSettled([
+      const [likesData, matchesData, vacMatchesData] = await Promise.allSettled([
         apiFetch("/api/webapp/incoming_likes"),
         apiFetch(`/api/webapp/matches?mode=${encodeURIComponent(curMode)}`),
+        apiFetch("/api/vacancy-matches?role=candidate"),
       ]);
 
       let likesCount = 0;
@@ -1360,17 +1497,32 @@
       let matchesCount = 0;
       if (matchesData.status === "fulfilled" && matchesData.value && matchesData.value.matches) {
         state.matches = matchesData.value.matches;
-        matchesCount = matchesData.value.matches.reduce((sum, m) => sum + (m.unread_count || 0), 0);
+        matchesCount += matchesData.value.matches.reduce((sum, m) => sum + (m.unread_count || 0), 0);
+      }
+      if (vacMatchesData.status === "fulfilled" && vacMatchesData.value && Array.isArray(vacMatchesData.value.items)) {
+        state.vacancyMatches = vacMatchesData.value.items;
+        matchesCount += vacMatchesData.value.items.reduce((sum, m) => sum + (m.unread_count || 0), 0);
       }
 
       updateNavBadges({ likes: likesCount, matches: matchesCount });
+
+      if (Array.isArray(state.currentUser?.hr_profiles) && state.currentUser.hr_profiles.length > 0) {
+        const empId = getEffectiveEmployerId();
+        hrApiFetch(`/api/webapp/hr/status${empId ? `?employer_id=${encodeURIComponent(empId)}` : ""}`)
+          .then((hrStatus) => {
+            if (hrStatus && hrStatus.status === "ok") {
+              updateHrChatsBadge(hrStatus.unread_count || 0);
+            }
+          })
+          .catch(() => {});
+      }
     } catch (e) {
       console.warn("Could not load initial badges:", e);
     }
   }
 
-  function switchTab(tabName) {
-    if (state.activeTab === tabName) return;
+  function switchTab(tabName, force = false) {
+    if (state.activeTab === tabName && !force) return;
     state.activeTab = tabName;
     triggerHaptic("light");
 
@@ -1379,7 +1531,12 @@
     });
 
     document.querySelectorAll(".app-screen").forEach((screen) => {
-      screen.classList.toggle("active", screen.id === `screen-${tabName}`);
+      if (screen.id === "screen-hr") {
+        screen.classList.remove("active");
+        screen.style.display = "none";
+      } else {
+        screen.classList.toggle("active", screen.id === `screen-${tabName}`);
+      }
     });
 
     const storiesRow = document.getElementById("storiesRow");
@@ -1401,30 +1558,24 @@
     }
   }
 
-  let currentCareerView = "swipe";
+  let currentCareerView = "vacancies";
+  let currentCareerNetworkingView = "feed";
 
-  function setCareerSubnavView(view) {
-    currentCareerView = view;
-    triggerHaptic("light");
-    document.getElementById("btnCareerSubnavSwipe")?.classList.toggle("active", view === "swipe");
-    document.getElementById("btnCareerSubnavFeed")?.classList.toggle("active", view === "feed");
+  function setCareerNetworkingSubView(netView) {
+    const resolvedNet = netView === "swipe" ? "swipe" : "feed";
+    currentCareerNetworkingView = resolvedNet;
+    document.getElementById("btnCareerNetCatalog")?.classList.toggle("active", resolvedNet === "feed");
+    document.getElementById("btnCareerNetSwipes")?.classList.toggle("active", resolvedNet === "swipe");
 
     const deckWrapper = document.querySelector(".deck-container");
     const careerView = document.getElementById("careerFeedView");
-    const projectsFeedView = document.getElementById("projectsFeedView");
-    const projectsMyView = document.getElementById("projectsMyView");
     const exploreScreen = document.getElementById("screen-explore");
 
-    if (projectsFeedView) projectsFeedView.style.display = "none";
-    if (projectsMyView) projectsMyView.style.display = "none";
-
-    if (view === "swipe") {
+    if (resolvedNet === "swipe") {
       document.body.classList.remove("feed-view-active");
       if (deckWrapper) deckWrapper.style.display = "flex";
       if (careerView) careerView.style.display = "none";
-      if (exploreScreen) {
-        exploreScreen.style.overflowY = "hidden";
-      }
+      if (exploreScreen) exploreScreen.style.overflowY = "hidden";
       state.feed = [];
       state.currentCardIndex = 0;
       loadFeed();
@@ -1440,6 +1591,50 @@
     }
   }
 
+  function setCareerSubnavView(view) {
+    let resolvedView = view;
+    if (view === "swipe" || view === "feed") {
+      currentCareerNetworkingView = view;
+      resolvedView = "networking";
+    }
+    if (resolvedView !== "vacancies" && resolvedView !== "networking") {
+      resolvedView = "vacancies";
+    }
+    currentCareerView = resolvedView;
+    triggerHaptic("light");
+
+    document.getElementById("btnCareerSubnavVacancies")?.classList.toggle("active", resolvedView === "vacancies");
+    document.getElementById("btnCareerSubnavNetworking")?.classList.toggle("active", resolvedView === "networking");
+
+    const netToggle = document.getElementById("careerNetworkingModeToggle");
+    const vacView = document.getElementById("careerVacanciesView");
+    const deckWrapper = document.querySelector(".deck-container");
+    const careerView = document.getElementById("careerFeedView");
+    const projectsFeedView = document.getElementById("projectsFeedView");
+    const projectsMyView = document.getElementById("projectsMyView");
+    const exploreScreen = document.getElementById("screen-explore");
+
+    if (projectsFeedView) projectsFeedView.style.display = "none";
+    if (projectsMyView) projectsMyView.style.display = "none";
+
+    if (resolvedView === "vacancies") {
+      document.body.classList.add("feed-view-active");
+      if (netToggle) netToggle.style.display = "none";
+      if (deckWrapper) deckWrapper.style.display = "none";
+      if (careerView) careerView.style.display = "none";
+      if (vacView) vacView.style.display = "flex";
+      if (exploreScreen) {
+        exploreScreen.style.overflowY = "auto";
+        exploreScreen.style.webkitOverflowScrolling = "touch";
+      }
+      loadVacanciesFeed();
+    } else {
+      if (vacView) vacView.style.display = "none";
+      if (netToggle) netToggle.style.display = "flex";
+      setCareerNetworkingSubView(currentCareerNetworkingView);
+    }
+  }
+
   let currentProjectsView = "swipe";
 
   function setProjectsSubnavView(view) {
@@ -1451,11 +1646,15 @@
 
     const deckWrapper = document.querySelector(".deck-container");
     const careerView = document.getElementById("careerFeedView");
+    const vacView = document.getElementById("careerVacanciesView");
+    const netToggle = document.getElementById("careerNetworkingModeToggle");
     const projectsFeedView = document.getElementById("projectsFeedView");
     const projectsMyView = document.getElementById("projectsMyView");
     const exploreScreen = document.getElementById("screen-explore");
 
     if (careerView) careerView.style.display = "none";
+    if (vacView) vacView.style.display = "none";
+    if (netToggle) netToggle.style.display = "none";
 
     if (view === "swipe") {
       document.body.classList.remove("feed-view-active");
@@ -1544,6 +1743,8 @@
     const exploreScreen = document.getElementById("screen-explore");
     const deckWrapper = document.querySelector(".deck-container");
     const careerView = document.getElementById("careerFeedView");
+    const vacView = document.getElementById("careerVacanciesView");
+    const netToggle = document.getElementById("careerNetworkingModeToggle");
     const projectsFeedView = document.getElementById("projectsFeedView");
     const projectsMyView = document.getElementById("projectsMyView");
 
@@ -1555,12 +1756,14 @@
       if (projectsSubnav) projectsSubnav.style.display = "none";
       if (projectsFeedView) projectsFeedView.style.display = "none";
       if (projectsMyView) projectsMyView.style.display = "none";
-      setCareerSubnavView(currentCareerView || "swipe");
+      setCareerSubnavView(currentCareerView || "vacancies");
     } else if (targetMode === "projects") {
       document.body.classList.add("projects-theme");
       document.body.classList.remove("career-theme");
       if (brandTitle) brandTitle.textContent = "StudMatch";
       if (careerSubnav) careerSubnav.style.display = "none";
+      if (netToggle) netToggle.style.display = "none";
+      if (vacView) vacView.style.display = "none";
       if (projectsSubnav) projectsSubnav.style.display = "flex";
       if (careerView) careerView.style.display = "none";
       setProjectsSubnavView(currentProjectsView || "swipe");
@@ -1570,6 +1773,8 @@
       document.body.classList.remove("feed-view-active");
       if (brandTitle) brandTitle.textContent = "StudMatch";
       if (careerSubnav) careerSubnav.style.display = "none";
+      if (netToggle) netToggle.style.display = "none";
+      if (vacView) vacView.style.display = "none";
       if (projectsSubnav) projectsSubnav.style.display = "none";
       if (careerView) careerView.style.display = "none";
       if (projectsFeedView) projectsFeedView.style.display = "none";
@@ -1801,9 +2006,10 @@
           `;
         }
       }
-      if (profile.career_portfolio_url) {
+      const safeCardPortfolioUrl = safeUrl(profile.career_portfolio_url, false);
+      if (safeCardPortfolioUrl) {
         careerPortfolioBtn = `
-          <a href="${escapeHtml(profile.career_portfolio_url)}" target="_blank" rel="noopener noreferrer" class="career-portfolio-link" style="margin:4px 0;display:inline-flex;" onclick="event.stopPropagation();">
+          <a href="${escapeHtml(safeCardPortfolioUrl)}" target="_blank" rel="noopener noreferrer" class="career-portfolio-link" style="margin:4px 0;display:inline-flex;" onclick="event.stopPropagation();">
             🔗 Резюме / Портфолио →
           </a>
         `;
@@ -2343,6 +2549,16 @@
       return true;
     }
 
+    // 7.5 Overlays opened over Chat Screen (Report / Vacancy Report / Vacancy Details)
+    for (const topOverChatId of ["vacancyReportModal", "reportModal", "vacancyDetailsModal"]) {
+      const topEl = document.getElementById(topOverChatId);
+      if (isElementVisible(topEl)) {
+        topEl.classList.remove("active");
+        topEl.style.display = "none";
+        return true;
+      }
+    }
+
     // 8. Chat Screen Modal
     const chatModal = document.getElementById("chatScreenModal");
     if (isElementVisible(chatModal)) {
@@ -2384,6 +2600,16 @@
       return true;
     }
 
+    // 10.5 M4 Vacancy & HR Modals
+    for (const mId of ["vacancyCoverNoteModal", "vacancyMatchModal", "hrLinkModal", "hrVacancyFormModal"]) {
+      const el = document.getElementById(mId);
+      if (isElementVisible(el)) {
+        el.classList.remove("active");
+        el.style.display = "none";
+        return true;
+      }
+    }
+
     // 11. Other active class-driven modals/sheets (убираем только .active)
     const genericModals = Array.from(document.querySelectorAll(".modal-overlay.active, .bottom-sheet-overlay.active, .modal-card.active"));
     if (genericModals.length > 0) {
@@ -2405,6 +2631,8 @@
       "projectDetailsModal", "founderCandidatesModal", "themeModal",
       "filtersModal", "reportModal", "adminHubModal", "supportDeckModal",
       "careerEditModal", "privacyModal", "legalDocsModal", "editProfileModal",
+      "vacancyCoverNoteModal", "vacancyDetailsModal", "vacancyReportModal",
+      "vacancyMatchModal", "hrLinkModal", "hrVacancyFormModal",
     ];
     for (const id of ids) {
       if (isElementVisible(document.getElementById(id))) return true;
@@ -2435,8 +2663,61 @@
       // Check if any modal is visibly open
       if (hasAnyVisibleModal()) return;
 
-      // Only on explore deck
+      // HR Candidate Swipes Deck
+      if (hrState.activeRole === "hr" && hrState.activeTab === "swipes") {
+        const topCand = hrState.feed[hrState.currentIndex];
+        const hrDeckEl = document.getElementById("hrCardDeck");
+        const topCard = hrDeckEl ? hrDeckEl.querySelector(".swipe-card:last-child") : null;
+        if (e.key === "ArrowLeft" && topCand) {
+          e.preventDefault();
+          triggerHrCardAction(topCand, "skip", null, topCard);
+        } else if (e.key === "ArrowRight" && topCand) {
+          e.preventDefault();
+          triggerHrCardAction(topCand, "like", null, topCard);
+        } else if (e.key === "ArrowUp" && topCand) {
+          e.preventDefault();
+          openCoverNoteModal("hr", topCand, topCard);
+        } else if ((e.key === " " || e.code === "Space") && topCard) {
+          e.preventDefault();
+          topCard.querySelector(".card-tap-right")?.click();
+        }
+        return;
+      }
+      if (hrState.activeRole === "hr") return;
+
+      // Student Career Vacancies Deck
+      if (state.activeTab === "explore" && state.currentUser?.mode === "career" && currentCareerView === "vacancies") {
+        const vacViewEl = document.getElementById("careerVacanciesView");
+        if (!isElementVisible(vacViewEl)) return;
+        const topVac = vacancyState.feed[vacancyState.currentIndex];
+        const vacDeckEl = document.getElementById("vacancyCardDeck");
+        const topCard = vacDeckEl ? vacDeckEl.querySelector(".swipe-card:last-child") : null;
+        if (e.key === "ArrowLeft" && topVac) {
+          e.preventDefault();
+          triggerVacancyCardAction(topVac, "skip", null, topCard);
+        } else if (e.key === "ArrowRight" && topVac) {
+          e.preventDefault();
+          triggerVacancyCardAction(topVac, "like", null, topCard);
+        } else if (e.key === "ArrowUp" && topVac) {
+          e.preventDefault();
+          openCoverNoteModal("student", topVac, topCard);
+        }
+        return;
+      }
+
+      // Only on active student swipe deck (never on non-deck Career/Projects views)
       if (state.activeTab === "explore") {
+        const curMode = state.currentUser?.mode || "dating";
+        if (curMode === "career" && (currentCareerView !== "networking" || currentCareerNetworkingView !== "swipe")) {
+          return;
+        }
+        if (curMode === "projects" && currentProjectsView !== "swipe") {
+          return;
+        }
+        const deckWrapper = document.querySelector(".deck-container");
+        if (deckWrapper && !isElementVisible(deckWrapper)) {
+          return;
+        }
         const remaining = state.feed.slice(state.currentCardIndex);
         const topProfile = remaining[0];
         const topCard = deckContainer ? deckContainer.querySelector(".swipe-card:last-child") : null;
@@ -4532,6 +4813,14 @@
         if (state.currentUser && res.profile) {
           Object.assign(state.currentUser, res.profile);
         }
+        if (state.currentUser?.career_is_complete) {
+          vacancyState.careerIsComplete = true;
+          const incBanner = document.getElementById("careerIncompleteBanner");
+          if (incBanner) incBanner.style.display = "none";
+          if (state.currentUser?.mode === "career" && currentCareerView === "vacancies") {
+            loadVacanciesFeed();
+          }
+        }
 
         closeProfileEditModal();
         await loadProfile();
@@ -4714,6 +5003,72 @@
   window.showMatchPopup = showMatchPopup;
 
   // 9. Раздел «Мэтчи» со встроенными чатами и открытием диалога
+  function renderVacancyMatchCardHtml(m, role = "candidate") {
+    const isHr = role === "hr";
+    const avatarUrl = isHr
+      ? (safeUrl(m.candidate_avatar) || DEFAULT_FALLBACK_AVATAR)
+      : (safeUrl(m.company_logo_url) || "/static/webapp/assets/icon_career.svg");
+    const titleName = isHr ? (m.candidate_name || "Кандидат") : (m.company_name || "Компания");
+    const unreadBadge = m.unread_count > 0 ? `<div class="match-unread-badge">${m.unread_count}</div>` : "";
+
+    let lastMsgText = "Нажмите, чтобы открыть чат по вакансии";
+    if (m.last_message && m.last_message.text) {
+      const isLastMine = m.last_message.sender_side === role;
+      const previewBody = m.last_message.msg_type === "cover_note"
+        ? `✉️ ${escapeHtml(m.last_message.text)}`
+        : escapeHtml(m.last_message.text);
+      lastMsgText = (isLastMine ? "Вы: " : "") + previewBody;
+    } else if (m.is_tg_unlocked) {
+      lastMsgText = "✈️ Контакты Telegram открыты";
+    }
+
+    const statusBadge = m.is_tg_unlocked
+      ? `<span class="match-status-pill unlocked">✈️ TG</span>`
+      : `<span class="match-status-pill chat">💬 Чат</span>`;
+
+    const closedBadge = m.is_vacancy_closed
+      ? `<span class="match-closed-pill">Вакансия закрыта</span>`
+      : "";
+
+    const stageLabels = {
+      new: "🆕 Новый",
+      screening: "👀 Скрининг",
+      interview: "📞 Интервью",
+      offer: "📝 Оффер",
+      hired: "✅ Нанят",
+      rejected: "❌ Отказ",
+    };
+    const stagePill = isHr
+      ? `<span class="match-stage-pill">${escapeHtml(stageLabels[m.kanban_status || "new"] || "🆕 Новый")}</span>`
+      : "";
+
+    const subMeta = isHr
+      ? [m.candidate_university, m.candidate_year ? `${m.candidate_year} курс` : ""].filter(Boolean).join(" • ") || "Кандидат"
+      : (m.vacancy_title || "Вакансия");
+
+    return `
+      <div class="match-item vacancy-match-item" data-vacancy-match-id="${escapeHtml(String(m.id || ""))}" data-vacancy-role="${escapeHtml(role)}">
+        <div class="match-avatar-wrap">
+          <img src="${escapeHtml(avatarUrl)}" class="match-avatar" alt="${escapeHtml(titleName)}" onerror="this.onerror=null;this.src='${DEFAULT_FALLBACK_AVATAR}';" />
+          ${unreadBadge}
+        </div>
+        <div class="match-info">
+          <div class="match-name-row">
+            <span class="match-name">${escapeHtml(titleName)}</span>
+            ${statusBadge}
+          </div>
+          <div class="match-vacancy-subtitle">
+            <span>💼 ${escapeHtml(m.vacancy_title || "Вакансия")}</span>
+            ${closedBadge}
+            ${stagePill}
+          </div>
+          ${isHr ? `<div class="match-univ">${escapeHtml(subMeta)}</div>` : ""}
+          <div class="match-last-msg">${lastMsgText}</div>
+        </div>
+      </div>
+    `;
+  }
+
   async function loadMatches() {
     const container = document.getElementById("matchesContainer");
     if (!container) return;
@@ -4730,24 +5085,40 @@
       else titleEl.textContent = "Взаимные мэтчи";
     }
     if (descEl) {
-      if (curMode === "career") descEl.textContent = "Общайтесь с будущими коллегами и единомышленниками";
+      if (curMode === "career") descEl.textContent = "Вакансии, отклики и деловой нетворкинг";
       else if (curMode === "projects") descEl.textContent = "Обсуждайте задачи и запуск проектов";
       else descEl.textContent = "Начните общение с понравившимися студентами";
     }
 
     try {
-      const data = await apiFetch(`/api/webapp/matches?mode=${encodeURIComponent(curMode)}`);
-      if (!data || !data.matches || data.matches.length === 0) {
-        state.matches = [];
-        updateNavBadges({ matches: 0 });
+      const [regRes, vacRes] = await Promise.allSettled([
+        apiFetch(`/api/webapp/matches?mode=${encodeURIComponent(curMode)}`),
+        apiFetch("/api/vacancy-matches?role=candidate"),
+      ]);
 
+      const regMatches = (regRes.status === "fulfilled" && regRes.value && Array.isArray(regRes.value.matches))
+        ? regRes.value.matches
+        : [];
+      const vacMatches = (vacRes.status === "fulfilled" && vacRes.value && Array.isArray(vacRes.value.items))
+        ? vacRes.value.items
+        : [];
+
+      state.matches = regMatches;
+      state.vacancyMatches = vacMatches;
+
+      const totalUnread =
+        regMatches.reduce((sum, m) => sum + (m.unread_count || 0), 0) +
+        vacMatches.reduce((sum, m) => sum + (m.unread_count || 0), 0);
+      updateNavBadges({ matches: totalUnread });
+
+      if (regMatches.length === 0 && vacMatches.length === 0) {
         let emptyIcon = "🫂";
         let emptyTitle = "Пока нет мэтчей";
         let emptyText = "Продолжайте свайпать в ленте, чтобы найти пару!";
         if (curMode === "career") {
           emptyIcon = "💼";
-          emptyTitle = "Пока нет контактов";
-          emptyText = "Ищите резюме и откликайтесь на вакансии в «Карьере»!";
+          emptyTitle = "Пока нет контактов и откликов";
+          emptyText = "Откликайтесь на вакансии или общайтесь в нетворкинге в разделе «Карьера»!";
         } else if (curMode === "projects") {
           emptyIcon = "💡";
           emptyTitle = "Пока нет проектных чатов";
@@ -4764,11 +5135,7 @@
         return;
       }
 
-      state.matches = data.matches;
-      const totalUnread = data.matches.reduce((sum, m) => sum + (m.unread_count || 0), 0);
-      updateNavBadges({ matches: totalUnread });
-
-      container.innerHTML = data.matches
+      const regularHtml = regMatches
         .map((m) => {
           const photoUrl = m.photo_url || "/static/webapp/assets/default_avatar.jpg";
           const verified = m.is_verified ? " 🎓" : "";
@@ -4827,7 +5194,34 @@
         })
         .join("");
 
-      container.querySelectorAll(".match-item").forEach((item) => {
+      const vacSectionHtml = vacMatches.length > 0
+        ? `
+          <div class="matches-section-header">💼 Отклики и вакансии (${vacMatches.length})</div>
+          ${vacMatches.map((m) => renderVacancyMatchCardHtml(m, "candidate")).join("")}
+        `
+        : "";
+
+      const regSectionHtml = regMatches.length > 0
+        ? `
+          ${vacMatches.length > 0 ? `<div class="matches-section-header">💬 Личные чаты (${regMatches.length})</div>` : ""}
+          ${regularHtml}
+        `
+        : "";
+
+      container.innerHTML = curMode === "career"
+        ? `${vacSectionHtml}${regSectionHtml}`
+        : `${regSectionHtml}${vacSectionHtml}`;
+
+      container.querySelectorAll(".match-item[data-vacancy-match-id]").forEach((item) => {
+        item.addEventListener("click", () => {
+          const vmId = item.dataset.vacancyMatchId;
+          if (vmId) {
+            openVacancyChat(vmId, "candidate");
+          }
+        });
+      });
+
+      container.querySelectorAll(".match-item[data-match-id]").forEach((item) => {
         item.addEventListener("click", () => {
           const matchId = item.dataset.matchId;
           if (matchId) {
@@ -4850,6 +5244,8 @@
   window.openMatchFullProfile = openMatchFullProfile;
 
   // ─── 11. In-App Chat Controller & Real-Time Engine ─────────────
+  let currentChatKind = "regular"; // "regular" | "vacancy"
+  let currentChatVacancyRole = "candidate"; // "candidate" | "hr"
   let currentChatMatchData = null;
   let chatWebSocket = null;
   let typingTimer = null;
@@ -4869,6 +5265,8 @@
   const chatActionReport = document.getElementById("chatActionReport");
   const chatActionUnmatch = document.getElementById("chatActionUnmatch");
   const chatTgBanner = document.getElementById("chatTgBanner");
+  const chatHrStageBar = document.getElementById("chatHrStageBar");
+  const chatHrStageSelect = document.getElementById("chatHrStageSelect");
   const chatMessagesContainer = document.getElementById("chatMessagesContainer");
   const chatLoadingSpinner = document.getElementById("chatLoadingSpinner");
   const chatMessagesInner = document.getElementById("chatMessagesInner");
@@ -4887,6 +5285,18 @@
   // Открытие диалога
   async function openChat(matchId, initialDraft = "") {
     if (!matchId) return;
+    currentChatKind = "regular";
+    currentChatVacancyRole = "candidate";
+    if (chatHrStageBar) chatHrStageBar.style.display = "none";
+    const giftBtnEl = document.getElementById("chatSendGiftBtn");
+    if (giftBtnEl) giftBtnEl.style.display = "";
+    if (chatActionViewProfile) {
+      chatActionViewProfile.style.display = "";
+      const span = chatActionViewProfile.querySelector("span");
+      if (span) span.textContent = "👤 Открыть анкету";
+    }
+    if (chatActionReport) chatActionReport.style.display = "";
+
     triggerHaptic("light");
     const openSeq = ++chatOpenSeq;
     currentChatMatchId = matchId;
@@ -5041,11 +5451,165 @@
   }
   window.openChat = openChat;
 
+  function normalizeVacancyMatchForChat(matchObj, role) {
+    const m = { ...(matchObj || {}) };
+    const isHr = role === "hr";
+    m.partner_tg_username = isHr ? (m.candidate_tg_username || null) : (m.employer_tg_contact || null);
+    m.my_tg_approved = isHr ? Boolean(m.hr_tg_approved) : Boolean(m.candidate_tg_approved);
+    m.partner_tg_approved = isHr ? Boolean(m.candidate_tg_approved) : Boolean(m.hr_tg_approved);
+    m.partner = {
+      id: isHr ? m.candidate_user_id : m.employer_id,
+      name: isHr ? (m.candidate_name || "Кандидат") : (m.company_name || "Компания"),
+      photo_url: isHr
+        ? (safeUrl(m.candidate_avatar) || DEFAULT_FALLBACK_AVATAR)
+        : (safeUrl(m.company_logo_url) || "/static/webapp/assets/icon_career.svg"),
+      tg_username: m.partner_tg_username,
+      university: m.candidate_university,
+      year: m.candidate_year,
+    };
+    return m;
+  }
+
+  async function openVacancyChat(matchId, role = "candidate", initialDraft = "") {
+    if (!matchId) return;
+    const resolvedRole = role === "hr" ? "hr" : "candidate";
+    currentChatKind = "vacancy";
+    currentChatVacancyRole = resolvedRole;
+
+    const giftBtnEl = document.getElementById("chatSendGiftBtn");
+    if (giftBtnEl) giftBtnEl.style.display = "none";
+    if (chatActionViewProfile) {
+      chatActionViewProfile.style.display = "";
+      const span = chatActionViewProfile.querySelector("span");
+      if (span) {
+        span.textContent = resolvedRole === "hr" ? "👤 Открыть анкету" : "💼 О вакансии";
+      }
+    }
+    if (chatActionReport) {
+      chatActionReport.style.display = resolvedRole === "candidate" ? "" : "none";
+    }
+    if (chatHrStageBar) {
+      chatHrStageBar.style.display = resolvedRole === "hr" ? "flex" : "none";
+    }
+
+    triggerHaptic("light");
+    const openSeq = ++chatOpenSeq;
+    currentChatMatchId = String(matchId);
+
+    if (chatDropdownMenu) chatDropdownMenu.style.display = "none";
+    if (chatScreenModal) chatScreenModal.style.display = "flex";
+    if (chatLoadingSpinner) chatLoadingSpinner.style.display = "flex";
+    if (chatMessagesInner) chatMessagesInner.innerHTML = "";
+    if (chatTypingIndicator) chatTypingIndicator.style.display = "none";
+    if (chatTgBanner) chatTgBanner.innerHTML = "";
+    if (chatPartnerStatus) chatPartnerStatus.textContent = "загрузка...";
+    if (chatScrollBottomBtn) chatScrollBottomBtn.style.display = "none";
+    chatUnreadWhileScrolled = 0;
+    updateScrollBottomBtnBadge();
+
+    if (chatInputText) {
+      chatInputText.value = initialDraft || "";
+      chatInputText.style.height = "auto";
+    }
+    if (chatSendBtn) chatSendBtn.disabled = !initialDraft;
+
+    if (tg?.BackButton) {
+      tg.BackButton.show();
+      tg.BackButton.onClick(closeChat);
+    }
+
+    try {
+      const url = `/api/vacancy-matches/${encodeURIComponent(matchId)}/messages?role=${encodeURIComponent(resolvedRole)}`;
+      const data = resolvedRole === "hr" ? await hrApiFetch(url) : await apiFetch(url);
+      if (openSeq !== chatOpenSeq) return;
+      if (!data || data._httpOk === false || data.status === "error") {
+        throw new Error(data?.detail || "Не удалось загрузить чат по вакансии");
+      }
+
+      const rawMatch = data.match || {};
+      const matchData = normalizeVacancyMatchForChat(rawMatch, resolvedRole);
+      const resolvedMatchId = String(matchData.id || matchId);
+      currentChatMatchId = resolvedMatchId;
+      currentChatMatchData = matchData;
+      currentChatPartner = matchData.partner;
+
+      if (chatPartnerName) {
+        chatPartnerName.textContent = currentChatPartner.name;
+      }
+      if (chatPartnerPremBadge) {
+        chatPartnerPremBadge.style.display = "none";
+      }
+      if (chatPartnerAvatar) {
+        chatPartnerAvatar.src = currentChatPartner.photo_url;
+        chatPartnerAvatar.onerror = function () {
+          this.onerror = null;
+          this.src = DEFAULT_FALLBACK_AVATAR;
+        };
+      }
+      if (chatTypingName) {
+        chatTypingName.textContent = currentChatPartner.name;
+      }
+      if (chatPartnerOnlineDot) {
+        chatPartnerOnlineDot.style.display = "none";
+      }
+      if (chatPartnerStatus) {
+        const closedSuffix = matchData.is_vacancy_closed ? " • Вакансия закрыта" : "";
+        chatPartnerStatus.textContent = `${matchData.vacancy_title || "Вакансия"}${closedSuffix}`;
+      }
+
+      if (resolvedRole === "hr" && chatHrStageSelect) {
+        const st = matchData.kanban_status || "new";
+        chatHrStageSelect.value = st;
+        chatHrStageSelect.dataset.prevStage = st;
+      }
+
+      renderChatTgBanner(currentChatMatchData);
+      if (chatLoadingSpinner) chatLoadingSpinner.style.display = "none";
+
+      const rawMsgs = data.messages || data.items || [];
+      const normalizedMsgs = rawMsgs.map((m) => ({
+        ...m,
+        is_mine: m.sender_side === resolvedRole,
+        is_read: resolvedRole === "candidate" ? Boolean(m.is_read_by_hr) : Boolean(m.is_read_by_candidate),
+      }));
+      renderChatMessages(normalizedMsgs);
+
+      const chatBlockedBanner = document.getElementById("chatBlockedBanner");
+      if (chatBlockedBanner) chatBlockedBanner.style.display = "none";
+      if (chatInputText) {
+        chatInputText.disabled = false;
+        chatInputText.placeholder = "Напишите сообщение...";
+      }
+      if (chatSendBtn) {
+        chatSendBtn.disabled = !chatInputText?.value?.trim();
+        chatSendBtn.style.opacity = "1";
+      }
+
+      chatWsReconnectAttempts = 0;
+      connectChatWebSocket(resolvedMatchId);
+    } catch (err) {
+      if (openSeq !== chatOpenSeq) return;
+      console.error("[VacancyChat] Error loading chat:", err);
+      if (chatLoadingSpinner) chatLoadingSpinner.style.display = "none";
+      if (chatMessagesInner) {
+        chatMessagesInner.innerHTML = `
+          <div style="text-align:center;padding:40px 20px;color:var(--text-muted);">
+            <div style="font-size:36px;margin-bottom:8px;">⚠️</div>
+            <div>${escapeHtml(err?.message || "Не удалось загрузить диалог")}</div>
+          </div>
+        `;
+      }
+    }
+  }
+  window.openVacancyChat = openVacancyChat;
+
   // Закрытие диалога
   function closeChat() {
     triggerHaptic("light");
+    const closedKind = currentChatKind;
     if (chatScreenModal) chatScreenModal.style.display = "none";
     if (chatScrollBottomBtn) chatScrollBottomBtn.style.display = "none";
+    if (chatHrStageBar) chatHrStageBar.style.display = "none";
     chatUnreadWhileScrolled = 0;
     updateScrollBottomBtnBadge();
     const chatBlockedBanner = document.getElementById("chatBlockedBanner");
@@ -5074,6 +5638,8 @@
     currentChatMatchId = null;
     currentChatPartner = null;
     currentChatMatchData = null;
+    currentChatKind = "regular";
+    currentChatVacancyRole = "candidate";
 
     if (tg?.BackButton) {
       tg.BackButton.hide();
@@ -5081,7 +5647,11 @@
     }
 
     // Обновляем список мэтчей
-    loadMatches();
+    if (hrState.activeRole === "hr") {
+      loadHrMatches();
+    } else {
+      loadMatches();
+    }
   }
   window.closeChat = closeChat;
 
@@ -5090,27 +5660,47 @@
     if (!chatTgBanner || !matchData) return;
 
     const partnerUsername = matchData.partner_tg_username || matchData.partner?.tg_username;
+    const candidateEmail = (currentChatKind === "vacancy" && currentChatVacancyRole === "hr")
+      ? (matchData.candidate_email || "")
+      : "";
+
     if (matchData.is_tg_unlocked && partnerUsername) {
-      const cleanTg = String(partnerUsername).replace("@", "").trim();
+      const rawContact = String(partnerUsername).trim();
+      const safeContactHref = safeUrl(rawContact, false);
+      const cleanTg = rawContact.replace(/^@/, "");
+      const btnLabel = safeContactHref ? "💬 Открыть контакт" : `💬 @${escapeHtml(cleanTg)}`;
+
       chatTgBanner.innerHTML = `
         <div class="chat-tg-banner-text">
-          <div class="chat-tg-banner-title">🎉 Контакты Telegram открыты!</div>
-          <div class="chat-tg-banner-desc">Вы и собеседник обоюдно подтвердили переход в Telegram.</div>
+          <div class="chat-tg-banner-title">🎉 Контакты открыты!</div>
+          <div class="chat-tg-banner-desc">
+            Обе стороны подтвердили обмен контактами.${candidateEmail ? `<br>✉️ <b>${escapeHtml(candidateEmail)}</b>` : ""}
+          </div>
         </div>
         <button type="button" class="chat-tg-banner-btn unlocked" id="btnChatBannerOpenTg">
-          <span>💬 @${escapeHtml(cleanTg)}</span>
+          <span>${btnLabel}</span>
         </button>
       `;
 
       document.getElementById("btnChatBannerOpenTg")?.addEventListener("click", () => {
         triggerHaptic("medium");
-        openTelegramContact(cleanTg);
+        if (safeContactHref) {
+          if (tg?.openTelegramLink && safeContactHref.includes("t.me")) {
+            tg.openTelegramLink(safeContactHref);
+          } else {
+            window.open(safeContactHref, "_blank", "noopener,noreferrer");
+          }
+        } else {
+          openTelegramContact(cleanTg);
+        }
       });
     } else if (matchData.is_tg_unlocked) {
       chatTgBanner.innerHTML = `
         <div class="chat-tg-banner-text">
           <div class="chat-tg-banner-title">🎉 Контакты открыты!</div>
-          <div class="chat-tg-banner-desc">Вы и собеседник подтвердили переход в Telegram. Напишите в чате, чтобы обменяться контактами напрямую!</div>
+          <div class="chat-tg-banner-desc">
+            Вы и собеседник подтвердили переход в Telegram.${candidateEmail ? `<br>✉️ <b>${escapeHtml(candidateEmail)}</b>` : " Напишите в чате, чтобы обменяться контактами напрямую!"}
+          </div>
         </div>
       `;
     } else if (matchData.my_tg_approved) {
@@ -5150,17 +5740,34 @@
 
     let ok = false;
     try {
-      const res = await apiFetch(`/api/webapp/matches/${currentChatMatchId}/request_telegram`, {
-        method: "POST"
-      });
+      let res;
+      if (currentChatKind === "vacancy") {
+        const url = `/api/vacancy-matches/${encodeURIComponent(currentChatMatchId)}/request-telegram?role=${encodeURIComponent(currentChatVacancyRole)}`;
+        res = currentChatVacancyRole === "hr"
+          ? await hrApiFetch(url, { method: "POST" })
+          : await apiFetch(url, { method: "POST" });
+      } else {
+        res = await apiFetch(`/api/webapp/matches/${currentChatMatchId}/request_telegram`, {
+          method: "POST"
+        });
+      }
 
       if (res && res.status === "ok") {
         ok = true;
         triggerHaptic("success");
-        currentChatMatchData.is_tg_unlocked = res.is_tg_unlocked;
-        currentChatMatchData.my_tg_approved = res.my_tg_approved;
-        currentChatMatchData.partner_tg_approved = res.partner_tg_approved;
-        currentChatMatchData.partner_tg_username = res.partner_tg_username;
+        currentChatMatchData.is_tg_unlocked = Boolean(res.is_tg_unlocked);
+        currentChatMatchData.my_tg_approved = Boolean(res.my_tg_approved);
+        currentChatMatchData.partner_tg_approved = Boolean(res.partner_tg_approved);
+        if (currentChatKind === "vacancy") {
+          currentChatMatchData.candidate_tg_approved = Boolean(res.candidate_tg_approved);
+          currentChatMatchData.hr_tg_approved = Boolean(res.hr_tg_approved);
+          currentChatMatchData.candidate_tg_username = res.candidate_tg_username ?? currentChatMatchData.candidate_tg_username;
+          currentChatMatchData.candidate_email = res.candidate_email ?? currentChatMatchData.candidate_email;
+          currentChatMatchData.employer_tg_contact = res.employer_tg_contact ?? currentChatMatchData.employer_tg_contact;
+          currentChatMatchData.partner_tg_username = res.partner_tg_username || (currentChatVacancyRole === "hr" ? res.candidate_tg_username : res.employer_tg_contact);
+        } else {
+          currentChatMatchData.partner_tg_username = res.partner_tg_username;
+        }
         renderChatTgBanner(currentChatMatchData);
       } else {
         triggerHaptic("error");
@@ -5183,6 +5790,23 @@
   function renderChatMessages(messages) {
     if (!chatMessagesInner) return;
     if (!messages || messages.length === 0) {
+      if (currentChatKind === "vacancy") {
+        const vacTitle = currentChatMatchData?.vacancy_title || "Вакансия";
+        const pName = currentChatPartner?.name || "Собеседник";
+        const pAvatar = currentChatPartner?.photo_url || DEFAULT_FALLBACK_AVATAR;
+        chatMessagesInner.innerHTML = `
+          <div class="chat-empty-dialog-state">
+            <div class="chat-empty-avatar-wrap">
+              <img src="${escapeHtml(pAvatar)}" class="chat-empty-avatar" alt="${escapeHtml(pName)}" onerror="this.onerror=null;this.src='${DEFAULT_FALLBACK_AVATAR}';" />
+              <span class="chat-empty-sparkle">💼</span>
+            </div>
+            <h4 class="chat-empty-title">Мэтч по вакансии «${escapeHtml(vacTitle)}»</h4>
+            <p class="chat-empty-subtitle">Начните диалог с ${escapeHtml(pName)} и договоритесь о следующих шагах.</p>
+          </div>
+        `;
+        return;
+      }
+
       const pName = currentChatPartner?.name || "Собеседник";
       const pAvatar = currentChatPartner?.photo_url || currentChatPartner?.avatar_url || "/static/webapp/assets/default_avatar.jpg";
       const pUniv = currentChatPartner?.university || "";
@@ -5318,13 +5942,18 @@
     }
 
     const checkmarks = isMine ? (msg.is_read ? "✓✓" : "✓") : "";
+    const isCoverNote = msg.msg_type === "cover_note";
+    const coverBadge = isCoverNote
+      ? `<div class="chat-cover-note-badge">${msg.sender_side === "hr" ? "💌 Приглашение HR" : "✉️ Сопроводительное письмо"}</div>`
+      : "";
 
     return `
-      <div class="chat-msg-row ${isMine ? 'outgoing' : 'incoming'}" data-msg-id="${msg.id}">
-        <div class="chat-bubble">
+      <div class="chat-msg-row ${isMine ? 'outgoing' : 'incoming'}" data-msg-id="${escapeHtml(String(msg.id || ''))}">
+        <div class="chat-bubble ${isCoverNote ? 'chat-cover-note-bubble' : ''}">
+          ${coverBadge}
           <div class="chat-bubble-text">${escapeHtml(msg.text)}</div>
           <div class="chat-bubble-footer">
-            <span class="chat-bubble-time">${timeStr}</span>
+            <span class="chat-bubble-time">${escapeHtml(timeStr)}</span>
             ${isMine ? `<span class="chat-read-status">${checkmarks}</span>` : ""}
           </div>
         </div>
@@ -5401,15 +6030,28 @@
     }
 
     try {
-      const res = await apiFetch(`/api/webapp/matches/${currentChatMatchId}/messages`, {
-        method: "POST",
-        body: JSON.stringify({ text: text })
-      });
+      let res;
+      if (currentChatKind === "vacancy") {
+        const msgUrl = `/api/vacancy-matches/${encodeURIComponent(currentChatMatchId)}/messages?role=${encodeURIComponent(currentChatVacancyRole)}`;
+        res = currentChatVacancyRole === "hr"
+          ? await hrApiFetch(msgUrl, { method: "POST", body: JSON.stringify({ text: text }) })
+          : await apiFetch(msgUrl, { method: "POST", body: JSON.stringify({ text: text }) });
+      } else {
+        res = await apiFetch(`/api/webapp/matches/${currentChatMatchId}/messages`, {
+          method: "POST",
+          body: JSON.stringify({ text: text })
+        });
+      }
 
       if (res && res.status === "ok" && res.message) {
         const el = chatMessagesInner.querySelector(`[data-msg-id="${tempId}"]`);
         if (el) {
-          el.dataset.msgId = res.message.id;
+          const existingReal = chatMessagesInner.querySelector(`[data-msg-id="${CSS.escape(String(res.message.id))}"]`);
+          if (existingReal) {
+            el.remove();
+          } else {
+            el.dataset.msgId = res.message.id;
+          }
         }
       } else {
         throw new Error(res?.detail || res?.message || "Не удалось отправить сообщение");
@@ -5445,7 +6087,16 @@
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     const host = window.location.host;
     const token = state.token || "";
-    const wsUrl = `${protocol}//${host}/api/webapp/ws/chat/${encodeURIComponent(matchId)}?token=${encodeURIComponent(token)}`;
+    let wsUrl = "";
+    if (currentChatKind === "vacancy") {
+      wsUrl = `${protocol}//${host}/api/ws/vacancy-chat/${encodeURIComponent(matchId)}?token=${encodeURIComponent(token)}&as_role=${encodeURIComponent(currentChatVacancyRole)}`;
+      if (currentChatVacancyRole === "hr") {
+        const empId = getEffectiveEmployerId();
+        if (empId) wsUrl += `&employer_id=${encodeURIComponent(empId)}`;
+      }
+    } else {
+      wsUrl = `${protocol}//${host}/api/webapp/ws/chat/${encodeURIComponent(matchId)}?token=${encodeURIComponent(token)}`;
+    }
 
     try {
       const ws = new WebSocket(wsUrl);
@@ -5509,17 +6160,42 @@
     }
   }
 
+  function appendChatSystemMessageDedup(sysMsg) {
+    if (!sysMsg || !chatMessagesInner) return;
+    if (sysMsg.id && chatMessagesInner.querySelector(`[data-msg-id="${CSS.escape(String(sysMsg.id))}"]`)) {
+      return;
+    }
+    if (!chatMessagesInner.querySelector(".chat-msg-row") && !chatMessagesInner.querySelector(".chat-system-card")) {
+      chatMessagesInner.innerHTML = "";
+    }
+    chatMessagesInner.insertAdjacentHTML("beforeend", renderMessageHtml({
+      id: sysMsg.id,
+      text: sysMsg.text,
+      msg_type: sysMsg.msg_type || "system",
+      sender_side: sysMsg.sender_side || "system",
+      is_mine: false,
+      created_at: sysMsg.created_at,
+    }));
+    if (isChatNearBottom(90)) {
+      scrollChatToBottom(true);
+    }
+  }
+
   function handleChatWsEvent(data) {
     if (!data || !data.type) return;
 
     if (data.type === "new_message") {
-      const msg = data.message;
+      const msg = data.message || (data.id ? data : null);
       if (!msg) return;
 
-      const isMine = String(msg.sender_id) === String(state.currentUser?.id);
+      const isVacChat = currentChatKind === "vacancy";
+      const isSystemMsg = msg.sender_side === "system" || msg.msg_type === "system" || msg.msg_type === "tg_request" || msg.msg_type === "tg_approved";
+      const isMine = isVacChat
+        ? (msg.sender_side === currentChatVacancyRole)
+        : (String(msg.sender_id) === String(state.currentUser?.id));
       const isGift = msg.msg_type === "gift";
-      // Показываем входящие сообщения + собственные подарочные карточки, если ещё не отрисованы (FE-H8, FE-M5)
-      if (!isMine || isGift) {
+      // Показываем входящие сообщения + собственные подарочные/системные карточки, если ещё не отрисованы
+      if (!isMine || isGift || isSystemMsg) {
         if (msg.id && chatMessagesInner && chatMessagesInner.querySelector(`[data-msg-id="${CSS.escape(String(msg.id))}"]`)) {
           return;
         }
@@ -5533,6 +6209,7 @@
             id: msg.id,
             text: msg.text,
             msg_type: msg.msg_type,
+            sender_side: msg.sender_side,
             gift_data: msg.gift_data,
             is_mine: isMine,
             is_read: !isMine,
@@ -5554,13 +6231,19 @@
         }
       }
     } else if (data.type === "read") {
+      if (currentChatKind === "vacancy" && data.reader_side === currentChatVacancyRole) {
+        return;
+      }
       if (chatMessagesInner) {
         chatMessagesInner.querySelectorAll(".chat-msg-row.outgoing .chat-read-status").forEach((el) => {
           el.textContent = "✓✓";
         });
       }
     } else if (data.type === "typing") {
-      if (String(data.user_id) !== String(state.currentUser?.id)) {
+      const isPartnerTyping = currentChatKind === "vacancy"
+        ? Boolean(data.actor_side && data.actor_side !== currentChatVacancyRole)
+        : (String(data.user_id) !== String(state.currentUser?.id));
+      if (isPartnerTyping) {
         if (chatTypingIndicator) {
           chatTypingIndicator.style.display = "flex";
           clearTimeout(typingTimer);
@@ -5575,50 +6258,74 @@
     } else if (data.type === "tg_approval_update") {
       triggerHaptic("success");
       if (currentChatMatchData) {
-        currentChatMatchData.is_tg_unlocked = data.is_tg_unlocked;
-        if (data.is_tg_unlocked && data.partner_tg_username) {
-          currentChatMatchData.partner_tg_username = data.partner_tg_username;
-        } else if (data.is_tg_unlocked && currentChatMatchId && !currentChatMatchData.partner_tg_username) {
-          apiFetch(`/api/webapp/matches/${currentChatMatchId}/messages`).then((freshData) => {
-            if (freshData) {
-              const freshMatch = freshData.match || freshData;
-              currentChatMatchData.partner_tg_username = freshMatch.partner_tg_username || freshMatch.partner?.tg_username;
-              renderChatTgBanner(currentChatMatchData);
-            }
-          }).catch(console.warn);
+        currentChatMatchData.is_tg_unlocked = Boolean(data.is_tg_unlocked);
+        if (currentChatKind === "vacancy") {
+          currentChatMatchData.candidate_tg_approved = Boolean(data.candidate_tg_approved);
+          currentChatMatchData.hr_tg_approved = Boolean(data.hr_tg_approved);
+          currentChatMatchData.my_tg_approved = currentChatVacancyRole === "candidate"
+            ? Boolean(data.candidate_tg_approved)
+            : Boolean(data.hr_tg_approved);
+          currentChatMatchData.partner_tg_approved = currentChatVacancyRole === "candidate"
+            ? Boolean(data.hr_tg_approved)
+            : Boolean(data.candidate_tg_approved);
+          currentChatMatchData.candidate_tg_username = data.candidate_tg_username ?? currentChatMatchData.candidate_tg_username;
+          currentChatMatchData.candidate_email = data.candidate_email ?? currentChatMatchData.candidate_email;
+          currentChatMatchData.employer_tg_contact = data.employer_tg_contact ?? currentChatMatchData.employer_tg_contact;
+          currentChatMatchData.partner_tg_username = currentChatVacancyRole === "candidate"
+            ? currentChatMatchData.employer_tg_contact
+            : currentChatMatchData.candidate_tg_username;
+        } else {
+          if (data.is_tg_unlocked && data.partner_tg_username) {
+            currentChatMatchData.partner_tg_username = data.partner_tg_username;
+          } else if (data.is_tg_unlocked && currentChatMatchId && !currentChatMatchData.partner_tg_username) {
+            apiFetch(`/api/webapp/matches/${currentChatMatchId}/messages`).then((freshData) => {
+              if (freshData) {
+                const freshMatch = freshData.match || freshData;
+                currentChatMatchData.partner_tg_username = freshMatch.partner_tg_username || freshMatch.partner?.tg_username;
+                renderChatTgBanner(currentChatMatchData);
+              }
+            }).catch(console.warn);
+          }
         }
         renderChatTgBanner(currentChatMatchData);
       }
-      if (data.system_message && chatMessagesInner) {
-        if (!chatMessagesInner.querySelector(".chat-msg-row") && !chatMessagesInner.querySelector(".chat-system-card")) {
-          chatMessagesInner.innerHTML = "";
-        }
-        chatMessagesInner.insertAdjacentHTML("beforeend", renderMessageHtml({
-          id: data.system_message.id,
-          text: data.system_message.text,
-          msg_type: data.system_message.msg_type || "system",
-          is_mine: false,
-          created_at: data.system_message.created_at,
-        }));
-        if (isChatNearBottom(90)) {
-          scrollChatToBottom(true);
-        }
+      if (data.system_message) {
+        appendChatSystemMessageDedup(data.system_message);
       }
 
+    } else if (data.type === "stage_update") {
+      if (currentChatKind === "vacancy" && data.kanban_status) {
+        if (currentChatMatchData) currentChatMatchData.kanban_status = data.kanban_status;
+        if (chatHrStageSelect) {
+          chatHrStageSelect.value = data.kanban_status;
+          chatHrStageSelect.dataset.prevStage = data.kanban_status;
+        }
+        if (data.system_message) {
+          appendChatSystemMessageDedup(data.system_message);
+        }
+      }
     } else if (data.type === "user_online") {
-      if (!data.user_id || (currentChatPartner && String(data.user_id) === String(currentChatPartner.id))) {
+      if (currentChatKind === "vacancy") {
+        if (data.actor_side && data.actor_side !== currentChatVacancyRole) {
+          if (chatPartnerOnlineDot) chatPartnerOnlineDot.style.display = "block";
+        }
+      } else if (!data.user_id || (currentChatPartner && String(data.user_id) === String(currentChatPartner.id))) {
         if (currentChatPartner) currentChatPartner.is_online = true;
         if (chatPartnerOnlineDot) chatPartnerOnlineDot.style.display = "block";
         if (chatPartnerStatus) chatPartnerStatus.textContent = "онлайн";
       }
     } else if (data.type === "user_offline") {
-      if (!data.user_id || (currentChatPartner && String(data.user_id) === String(currentChatPartner.id))) {
+      if (currentChatKind === "vacancy") {
+        if (data.actor_side && data.actor_side !== currentChatVacancyRole) {
+          if (chatPartnerOnlineDot) chatPartnerOnlineDot.style.display = "none";
+        }
+      } else if (!data.user_id || (currentChatPartner && String(data.user_id) === String(currentChatPartner.id))) {
         if (currentChatPartner) currentChatPartner.is_online = false;
         if (chatPartnerOnlineDot) chatPartnerOnlineDot.style.display = "none";
         if (chatPartnerStatus) chatPartnerStatus.textContent = "был(а) недавно";
       }
     } else if (data.type === "unmatched") {
-      alert("Собеседник удалил пару или диалог был закрыт.");
+      showAppToast("Собеседник удалил пару или диалог был закрыт.");
       closeChat();
     }
   }
@@ -5637,8 +6344,241 @@
     });
   }
 
+  function openVacancyChatCandidateSheet(matchData) {
+    if (!matchData) return;
+    const body = document.getElementById("detailsSheetBody");
+    if (!body || !detailsSheetOverlay) return;
+
+    ++detailsSheetSeq;
+    currentDetailsSheetUserId = null;
+    triggerHaptic("light");
+
+    const cached = (Array.isArray(hrState.feed) ? hrState.feed : []).find(
+      (c) => String(c.user_id) === String(matchData.candidate_user_id)
+    ) || null;
+
+    const avatarUrl = safeUrl(matchData.candidate_avatar || cached?.photos?.[0], true) || DEFAULT_FALLBACK_AVATAR;
+    const candName = matchData.candidate_name || cached?.name || "Кандидат";
+    const candUniv = matchData.candidate_university || cached?.university || "";
+    const candMajor = matchData.candidate_major || cached?.major || "";
+    const rawYear = matchData.candidate_year ?? cached?.year ?? null;
+    const rawAge = matchData.candidate_age ?? cached?.age ?? null;
+    const candYear = rawYear != null && rawYear !== "" && Number.isFinite(Number(rawYear)) ? Number(rawYear) : null;
+    const candAge = rawAge != null && rawAge !== "" && Number.isFinite(Number(rawAge)) ? Number(rawAge) : null;
+
+    const skills = Array.isArray(cached?.skills) ? cached.skills : [];
+    const careerWorkFormat = cached?.career_work_format || "";
+    const careerGoal = cached?.career_goal || "";
+    const portfolioUrl = safeUrl(cached?.career_portfolio_url, false);
+
+    const stageLabels = {
+      new: "🆕 Новый",
+      screening: "👀 Скрининг",
+      interview: "📞 Интервью",
+      offer: "📝 Оффер",
+      hired: "✅ Нанят",
+      rejected: "❌ Отказ",
+    };
+    const stageKey = matchData.kanban_status || "new";
+    const stageLabel = stageLabels[stageKey] || "🆕 Новый";
+    const vacTitle = matchData.vacancy_title || "Вакансия";
+
+    const isUnlocked = matchData.is_tg_unlocked === true;
+    const tgUsername = isUnlocked && matchData.candidate_tg_username ? String(matchData.candidate_tg_username).trim() : "";
+    const candEmail = isUnlocked && matchData.candidate_email ? String(matchData.candidate_email).trim() : "";
+    const safeTgHref = tgUsername ? safeUrl(tgUsername, false) : "";
+    const cleanTg = tgUsername.replace(/^@/, "");
+
+    const subtitleParts = [];
+    if (candUniv) subtitleParts.push(candUniv);
+    if (candMajor) subtitleParts.push(candMajor);
+    if (candYear && candYear > 0) subtitleParts.push(`${candYear} курс`);
+    const subtitleText = subtitleParts.length > 0 ? subtitleParts.join(" • ") : "Кандидат StudMatch";
+
+    body.innerHTML = `
+      <div class="profile-view-wrapper">
+        <div class="profile-hero-wrap frame-none" id="candidateHeroWrap">
+          <button class="profile-hero-back-btn" id="closeCandidateSheetBtn" aria-label="Назад">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#E53935" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="15 18 9 12 15 6"></polyline>
+            </svg>
+          </button>
+          <div class="profile-hero-gradient-top"></div>
+          <div class="profile-hero-gradient-bottom"></div>
+          <div class="profile-hero-slider">
+            <div class="profile-hero-slide" data-slide-index="0">
+              <img src="${escapeHtml(avatarUrl)}" class="profile-hero-img" alt="${escapeHtml(candName)}" onerror="this.onerror=null;this.src='${DEFAULT_FALLBACK_AVATAR}';" />
+            </div>
+          </div>
+        </div>
+
+        <div class="profile-sheet-card no-floating">
+          <div class="sheet-drag-pill"></div>
+
+          <div class="profile-header-row">
+            <div class="profile-header-left">
+              <h2 class="profile-name-title">
+                ${escapeHtml(candName)}${candAge && candAge > 0 ? `, ${escapeHtml(String(candAge))}` : ""}
+              </h2>
+              <p class="profile-role-subtitle">${escapeHtml(subtitleText)}</p>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">
+                <span class="match-stage-pill">${escapeHtml(stageLabel)}</span>
+                <span class="vacancy-skill-chip" style="color:var(--text-main);">💼 ${escapeHtml(vacTitle)}</span>
+              </div>
+            </div>
+          </div>
+
+          ${(skills.length > 0 || careerWorkFormat || careerGoal || portfolioUrl) ? `
+            <div class="profile-card-section">
+              <div class="profile-section-title-row">
+                <h4 class="profile-section-title">💼 Карьерный профиль</h4>
+              </div>
+              <div class="profile-career-box">
+                ${careerWorkFormat ? `<div class="profile-career-item"><b>Формат:</b> ${escapeHtml(careerWorkFormat)}</div>` : ""}
+                ${skills.length > 0 ? `<div class="profile-career-item"><b>Навыки:</b> ${skills.map((s) => `#${escapeHtml(String(s))}`).join(", ")}</div>` : ""}
+                ${careerGoal ? `<div class="profile-career-item"><b>Цель:</b> ${escapeHtml(careerGoal)}</div>` : ""}
+                ${portfolioUrl ? `<a href="${escapeHtml(portfolioUrl)}" target="_blank" rel="noopener noreferrer" class="sheet-link-btn" style="margin-top:8px;">🔗 Портфолио / Резюме</a>` : ""}
+              </div>
+            </div>
+          ` : ""}
+
+          <div class="profile-card-section">
+            <div class="profile-section-title-row">
+              <h4 class="profile-section-title">✈️ Контакты</h4>
+            </div>
+            ${isUnlocked ? `
+              <div class="profile-career-box">
+                ${tgUsername ? `<div class="profile-career-item"><b>Telegram:</b> ${safeTgHref ? escapeHtml(tgUsername) : `@${escapeHtml(cleanTg)}`}</div>` : ""}
+                ${candEmail ? `<div class="profile-career-item"><b>Email:</b> ${escapeHtml(candEmail)}</div>` : ""}
+                ${!tgUsername && !candEmail ? `<div class="profile-career-item">Контакты открыты — напишите кандидату в чате.</div>` : ""}
+              </div>
+            ` : `
+              <div style="background:var(--surface-subtle,#f1f5f9);color:var(--text-muted,#64748b);padding:12px 14px;border-radius:14px;font-size:13px;line-height:1.4;">
+                🔒 Telegram и Email скрыты до взаимного подтверждения в чате.
+              </div>
+            `}
+          </div>
+
+          <div style="margin-top:20px;display:flex;flex-direction:column;gap:10px;">
+            ${(isUnlocked && tgUsername) ? `
+              <button type="button" class="btn-primary" id="btnVacCandSheetOpenTg" style="width:100%;background:linear-gradient(135deg,#229ED9,#0088cc);color:#fff;font-weight:700;padding:14px;border-radius:14px;">
+                ✈️ Написать в Telegram (${safeTgHref ? escapeHtml(tgUsername) : `@${escapeHtml(cleanTg)}`})
+              </button>
+            ` : ""}
+            <button type="button" class="btn-primary" id="btnVacancySheetBackToChat" style="width:100%;padding:14px;font-weight:700;border-radius:14px;background:linear-gradient(135deg,#2563EB,#1D4ED8);">
+              💬 Вернуться в чат
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    detailsSheetOverlay.classList.add("active");
+    if (tg?.BackButton) {
+      tg.BackButton.show();
+      if (chatScreenModal && chatScreenModal.style.display === "flex") {
+        tg.BackButton.offClick(closeChat);
+      }
+      tg.BackButton.onClick(closeDetailsSheet);
+    }
+
+    document.getElementById("closeCandidateSheetBtn")?.addEventListener("click", closeDetailsSheet);
+    document.getElementById("btnVacancySheetBackToChat")?.addEventListener("click", closeDetailsSheet);
+    document.getElementById("btnVacCandSheetOpenTg")?.addEventListener("click", () => {
+      triggerHaptic("medium");
+      if (safeTgHref) {
+        if (tg?.openTelegramLink && safeTgHref.includes("t.me")) {
+          tg.openTelegramLink(safeTgHref);
+        } else {
+          window.open(safeTgHref, "_blank", "noopener,noreferrer");
+        }
+      } else if (cleanTg) {
+        openTelegramContact(cleanTg);
+      }
+    });
+  }
+
+  function openVacancyChatEmployerSheet(matchData) {
+    if (!matchData) return;
+    const modal = document.getElementById("vacancyDetailsModal");
+    const body = document.getElementById("vacancyDetailsBody");
+    if (!modal || !body) return;
+
+    const logoUrl = safeUrl(matchData.company_logo_url, true) || "/static/webapp/assets/icon_career.svg";
+    const companyName = matchData.company_name || "Компания";
+    const vacTitle = matchData.vacancy_title || "Вакансия";
+    const isUnlocked = matchData.is_tg_unlocked === true;
+    const empContact = isUnlocked && matchData.employer_tg_contact ? String(matchData.employer_tg_contact).trim() : "";
+    const safeContactHref = empContact ? safeUrl(empContact, false) : "";
+    const cleanTg = empContact.replace(/^@/, "");
+
+    body.innerHTML = `
+      <div class="vac-detail-hero">
+        <img src="${escapeHtml(logoUrl)}" class="vac-detail-logo" alt="${escapeHtml(companyName)}" onerror="this.onerror=null;this.src='/static/webapp/assets/icon_career.svg';" />
+        <div style="min-width:0;flex:1;">
+          <h3 style="margin:0;font-size:18px;font-weight:800;color:var(--text-main);">${escapeHtml(vacTitle)}</h3>
+          <div style="font-size:13px;font-weight:700;color:#2563EB;margin-top:2px;">${escapeHtml(companyName)}</div>
+          ${matchData.is_vacancy_closed ? `<span class="match-closed-pill" style="margin-top:6px;display:inline-block;">Вакансия закрыта</span>` : ""}
+        </div>
+      </div>
+
+      <div class="vac-detail-section">
+        <h4>Контакты работодателя</h4>
+        ${isUnlocked && empContact ? `
+          <div class="vac-detail-desc">Telegram: <b>${safeContactHref ? escapeHtml(empContact) : `@${escapeHtml(cleanTg)}`}</b></div>
+        ` : `
+          <div class="vac-detail-desc" style="color:var(--text-muted);">
+            ${isUnlocked ? "Контакты открыты — вы можете общаться в чате." : "Контакты Telegram откроются после обоюдного согласия в чате."}
+          </div>
+        `}
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:10px;margin-top:18px;padding-top:12px;border-top:1px solid var(--border-light);">
+        ${isUnlocked && empContact ? `
+          <button type="button" class="btn-primary" id="vacChatCompanyOpenTgBtn" style="width:100%;background:linear-gradient(135deg,#229ED9,#0088cc);">
+            ✈️ Написать в Telegram
+          </button>
+        ` : ""}
+        <button type="button" class="btn-primary" id="vacChatCompanyBackBtn" style="width:100%;background:linear-gradient(135deg,#2563EB,#1D4ED8);">
+          💬 Вернуться в чат
+        </button>
+      </div>
+    `;
+
+    const closeModal = () => {
+      modal.classList.remove("active");
+      modal.style.display = "none";
+    };
+    document.getElementById("vacChatCompanyBackBtn")?.addEventListener("click", closeModal);
+    document.getElementById("vacChatCompanyOpenTgBtn")?.addEventListener("click", () => {
+      triggerHaptic("medium");
+      if (safeContactHref) {
+        if (tg?.openTelegramLink && safeContactHref.includes("t.me")) {
+          tg.openTelegramLink(safeContactHref);
+        } else {
+          window.open(safeContactHref, "_blank", "noopener,noreferrer");
+        }
+      } else if (cleanTg) {
+        openTelegramContact(cleanTg);
+      }
+    });
+
+    modal.style.display = "flex";
+    modal.classList.add("active");
+    triggerHaptic("light");
+  }
+
   if (chatPartnerHeaderProfile) {
     chatPartnerHeaderProfile.addEventListener("click", () => {
+      if (currentChatKind === "vacancy") {
+        if (!currentChatMatchData) return;
+        if (currentChatVacancyRole === "hr") {
+          openVacancyChatCandidateSheet(currentChatMatchData);
+        } else {
+          openVacancyChatEmployerSheet(currentChatMatchData);
+        }
+        return;
+      }
       if (currentChatPartner?.id) {
         openDetailsSheet(currentChatPartner.id, { source: "chat" });
       }
@@ -5661,6 +6601,15 @@
   if (chatActionViewProfile) {
     chatActionViewProfile.addEventListener("click", () => {
       if (chatDropdownMenu) chatDropdownMenu.style.display = "none";
+      if (currentChatKind === "vacancy") {
+        if (!currentChatMatchData) return;
+        if (currentChatVacancyRole === "hr") {
+          openVacancyChatCandidateSheet(currentChatMatchData);
+        } else {
+          openVacancyChatEmployerSheet(currentChatMatchData);
+        }
+        return;
+      }
       if (currentChatPartner?.id) {
         openDetailsSheet(currentChatPartner.id, { source: "chat" });
       }
@@ -5670,6 +6619,15 @@
   if (chatActionReport) {
     chatActionReport.addEventListener("click", () => {
       if (chatDropdownMenu) chatDropdownMenu.style.display = "none";
+      if (currentChatKind === "vacancy") {
+        if (currentChatVacancyRole === "candidate" && currentChatMatchData?.vacancy_id) {
+          openVacancyReportModal({
+            id: currentChatMatchData.vacancy_id,
+            title: currentChatMatchData.vacancy_title || "Вакансия",
+          });
+        }
+        return;
+      }
       if (currentChatPartner) {
         openReportModal({
           id: currentChatPartner.id,
@@ -5677,6 +6635,44 @@
           name: currentChatPartner.name,
           matchId: currentChatMatchId,
         });
+      }
+    });
+  }
+
+  if (chatHrStageSelect) {
+    chatHrStageSelect.addEventListener("change", async () => {
+      if (currentChatKind !== "vacancy" || currentChatVacancyRole !== "hr" || !currentChatMatchId) return;
+      const newStage = chatHrStageSelect.value;
+      const prevStage = chatHrStageSelect.dataset.prevStage || "new";
+      triggerHaptic("medium");
+      chatHrStageSelect.disabled = true;
+      try {
+        const res = await hrApiFetch(
+          `/api/vacancy-matches/${encodeURIComponent(currentChatMatchId)}/stage?role=hr`,
+          {
+            method: "POST",
+            body: JSON.stringify({ status: newStage }),
+          }
+        );
+        if (!res || res._httpOk === false || res.status !== "ok") {
+          throw new Error(res?.detail || "Не удалось обновить этап воронки");
+        }
+        const confirmedStage = res.kanban_status || newStage;
+        chatHrStageSelect.value = confirmedStage;
+        chatHrStageSelect.dataset.prevStage = confirmedStage;
+        if (currentChatMatchData) {
+          currentChatMatchData.kanban_status = confirmedStage;
+        }
+        if (res.system_message) {
+          appendChatSystemMessageDedup(res.system_message);
+        }
+        showAppToast("Этап воронки обновлён");
+      } catch (err) {
+        chatHrStageSelect.value = prevStage;
+        triggerHaptic("error");
+        showAppToast(err?.message || "Не удалось обновить этап воронки");
+      } finally {
+        chatHrStageSelect.disabled = false;
       }
     });
   }
@@ -5706,7 +6702,15 @@
       confirmUnmatchBtn.disabled = true;
       confirmUnmatchBtn.textContent = "Удаление...";
       try {
-        const res = await apiFetch(`/api/webapp/matches/${currentChatMatchId}/unmatch`, { method: "POST" });
+        let res;
+        if (currentChatKind === "vacancy") {
+          const url = `/api/vacancy-matches/${encodeURIComponent(currentChatMatchId)}/unmatch?role=${encodeURIComponent(currentChatVacancyRole)}`;
+          res = currentChatVacancyRole === "hr"
+            ? await hrApiFetch(url, { method: "POST" })
+            : await apiFetch(url, { method: "POST" });
+        } else {
+          res = await apiFetch(`/api/webapp/matches/${currentChatMatchId}/unmatch`, { method: "POST" });
+        }
         if (!res || res.status !== "ok" || res._httpOk === false) {
           throw new Error(res?.detail || res?.message || "Не удалось удалить пару");
         }
@@ -5790,7 +6794,22 @@
     });
   }
 
-  // 12. Deep Linking (startapp=chat_{match_id} / chat_{user_id})
+  // 12. Deep Linking (startapp=chat_{match_id} / vacancy_{id} / hr_vac_{id} / vchat_{id} / hr_invite_{token})
+  function clearStartParamFromUrl() {
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("startapp");
+      url.searchParams.delete("tgWebAppStartParam");
+      url.searchParams.delete("chat");
+      window.history.replaceState({}, document.title, url.pathname + url.search + (url.hash || ""));
+    } catch (e) {
+      try {
+        const cleanUrl = window.location.pathname + (window.location.hash || "");
+        window.history.replaceState({}, document.title, cleanUrl);
+      } catch (_) {}
+    }
+  }
+
   function checkStartParamDeepLink() {
     let startParam = "";
     try {
@@ -5822,15 +6841,47 @@
 
     if (!startParam) return;
 
-    // Поддерживаем форматы: "shop", "quests", "chat_UUID", "chat_USERID", "user_USERID", "UUID", "USERID"
+    // Поддерживаем форматы: "shop", "quests", "vacancy_<id>", "hr_vac_<id>", "vchat_<match_id>", "hr_invite_<token>", "chat_UUID", "user_USERID"
     let targetChatId = "";
     if (typeof startParam === "string") {
       startParam = startParam.trim();
       if (startParam === "shop" || startParam === "store") {
+        clearStartParamFromUrl();
         setTimeout(() => openShopModal("catalog"), 150);
         return;
       } else if (startParam === "quests" || startParam === "streak") {
+        clearStartParamFromUrl();
         setTimeout(() => openShopModal("quests"), 150);
+        return;
+      } else if (startParam === "vacancies") {
+        clearStartParamFromUrl();
+        setTimeout(() => handleVacancyDeepLink(null), 120);
+        return;
+      } else if (startParam.startsWith("vacancy_")) {
+        const vacId = startParam.slice("vacancy_".length).trim();
+        clearStartParamFromUrl();
+        setTimeout(() => handleVacancyDeepLink(vacId || null), 120);
+        return;
+      } else if (startParam === "hr_vac" || startParam.startsWith("hr_vac_")) {
+        const vacId = startParam.startsWith("hr_vac_")
+          ? startParam.slice("hr_vac_".length).trim()
+          : "";
+        clearStartParamFromUrl();
+        setTimeout(() => handleHrVacancyDeepLink(vacId), 120);
+        return;
+      } else if (startParam.startsWith("vchat_")) {
+        const vMatchId = startParam.slice("vchat_".length).trim();
+        clearStartParamFromUrl();
+        if (vMatchId) {
+          setTimeout(() => handleVacancyChatDeepLink(vMatchId), 120);
+        }
+        return;
+      } else if (startParam.startsWith("hr_invite_")) {
+        const invToken = startParam.slice("hr_invite_".length).trim();
+        clearStartParamFromUrl();
+        if (invToken) {
+          setTimeout(() => handleHrInviteDeepLink(invToken), 120);
+        }
         return;
       } else if (startParam.startsWith("chat_")) {
         targetChatId = startParam.replace("chat_", "").trim();
@@ -5843,12 +6894,7 @@
 
     if (targetChatId) {
       console.log("[DeepLink] Opening chat from deep link target:", targetChatId);
-      // Очищаем параметры из URL, чтобы при ручном обновлении страницы не зацикливалось
-      try {
-        const cleanUrl = window.location.pathname + (window.location.hash || "");
-        window.history.replaceState({}, document.title, cleanUrl);
-      } catch (e) {}
-
+      clearStartParamFromUrl();
       // Открываем диалог (небольшая задержка 100мс для завершения отрисовки DOM)
       setTimeout(() => {
         openChat(targetChatId);
@@ -6337,6 +7383,7 @@
       if (!data.user) return;
       const u = data.user;
       state.currentUser = u;
+      updateHrRoleHeaderUI();
       if (u.rewind_count !== undefined) {
         updateRewindBadges(u.rewind_count);
       }
@@ -6629,6 +7676,30 @@
                   <span style="font-size: 11px; background:linear-gradient(135deg, #FFB800, #FF6584); color:#fff; padding:3px 8px; border-radius:10px; font-weight:900;">GOD MODE</span>
                 </div>
               ` : ""}
+              <div class="profile-hr-section" id="profileHrSection">
+                <div class="profile-menu-item" id="btnOpenHrLinkModal">
+                  <div style="display:flex;align-items:center;gap:10px;">
+                    <span style="font-size:20px;">👔</span>
+                    <div style="text-align:left;">
+                      <div style="font-size:14.5px;font-weight:700;color:var(--text-main);">Я рекрутер (HR)</div>
+                      <div style="font-size:11.5px;color:var(--text-muted);font-weight:500;">${(u.hr_profiles && u.hr_profiles.length > 0) ? "Привязать ещё компанию по логину или инвайту" : "Войти в кабинет HR и искать кандидатов"}</div>
+                    </div>
+                  </div>
+                  <span>→</span>
+                </div>
+                ${(u.hr_profiles && u.hr_profiles.length > 0) ? u.hr_profiles.map((hp) => `
+                  <div class="profile-hr-linked-card" data-hr-employer-id="${escapeHtml(String(hp.employer_id))}">
+                    <div class="profile-hr-linked-info">
+                      <div class="profile-hr-company-name">🏢 ${escapeHtml(hp.company_name || "Компания")}</div>
+                      <div class="profile-hr-company-role">${escapeHtml(hp.display_name || hp.role || "Рекрутер")}</div>
+                    </div>
+                    <div class="profile-hr-linked-actions">
+                      <button type="button" class="btn-hr-enter" data-hr-enter="${escapeHtml(String(hp.employer_id))}">HR-режим</button>
+                      <button type="button" class="btn-hr-unlink" data-hr-unlink="${escapeHtml(String(hp.employer_id))}">Отвязать</button>
+                    </div>
+                  </div>
+                `).join("") : ""}
+              </div>
               <div class="profile-menu-item" id="btnToggleProfileMode">
                 <span>Режим поиска: <b id="profileModeLabel">${u.mode === "career" ? "💼 Карьера" : (u.mode === "projects" ? "💡 Проекты" : "💘 Знакомства")}</b></span>
                 <span>⇄</span>
@@ -6972,6 +8043,25 @@
       if (u.is_superadmin) {
         document.getElementById("btnOpenAdminHub")?.addEventListener("click", openAdminHubModal);
       }
+      document.getElementById("btnOpenHrLinkModal")?.addEventListener("click", () => {
+        openHrLinkModal("creds");
+      });
+      container.querySelectorAll("[data-hr-enter]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const empId = btn.getAttribute("data-hr-enter");
+          if (empId) {
+            hrState.activeEmployerId = String(empId);
+            try { localStorage.setItem("studmatch_hr_employer_id", String(empId)); } catch (e) {}
+          }
+          switchAppRole("hr");
+        });
+      });
+      container.querySelectorAll("[data-hr-unlink]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const empId = btn.getAttribute("data-hr-unlink");
+          if (empId) unlinkHrCompany(Number(empId));
+        });
+      });
       document.getElementById("btnToggleProfileMode")?.addEventListener("click", toggleMode);
       document.getElementById("btnOpenSearchFilters")?.addEventListener("click", openFiltersModal);
       document.getElementById("btnOpenPrivacySettings")?.addEventListener("click", openPrivacyModal);
@@ -7968,12 +9058,22 @@
 
     document.getElementById("careerSaveBtn")?.addEventListener("click", saveCareerProfile);
 
-    // 6. Subnav toggle buttons (Swipes vs Feed)
-    document.getElementById("btnCareerSubnavSwipe")?.addEventListener("click", () => {
-      setCareerSubnavView("swipe");
+    // 6. Subnav toggle buttons (Vacancies vs Networking + Networking Catalog vs Swipes)
+    document.getElementById("btnCareerSubnavVacancies")?.addEventListener("click", () => {
+      setCareerSubnavView("vacancies");
     });
-    document.getElementById("btnCareerSubnavFeed")?.addEventListener("click", () => {
-      setCareerSubnavView("feed");
+    document.getElementById("btnCareerSubnavNetworking")?.addEventListener("click", () => {
+      setCareerSubnavView("networking");
+    });
+    document.getElementById("btnCareerNetCatalog")?.addEventListener("click", () => {
+      setCareerNetworkingSubView("feed");
+    });
+    document.getElementById("btnCareerNetSwipes")?.addEventListener("click", () => {
+      setCareerNetworkingSubView("swipe");
+    });
+    document.getElementById("btnCompleteCareerProfile")?.addEventListener("click", () => {
+      triggerHaptic("light");
+      openCareerEditModal();
     });
   }
 
@@ -8027,9 +9127,16 @@
           state.currentUser.career_portfolio_url = res.profile?.career_portfolio_url ?? portfolio;
           state.currentUser.career_is_complete = true;
         }
+        vacancyState.careerIsComplete = true;
+        const incBanner = document.getElementById("careerIncompleteBanner");
+        if (incBanner) incBanner.style.display = "none";
         document.getElementById("careerEditModal")?.classList.remove("active");
         showAppToast("✅ Карьерный профиль обновлён");
-        loadCareerFeed();
+        if (state.currentUser?.mode === "career" && currentCareerView === "vacancies") {
+          loadVacanciesFeed();
+        } else {
+          loadCareerFeed();
+        }
       } else {
         triggerHaptic("error");
         showAppToast(res?.detail || res?.message || "Не удалось сохранить карьерный профиль");
@@ -12189,6 +13296,2022 @@
     });
   }
 
+  // ============================================================================
+  // M4: Student Career Vacancies, HR Mode & Deep Links Controller
+  // ============================================================================
+  const VAC_DIRECTION_LABELS = {
+    it: "IT & Код",
+    design: "Дизайн & UX",
+    marketing: "Маркетинг",
+    management: "Менеджмент",
+    data: "Data & AI",
+    finance: "Финансы",
+    law: "Право",
+    other: "Другое",
+  };
+
+  const VAC_FORMAT_LABELS = {
+    remote: "🟢 Удалённо",
+    office: "🏢 Офис",
+    hybrid: "🟡 Гибрид",
+  };
+
+  const VAC_EMPLOYMENT_LABELS = {
+    internship: "🎓 Стажировка",
+    part_time: "⏱ Парт-тайм",
+    full_time: "💼 Полный день",
+    project: "🚀 Проект",
+  };
+
+  const HR_STATUS_LABELS = {
+    active: "Активна",
+    pending_review: "На модерации",
+    paused: "На паузе",
+    closed: "Закрыта",
+    rejected: "Отклонена",
+    draft: "Черновик",
+  };
+
+  function formatVacancySalary(vac) {
+    if (!vac) return "По договорённости";
+    if (vac.is_paid === false) return "Неоплачиваемая";
+    const rawMin = vac.salary_min != null && vac.salary_min !== "" ? Number(vac.salary_min) : NaN;
+    const rawMax = vac.salary_max != null && vac.salary_max !== "" ? Number(vac.salary_max) : NaN;
+    const sMin = Number.isFinite(rawMin) && rawMin > 0 ? Math.round(rawMin) : null;
+    const sMax = Number.isFinite(rawMax) && rawMax > 0 ? Math.round(rawMax) : null;
+    if (sMin && sMax) {
+      return `${sMin.toLocaleString("ru-RU")} – ${sMax.toLocaleString("ru-RU")} ₽`;
+    }
+    if (sMin) return `от ${sMin.toLocaleString("ru-RU")} ₽`;
+    if (sMax) return `до ${sMax.toLocaleString("ru-RU")} ₽`;
+    if (vac.salary_comment) return String(vac.salary_comment);
+    return "З/п по договорённости";
+  }
+
+  function updateVacancyQuotaUI(quota) {
+    vacancyState.quota = quota || null;
+    const badge = document.getElementById("vacancyQuotaBadge");
+    if (!badge) return;
+    if (!quota) {
+      badge.textContent = "Отклики: —";
+      badge.classList.remove("premium", "exhausted");
+      return;
+    }
+    if (quota.unlimited) {
+      badge.textContent = "∞ Premium";
+      badge.classList.add("premium");
+      badge.classList.remove("exhausted");
+    } else {
+      const rem = quota.remaining !== undefined ? quota.remaining : 0;
+      const lim = quota.limit !== undefined ? quota.limit : 0;
+      badge.textContent = `Отклики: ${rem}/${lim}`;
+      badge.classList.remove("premium");
+      badge.classList.toggle("exhausted", rem <= 0);
+    }
+  }
+
+  function updateCareerIncompleteBanner(isComplete) {
+    const banner = document.getElementById("careerIncompleteBanner");
+    if (!banner) return;
+    banner.style.display = isComplete ? "none" : "flex";
+  }
+
+  async function loadVacanciesFeed(prioritizeVacancyId = null) {
+    const deck = document.getElementById("vacancyCardDeck");
+    const emptyEl = document.getElementById("vacancyDeckEmpty");
+    if (!deck) return;
+
+    const reqSeq = ++vacancyState.requestSeq;
+    vacancyState.isLoading = true;
+    if (emptyEl) emptyEl.style.display = "none";
+    deck.innerHTML = `
+      <div class="deck-empty" style="display:flex;">
+        <div style="font-size:34px;margin-bottom:10px;">💼</div>
+        <div style="font-size:14px;font-weight:700;color:#2563EB;">Подбираем вакансии...</div>
+      </div>
+    `;
+
+    try {
+      const params = new URLSearchParams();
+      params.set("limit", "20");
+      if (vacancyState.filters.direction) params.set("direction", vacancyState.filters.direction);
+      if (vacancyState.filters.work_format) params.set("work_format", vacancyState.filters.work_format);
+      if (vacancyState.filters.employment_type) params.set("employment_type", vacancyState.filters.employment_type);
+      if (vacancyState.filters.only_paid) params.set("only_paid", "true");
+      if (vacancyState.filters.q && vacancyState.filters.q.trim()) params.set("q", vacancyState.filters.q.trim());
+
+      const res = await apiFetch(`/api/webapp/vacancies/feed?${params.toString()}`);
+      if (reqSeq !== vacancyState.requestSeq) return;
+      if (!res || res._httpOk === false || res.status === "error") {
+        throw new Error(res?.detail || "Не удалось загрузить вакансии");
+      }
+
+      let items = Array.isArray(res.items) ? res.items : [];
+      if (prioritizeVacancyId) {
+        const idx = items.findIndex((v) => String(v.id) === String(prioritizeVacancyId));
+        if (idx >= 0) {
+          const [targetVac] = items.splice(idx, 1);
+          items.unshift(targetVac);
+        } else {
+          showAppToast("Вакансия уже просмотрена или недоступна");
+        }
+      }
+
+      vacancyState.feed = items;
+      vacancyState.currentIndex = 0;
+      vacancyState.swipedIds.clear();
+      vacancyState.isSwiping = false;
+
+      if (res.career_is_complete !== undefined) {
+        vacancyState.careerIsComplete = Boolean(res.career_is_complete);
+        if (state.currentUser) state.currentUser.career_is_complete = vacancyState.careerIsComplete;
+      }
+      updateCareerIncompleteBanner(
+        res.career_is_complete !== undefined
+          ? Boolean(res.career_is_complete)
+          : Boolean(state.currentUser?.career_is_complete)
+      );
+      if (res.quota) {
+        updateVacancyQuotaUI(res.quota);
+      }
+
+      renderVacancyCardStack();
+    } catch (err) {
+      if (reqSeq !== vacancyState.requestSeq) return;
+      console.error("[Vacancies] Feed load error:", err);
+      deck.innerHTML = `
+        <div class="deck-empty" style="display:flex;">
+          <div class="deck-empty-icon">⚠️</div>
+          <h2 class="deck-empty-title">Ошибка загрузки</h2>
+          <p class="deck-empty-desc">${escapeHtml(err?.message || "Не удалось загрузить вакансии")}</p>
+          <button type="button" class="btn-primary" id="retryVacFeedBtn" style="max-width:220px;margin:0 auto;background:#2563EB;">🔄 Повторить</button>
+        </div>
+      `;
+      document.getElementById("retryVacFeedBtn")?.addEventListener("click", () => loadVacanciesFeed());
+    } finally {
+      vacancyState.isLoading = false;
+    }
+  }
+
+  function renderVacancyCardStack() {
+    const deck = document.getElementById("vacancyCardDeck");
+    const emptyEl = document.getElementById("vacancyDeckEmpty");
+    if (!deck) return;
+
+    if (vacancyDragAbortController) {
+      try { vacancyDragAbortController.abort(); } catch (e) {}
+      vacancyDragAbortController = null;
+    }
+
+    deck.innerHTML = "";
+    const remaining = vacancyState.feed.slice(vacancyState.currentIndex);
+    if (remaining.length === 0) {
+      if (emptyEl) emptyEl.style.display = "flex";
+      return;
+    }
+    if (emptyEl) emptyEl.style.display = "none";
+
+    const visibleCards = remaining.slice(0, 3).reverse();
+    visibleCards.forEach((vac, idx) => {
+      const isTop = idx === visibleCards.length - 1;
+      const cardEl = createVacancyCardElement(vac, isTop);
+      deck.appendChild(cardEl);
+      if (isTop) {
+        initVacancyCardDrag(cardEl, vac);
+      }
+    });
+  }
+
+  function createVacancyCardElement(vac, isTop) {
+    const card = document.createElement("div");
+    card.className = "swipe-card vacancy-swipe-card";
+    card.dataset.vacancyId = String(vac.id);
+
+    const logoUrl = safeUrl(vac.company_logo_url) || "/static/webapp/assets/icon_career.svg";
+    const salaryText = formatVacancySalary(vac);
+    const matchingSet = new Set((vac.matching_skills || []).map((s) => String(s).toLowerCase()));
+    const skills = Array.isArray(vac.required_skills) ? vac.required_skills : [];
+
+    const inviteHtml = vac.has_hr_invite
+      ? `
+        <div class="vac-invite-banner">
+          <div class="vac-invite-badge">💌 Приглашение от HR</div>
+          ${vac.hr_invite_comment ? `<div class="vac-invite-quote">«${escapeHtml(vac.hr_invite_comment)}»</div>` : ""}
+        </div>
+      `
+      : "";
+
+    const minY = vac.target_min_year != null && vac.target_min_year !== "" && Number.isFinite(Number(vac.target_min_year))
+      ? Number(vac.target_min_year)
+      : null;
+    const maxY = vac.target_max_year != null && vac.target_max_year !== "" && Number.isFinite(Number(vac.target_max_year))
+      ? Number(vac.target_max_year)
+      : null;
+    const yearText = (minY || maxY)
+      ? `🎓 ${minY || 1}–${maxY || 6} курс`
+      : "";
+    const matchScoreNum = vac.match_score != null && vac.match_score !== "" ? Number(vac.match_score) : NaN;
+    const matchScoreText = Number.isFinite(matchScoreNum) && matchScoreNum > 0
+      ? escapeHtml(String(Math.round(matchScoreNum)))
+      : "";
+
+    card.innerHTML = `
+      <div class="stamp like-stamp" style="border-color:#3B82F6;color:#60A5FA;">ОТКЛИК</div>
+      <div class="stamp nope-stamp">ПРОПУСК</div>
+
+      <div class="vacancy-card-scroll">
+        ${inviteHtml}
+        <div class="vacancy-card-header">
+          <img src="${escapeHtml(logoUrl)}" class="vacancy-company-logo" alt="${escapeHtml(vac.company_name || "Компания")}" onerror="this.onerror=null;this.src='/static/webapp/assets/icon_career.svg';" />
+          <div class="vacancy-company-meta">
+            <div class="vacancy-company-name">${escapeHtml(vac.company_name || "Компания")}</div>
+            <div style="font-size:11.5px;color:#94A3B8;">${escapeHtml(VAC_DIRECTION_LABELS[vac.direction] || vac.direction || "Вакансия")}</div>
+          </div>
+          ${matchScoreText ? `<span class="vacancy-match-pill">⚡ ${matchScoreText}%</span>` : ""}
+        </div>
+
+        <h3 class="vacancy-card-title">${escapeHtml(vac.title || "Вакансия")}</h3>
+
+        <div class="vacancy-salary-pill">💰 ${escapeHtml(salaryText)}</div>
+
+        <div class="vacancy-meta-chips">
+          ${vac.work_format ? `<span class="vacancy-meta-chip">${escapeHtml(VAC_FORMAT_LABELS[vac.work_format] || vac.work_format)}</span>` : ""}
+          ${vac.employment_type ? `<span class="vacancy-meta-chip">${escapeHtml(VAC_EMPLOYMENT_LABELS[vac.employment_type] || vac.employment_type)}</span>` : ""}
+          ${vac.city ? `<span class="vacancy-meta-chip">📍 ${escapeHtml(vac.city)}</span>` : ""}
+          ${yearText ? `<span class="vacancy-meta-chip">${escapeHtml(yearText)}</span>` : ""}
+        </div>
+
+        ${vac.short_pitch ? `<p class="vacancy-pitch-text">${escapeHtml(vac.short_pitch)}</p>` : ""}
+
+        ${skills.length > 0 ? `
+          <div class="vacancy-skills-wrap">
+            ${skills.slice(0, 6).map((s) => {
+              const isMatch = matchingSet.has(String(s).toLowerCase());
+              return `<span class="vacancy-skill-chip ${isMatch ? "skill-match" : ""}">#${escapeHtml(s)}</span>`;
+            }).join("")}
+          </div>
+        ` : ""}
+      </div>
+
+      <div class="vacancy-card-actions">
+        <button type="button" class="vac-action-btn skip" data-vac-action="skip" title="Пропустить [←]">✕</button>
+        <button type="button" class="vac-action-btn info" data-vac-action="details" title="Подробнее">ℹ️</button>
+        <button type="button" class="vac-action-btn note" data-vac-action="note" title="Откликнуться с письмом [↑]">✉️ Письмо</button>
+        <button type="button" class="vac-action-btn like" data-vac-action="like" title="Откликнуться [→]">💼 Отклик</button>
+        <button type="button" class="vac-action-btn report" data-vac-action="report" title="Пожаловаться">🚩</button>
+      </div>
+    `;
+
+    card.querySelectorAll("[data-vac-action]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const act = btn.getAttribute("data-vac-action");
+        if (act === "details") {
+          openVacancyDetailsModal(vac);
+        } else if (act === "report") {
+          openVacancyReportModal(vac);
+        } else if (act === "note") {
+          openCoverNoteModal("student", vac, card);
+        } else if (act === "skip" || act === "like") {
+          triggerVacancyCardAction(vac, act, null, card);
+        }
+      });
+    });
+
+    return card;
+  }
+
+  function initVacancyCardDrag(card, vac) {
+    let startX = 0;
+    let startY = 0;
+    let currentX = 0;
+    let currentY = 0;
+    let isDragging = false;
+
+    const likeStamp = card.querySelector(".like-stamp");
+    const nopeStamp = card.querySelector(".nope-stamp");
+
+    function onStart(e) {
+      if (vacancyState.isSwiping) return;
+      if (e.target && e.target.closest("button")) return;
+      isDragging = true;
+      startX = e.touches ? e.touches[0].clientX : e.clientX;
+      startY = e.touches ? e.touches[0].clientY : e.clientY;
+      card.style.transition = "none";
+    }
+
+    function onMove(e) {
+      if (!isDragging) return;
+      const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+      const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+      currentX = clientX - startX;
+      currentY = clientY - startY;
+      if (Math.abs(currentX) < 10 && Math.abs(currentY) > 15) return;
+      const rotate = Math.max(-14, Math.min(14, currentX * 0.065));
+      card.style.transform = `translate(${currentX}px, ${currentY * 0.4}px) rotate(${rotate}deg)`;
+      if (currentX > 35) {
+        if (likeStamp) likeStamp.style.opacity = Math.min(1, (currentX - 35) / 80);
+        if (nopeStamp) nopeStamp.style.opacity = 0;
+      } else if (currentX < -35) {
+        if (nopeStamp) nopeStamp.style.opacity = Math.min(1, (-currentX - 35) / 80);
+        if (likeStamp) likeStamp.style.opacity = 0;
+      } else {
+        if (likeStamp) likeStamp.style.opacity = 0;
+        if (nopeStamp) nopeStamp.style.opacity = 0;
+      }
+    }
+
+    function onEnd() {
+      if (!isDragging) return;
+      isDragging = false;
+      const thresholdX = Math.round(Math.min(105, Math.max(75, window.innerWidth * 0.22)));
+      if (currentX > thresholdX) {
+        triggerVacancyCardAction(vac, "like", null, card);
+      } else if (currentX < -thresholdX) {
+        triggerVacancyCardAction(vac, "skip", null, card);
+      } else {
+        card.style.transition = "transform 0.26s cubic-bezier(0.16, 1, 0.3, 1)";
+        card.style.transform = "translate(0, 0) rotate(0deg)";
+        if (likeStamp) likeStamp.style.opacity = 0;
+        if (nopeStamp) nopeStamp.style.opacity = 0;
+      }
+    }
+
+    if (vacancyDragAbortController) {
+      try { vacancyDragAbortController.abort(); } catch (e) {}
+    }
+    vacancyDragAbortController = new AbortController();
+    const sig = vacancyDragAbortController.signal;
+
+    card.addEventListener("touchstart", onStart, { passive: true, signal: sig });
+    window.addEventListener("touchmove", onMove, { passive: true, signal: sig });
+    window.addEventListener("touchend", onEnd, { signal: sig });
+    card.addEventListener("mousedown", onStart, { signal: sig });
+    window.addEventListener("mousemove", onMove, { signal: sig });
+    window.addEventListener("mouseup", onEnd, { signal: sig });
+  }
+
+  async function triggerVacancyCardAction(vac, action, comment = null, cardEl = null) {
+    const vacKey = vac && vac.id != null ? String(vac.id) : "";
+    if (vacancyState.isSwiping || !vac || !vacKey || vacancyState.swipedIds.has(vacKey)) return;
+    const currentTop = vacancyState.feed[vacancyState.currentIndex];
+    if (!currentTop || String(currentTop.id) !== vacKey) return;
+
+    vacancyState.isSwiping = true;
+    triggerHaptic("medium");
+    let removalScheduled = false;
+
+    const deck = document.getElementById("vacancyCardDeck");
+    const activeCard = cardEl || deck?.querySelector(`.swipe-card[data-vacancy-id="${CSS.escape(vacKey)}"]`);
+    const exitX = action === "like" ? Math.max(520, window.innerWidth + 100) : -Math.max(520, window.innerWidth + 100);
+
+    try {
+      const res = await apiFetch("/api/webapp/vacancies/swipe", {
+        method: "POST",
+        body: JSON.stringify({
+          vacancy_id: vac.id,
+          action: action,
+          comment: comment || null,
+        }),
+      });
+
+      if (res && (res.httpStatus === 429 || res.code === "QUOTA_EXCEEDED")) {
+        if (activeCard) {
+          activeCard.style.transition = "transform 0.25s ease";
+          activeCard.style.transform = "translate(0, 0) rotate(0deg)";
+        }
+        if (res.quota) updateVacancyQuotaUI(res.quota);
+        showQuotaExceededPrompt("student", res.detail);
+        return;
+      }
+
+      if (!res || res._httpOk === false || res.status === "error") {
+        if (res?.code === "ALREADY_SWIPED") {
+          // Advance past already swiped item
+        } else {
+          if (activeCard) {
+            activeCard.style.transition = "transform 0.25s ease";
+            activeCard.style.transform = "translate(0, 0) rotate(0deg)";
+          }
+          showAppToast(res?.detail || "Не удалось выполнить действие");
+          return;
+        }
+      }
+
+      if (res?.quota) {
+        updateVacancyQuotaUI(res.quota);
+      }
+
+      vacancyState.swipedIds.add(vacKey);
+
+      if (activeCard) {
+        activeCard.style.transition = "transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.25s ease";
+        activeCard.style.transform = `translate(${exitX}px, 0) rotate(${exitX * 0.06}deg)`;
+        activeCard.style.opacity = "0";
+      }
+
+      const expectedFeed = vacancyState.feed;
+      removalScheduled = true;
+      setTimeout(() => {
+        try {
+          if (activeCard) activeCard.remove();
+          if (vacancyState.feed === expectedFeed) {
+            const idx = vacancyState.feed.findIndex((item) => String(item.id) === vacKey);
+            if (idx === vacancyState.currentIndex) {
+              vacancyState.currentIndex++;
+            } else if (idx > vacancyState.currentIndex) {
+              vacancyState.feed.splice(idx, 1);
+            }
+            renderVacancyCardStack();
+          }
+        } finally {
+          vacancyState.isSwiping = false;
+        }
+      }, 240);
+
+      if (res?.is_match && res?.match_id) {
+        showVacancyMatchModal({
+          matchId: res.match_id,
+          role: "candidate",
+          partnerName: vac.company_name || "Компания",
+          vacancyTitle: vac.title || "Вакансия",
+          partnerAvatar: safeUrl(vac.company_logo_url) || "/static/webapp/assets/icon_career.svg",
+        });
+      }
+    } catch (err) {
+      console.error("[Vacancies] Swipe error:", err);
+      if (activeCard) {
+        activeCard.style.transition = "transform 0.25s ease";
+        activeCard.style.transform = "translate(0, 0) rotate(0deg)";
+      }
+      showAppToast("Ошибка соединения");
+    } finally {
+      if (!removalScheduled) {
+        vacancyState.isSwiping = false;
+      }
+    }
+  }
+
+  function showQuotaExceededPrompt(side, serverDetail) {
+    triggerHaptic("warning");
+    if (side === "student") {
+      showSpendConfirmModal({
+        icon: "💎",
+        title: "Дневной лимит откликов исчерпан",
+        desc: serverDetail || "На бесплатном тарифе лимит откликов на сегодня исчерпан. Оформите StudMatch Premium для безлимитных откликов!",
+        cost: 0,
+        costLabel: "Premium",
+        curBalanceLabel: "Лимит 0",
+        remainingLabel: "∞ с Premium",
+        submitText: "💎 Открыть магазин Premium",
+        onConfirm: () => {
+          if (typeof openShopModal === "function") {
+            openShopModal("catalog");
+          }
+        },
+      });
+    } else {
+      showAppToast(serverDetail || "Дневной лимит лайков HR исчерпан. Нажмите ⚡+ чтобы запросить расширение квоты!");
+    }
+  }
+
+  function openVacancyDetailsModal(vac) {
+    if (!vac) return;
+    vacancyState.selectedForModal = vac;
+    const modal = document.getElementById("vacancyDetailsModal");
+    const body = document.getElementById("vacancyDetailsBody");
+    if (!modal || !body) return;
+
+    const logoUrl = safeUrl(vac.company_logo_url) || "/static/webapp/assets/icon_career.svg";
+    const companySite = safeUrl(vac.company_website, false);
+    const matchingSet = new Set((vac.matching_skills || []).map((s) => String(s).toLowerCase()));
+    const skills = Array.isArray(vac.required_skills) ? vac.required_skills : [];
+
+    body.innerHTML = `
+      <div class="vac-detail-hero">
+        <img src="${escapeHtml(logoUrl)}" class="vac-detail-logo" alt="${escapeHtml(vac.company_name || "Компания")}" onerror="this.onerror=null;this.src='/static/webapp/assets/icon_career.svg';" />
+        <div style="min-width:0;flex:1;">
+          <h3 style="margin:0;font-size:18px;font-weight:800;color:var(--text-main);">${escapeHtml(vac.title || "Вакансия")}</h3>
+          <div style="font-size:13px;font-weight:700;color:#2563EB;margin-top:2px;">${escapeHtml(vac.company_name || "Компания")}</div>
+          ${vac.responsible_recruiter_name ? `<div style="font-size:12px;color:var(--text-muted);">Рекрутер: ${escapeHtml(vac.responsible_recruiter_name)}</div>` : ""}
+        </div>
+      </div>
+
+      ${vac.has_hr_invite ? `
+        <div class="vac-invite-banner" style="background:rgba(16,185,129,0.1);border-color:rgba(16,185,129,0.35);margin-bottom:10px;">
+          <div class="vac-invite-badge" style="color:#059669;">💌 Приглашение от HR</div>
+          ${vac.hr_invite_comment ? `<div style="font-size:13px;color:var(--text-main);">«${escapeHtml(vac.hr_invite_comment)}»</div>` : ""}
+        </div>
+      ` : ""}
+
+      <div class="vacancy-meta-chips" style="margin-bottom:10px;">
+        <span class="vacancy-skill-chip skill-match" style="background:rgba(16,185,129,0.14);color:#059669;border-color:rgba(16,185,129,0.3);">💰 ${escapeHtml(formatVacancySalary(vac))}</span>
+        ${vac.work_format ? `<span class="vacancy-skill-chip" style="color:var(--text-main);">${escapeHtml(VAC_FORMAT_LABELS[vac.work_format] || vac.work_format)}</span>` : ""}
+        ${vac.employment_type ? `<span class="vacancy-skill-chip" style="color:var(--text-main);">${escapeHtml(VAC_EMPLOYMENT_LABELS[vac.employment_type] || vac.employment_type)}</span>` : ""}
+        ${vac.city ? `<span class="vacancy-skill-chip" style="color:var(--text-main);">📍 ${escapeHtml(vac.city)}</span>` : ""}
+      </div>
+
+      ${vac.short_pitch ? `
+        <div class="vac-detail-section">
+          <h4>Коротко о роли</h4>
+          <div class="vac-detail-desc">${escapeHtml(vac.short_pitch)}</div>
+        </div>
+      ` : ""}
+
+      ${vac.description ? `
+        <div class="vac-detail-section">
+          <h4>Описание</h4>
+          <div class="vac-detail-desc">${escapeHtml(vac.description)}</div>
+        </div>
+      ` : ""}
+
+      ${skills.length > 0 ? `
+        <div class="vac-detail-section">
+          <h4>Навыки</h4>
+          <div class="vacancy-skills-wrap">
+            ${skills.map((s) => {
+              const isMatch = matchingSet.has(String(s).toLowerCase());
+              return `<span class="vacancy-skill-chip ${isMatch ? "skill-match" : ""}" style="${isMatch ? "background:rgba(37,99,235,0.14);color:#1D4ED8;" : "color:var(--text-main);"}">#${escapeHtml(s)}</span>`;
+            }).join("")}
+          </div>
+        </div>
+      ` : ""}
+
+      ${(vac.company_description || companySite) ? `
+        <div class="vac-detail-section">
+          <h4>О компании</h4>
+          ${vac.company_description ? `<div class="vac-detail-desc">${escapeHtml(vac.company_description)}</div>` : ""}
+          ${companySite ? `<a href="${escapeHtml(companySite)}" target="_blank" rel="noopener noreferrer" class="sheet-link-btn" style="margin-top:8px;">🌐 Сайт компании</a>` : ""}
+        </div>
+      ` : ""}
+
+      <div style="display:flex;gap:8px;margin-top:18px;padding-top:12px;border-top:1px solid var(--border-light);">
+        <button type="button" class="btn-secondary" id="vacDetailSkipBtn" style="flex:0 0 auto;padding:10px 14px;">✕</button>
+        <button type="button" class="btn-secondary" id="vacDetailNoteBtn" style="flex:1;">✉️ С письмом</button>
+        <button type="button" class="btn-primary" id="vacDetailLikeBtn" style="flex:1;background:linear-gradient(135deg,#2563EB,#1D4ED8);">💼 Отклик</button>
+      </div>
+      <button type="button" class="sheet-report-btn" id="vacDetailReportBtn">🚩 Пожаловаться на вакансию</button>
+    `;
+
+    const closeSheet = () => {
+      modal.classList.remove("active");
+      modal.style.display = "none";
+    };
+    document.getElementById("vacDetailSkipBtn")?.addEventListener("click", () => {
+      closeSheet();
+      triggerVacancyCardAction(vac, "skip");
+    });
+    document.getElementById("vacDetailNoteBtn")?.addEventListener("click", () => {
+      closeSheet();
+      openCoverNoteModal("student", vac);
+    });
+    document.getElementById("vacDetailLikeBtn")?.addEventListener("click", () => {
+      closeSheet();
+      triggerVacancyCardAction(vac, "like");
+    });
+    document.getElementById("vacDetailReportBtn")?.addEventListener("click", () => {
+      closeSheet();
+      openVacancyReportModal(vac);
+    });
+
+    modal.style.display = "flex";
+    modal.classList.add("active");
+    triggerHaptic("light");
+  }
+
+  function openCoverNoteModal(mode, item, cardEl = null) {
+    vacancyState.coverNoteContext = { mode, item, cardEl };
+    const modal = document.getElementById("vacancyCoverNoteModal");
+    const titleEl = document.getElementById("vacancyCoverNoteTitle");
+    const subEl = document.getElementById("vacancyCoverNoteSub");
+    const inputEl = document.getElementById("vacancyCoverNoteInput");
+    const countEl = document.getElementById("vacancyCoverNoteCount");
+    if (!modal || !inputEl) return;
+
+    inputEl.value = "";
+    if (countEl) countEl.textContent = "0";
+    if (mode === "hr") {
+      if (titleEl) titleEl.textContent = "💌 Пригласить кандидата";
+      if (subEl) subEl.textContent = `Добавьте короткое приглашение для ${item?.name || "кандидата"} (до 300 символов):`;
+    } else {
+      if (titleEl) titleEl.textContent = "✉️ Отклик с письмом";
+      if (subEl) subEl.textContent = `Расскажите компании ${item?.company_name || ""}, почему вам подходит «${item?.title || "вакансия"}» (до 300 символов):`;
+    }
+    modal.style.display = "flex";
+    modal.classList.add("active");
+    setTimeout(() => inputEl.focus(), 100);
+  }
+
+  function openVacancyReportModal(vac) {
+    vacancyState.reportTargetVacancy = vac;
+    const modal = document.getElementById("vacancyReportModal");
+    const customInput = document.getElementById("vacancyReportCustomReason");
+    if (customInput) customInput.value = "";
+    if (modal) {
+      modal.style.display = "flex";
+      modal.classList.add("active");
+    }
+  }
+
+  function showVacancyMatchModal({ matchId, role, partnerName, vacancyTitle, partnerAvatar }) {
+    vacancyState.lastMatch = { matchId, role };
+    const modal = document.getElementById("vacancyMatchModal");
+    const myAv = document.getElementById("vacMatchMyAvatar");
+    const partnerAv = document.getElementById("vacMatchPartnerAvatar");
+    const titleEl = document.getElementById("vacMatchTitle");
+    const descEl = document.getElementById("vacMatchDesc");
+    if (!modal) return;
+
+    const rawMyPhoto = (state.currentUser?.photos && state.currentUser.photos[0]) || state.currentUser?.avatar_url || "";
+    const myPhoto = safeUrl(rawMyPhoto, true) || DEFAULT_FALLBACK_AVATAR;
+    if (myAv) myAv.src = myPhoto;
+    if (partnerAv) partnerAv.src = safeUrl(partnerAvatar, true) || DEFAULT_FALLBACK_AVATAR;
+    if (titleEl) titleEl.textContent = "Взаимный мэтч по вакансии! 🎉";
+    if (descEl) {
+      descEl.textContent = `${partnerName} • «${vacancyTitle}». Откройте чат, чтобы обсудить детали и обменяться Telegram.`;
+    }
+    if (typeof fireRewardConfetti === "function") {
+      try { fireRewardConfetti(window.innerWidth / 2, window.innerHeight * 0.36); } catch (_) {}
+    }
+    triggerHaptic("success");
+    modal.style.display = "flex";
+    modal.classList.add("active");
+  }
+
+  function setupVacancyListeners() {
+    const searchInput = document.getElementById("vacFilterQuery");
+    const clearSearchBtn = document.getElementById("vacFilterClearQueryBtn");
+    let vacSearchTimer = null;
+
+    searchInput?.addEventListener("input", (e) => {
+      const val = e.target.value;
+      if (clearSearchBtn) clearSearchBtn.style.display = val ? "block" : "none";
+      if (vacSearchTimer) clearTimeout(vacSearchTimer);
+      vacSearchTimer = setTimeout(() => {
+        vacancyState.filters.q = val;
+        loadVacanciesFeed();
+      }, 350);
+    });
+
+    clearSearchBtn?.addEventListener("click", () => {
+      if (searchInput) searchInput.value = "";
+      clearSearchBtn.style.display = "none";
+      vacancyState.filters.q = "";
+      loadVacanciesFeed();
+    });
+
+    document.getElementById("vacToggleFiltersBtn")?.addEventListener("click", () => {
+      const panel = document.getElementById("vacFilterControls");
+      if (panel) {
+        panel.style.display = panel.style.display === "none" ? "flex" : "none";
+      }
+    });
+
+    const resetAllVacFilters = () => {
+      vacancyState.filters = { q: "", direction: "", work_format: "", employment_type: "", only_paid: false };
+      if (searchInput) searchInput.value = "";
+      if (clearSearchBtn) clearSearchBtn.style.display = "none";
+      const dirEl = document.getElementById("vacFilterDirection");
+      const fmtEl = document.getElementById("vacFilterFormat");
+      const empEl = document.getElementById("vacFilterEmployment");
+      const paidEl = document.getElementById("vacFilterPaidOnly");
+      if (dirEl) dirEl.value = "";
+      if (fmtEl) fmtEl.value = "";
+      if (empEl) empEl.value = "";
+      if (paidEl) paidEl.checked = false;
+      const panel = document.getElementById("vacFilterControls");
+      if (panel) panel.style.display = "none";
+      loadVacanciesFeed();
+    };
+
+    document.getElementById("vacApplyFiltersBtn")?.addEventListener("click", () => {
+      vacancyState.filters.direction = document.getElementById("vacFilterDirection")?.value || "";
+      vacancyState.filters.work_format = document.getElementById("vacFilterFormat")?.value || "";
+      vacancyState.filters.employment_type = document.getElementById("vacFilterEmployment")?.value || "";
+      vacancyState.filters.only_paid = Boolean(document.getElementById("vacFilterPaidOnly")?.checked);
+      const panel = document.getElementById("vacFilterControls");
+      if (panel) panel.style.display = "none";
+      loadVacanciesFeed();
+    });
+    document.getElementById("vacClearFiltersBtn")?.addEventListener("click", resetAllVacFilters);
+    document.getElementById("vacResetFiltersBtn")?.addEventListener("click", resetAllVacFilters);
+
+    // Cover Note Modal
+    const coverInput = document.getElementById("vacancyCoverNoteInput");
+    const coverCount = document.getElementById("vacancyCoverNoteCount");
+    coverInput?.addEventListener("input", () => {
+      if (coverCount) coverCount.textContent = String(coverInput.value.length);
+    });
+    const closeCoverModal = () => {
+      const m = document.getElementById("vacancyCoverNoteModal");
+      if (m) { m.classList.remove("active"); m.style.display = "none"; }
+    };
+    document.getElementById("closeVacancyCoverNoteBtn")?.addEventListener("click", closeCoverModal);
+    document.getElementById("vacancyCoverNoteCancelBtn")?.addEventListener("click", closeCoverModal);
+    document.getElementById("vacancyCoverNoteSubmitBtn")?.addEventListener("click", () => {
+      const ctx = vacancyState.coverNoteContext;
+      const note = coverInput?.value.trim() || "";
+      closeCoverModal();
+      if (!ctx || !ctx.item) return;
+      if (ctx.mode === "hr") {
+        triggerHrCardAction(ctx.item, "like", note || null, ctx.cardEl);
+      } else {
+        triggerVacancyCardAction(ctx.item, "like", note || null, ctx.cardEl);
+      }
+    });
+
+    // Vacancy Details Sheet Close
+    const vacDetailsModal = document.getElementById("vacancyDetailsModal");
+    document.getElementById("closeVacancyDetailsBtn")?.addEventListener("click", () => {
+      if (vacDetailsModal) { vacDetailsModal.classList.remove("active"); vacDetailsModal.style.display = "none"; }
+    });
+    vacDetailsModal?.addEventListener("click", (e) => {
+      if (e.target === vacDetailsModal) { vacDetailsModal.classList.remove("active"); vacDetailsModal.style.display = "none"; }
+    });
+
+    // Vacancy Report Modal
+    const closeRepModal = () => {
+      const m = document.getElementById("vacancyReportModal");
+      if (m) { m.classList.remove("active"); m.style.display = "none"; }
+    };
+    document.getElementById("closeVacancyReportBtn")?.addEventListener("click", closeRepModal);
+    document.getElementById("cancelVacancyReportBtn")?.addEventListener("click", closeRepModal);
+    document.getElementById("submitVacancyReportBtn")?.addEventListener("click", async () => {
+      const vac = vacancyState.reportTargetVacancy;
+      if (!vac || !vac.id) return;
+      const radioVal = document.querySelector('input[name="vacancyReportReason"]:checked')?.value || "Нарушение";
+      const customVal = document.getElementById("vacancyReportCustomReason")?.value.trim() || "";
+      const fullReason = customVal ? `${radioVal}: ${customVal}` : radioVal;
+      const btn = document.getElementById("submitVacancyReportBtn");
+      if (btn) btn.disabled = true;
+      try {
+        const res = await apiFetch(`/api/webapp/vacancies/${encodeURIComponent(vac.id)}/report`, {
+          method: "POST",
+          body: JSON.stringify({ reason: fullReason }),
+        });
+        if (!res || res._httpOk === false || res.status === "error") {
+          throw new Error(res?.detail || "Не удалось отправить жалобу");
+        }
+        closeRepModal();
+        triggerHaptic("success");
+        showAppToast("🚩 Жалоба отправлена модератору");
+      } catch (err) {
+        showAppToast(err?.message || "Ошибка отправки жалобы");
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    // Vacancy Match Modal
+    const closeMatchMod = () => {
+      const m = document.getElementById("vacancyMatchModal");
+      if (m) { m.classList.remove("active"); m.style.display = "none"; }
+    };
+    document.getElementById("vacancyMatchCloseBtn")?.addEventListener("click", closeMatchMod);
+    document.getElementById("vacancyMatchChatBtn")?.addEventListener("click", () => {
+      const lm = vacancyState.lastMatch;
+      closeMatchMod();
+      if (lm && lm.matchId) {
+        openVacancyChat(lm.matchId, lm.role || "candidate");
+      }
+    });
+  }
+
+  // ─── HR Mode Controller ─────────────────────────────────────────
+  function updateHrChatsBadge(count) {
+    const badge = document.getElementById("hrNavChatsBadge");
+    if (!badge) return;
+    if (count > 0) {
+      badge.textContent = count > 99 ? "99+" : String(count);
+      badge.style.display = "flex";
+    } else {
+      badge.style.display = "none";
+    }
+  }
+
+  function updateHrRoleHeaderUI() {
+    const profiles = Array.isArray(state.currentUser?.hr_profiles) ? state.currentUser.hr_profiles : [];
+    const roleBtn = document.getElementById("hrRoleSwitcherBtn");
+    const ctxBar = document.getElementById("hrHeaderContextBar");
+    const compSelect = document.getElementById("hrCompanySelect");
+    const singleName = document.getElementById("hrSingleCompanyName");
+
+    if (roleBtn) {
+      roleBtn.style.display = profiles.length > 0 ? "inline-flex" : "none";
+      roleBtn.textContent = hrState.activeRole === "hr" ? "🎓 Студент" : "👔 HR";
+    }
+
+    const effEmpId = getEffectiveEmployerId();
+    if (compSelect && singleName) {
+      if (profiles.length > 1) {
+        compSelect.innerHTML = profiles
+          .map((p) => `<option value="${escapeHtml(String(p.employer_id))}">${escapeHtml(p.company_name || "Компания")}</option>`)
+          .join("");
+        if (effEmpId) compSelect.value = effEmpId;
+        compSelect.style.display = "block";
+        singleName.style.display = "none";
+      } else if (profiles.length === 1) {
+        compSelect.style.display = "none";
+        singleName.textContent = profiles[0].company_name || "Компания";
+        singleName.style.display = "inline";
+      } else {
+        compSelect.style.display = "none";
+        singleName.textContent = "";
+      }
+    }
+
+    if (ctxBar) {
+      ctxBar.style.display = (hrState.activeRole === "hr" && profiles.length > 0) ? "flex" : "none";
+    }
+  }
+
+  function switchAppRole(role) {
+    const profiles = Array.isArray(state.currentUser?.hr_profiles) ? state.currentUser.hr_profiles : [];
+    const modeToggle = document.querySelector(".header-mode-toggle");
+    const storiesRow = document.getElementById("storiesRow");
+    const studentNav = document.getElementById("bottomNavWrap");
+    const hrNav = document.getElementById("hrBottomNavWrap");
+    const hrScreen = document.getElementById("screen-hr");
+
+    if (role === "hr") {
+      if (profiles.length === 0) {
+        openHrLinkModal("creds");
+        return;
+      }
+      hrState.activeRole = "hr";
+      document.body.classList.add("hr-mode");
+      if (modeToggle) modeToggle.style.display = "none";
+      if (storiesRow) storiesRow.style.display = "none";
+      if (studentNav) studentNav.style.display = "none";
+      if (hrNav) hrNav.style.display = "flex";
+      document.querySelectorAll(".app-screen").forEach((s) => {
+        s.classList.remove("active");
+        if (s.id === "screen-hr") {
+          s.classList.add("active");
+          s.style.display = "flex";
+        }
+      });
+      if (hrScreen) {
+        hrScreen.classList.add("active");
+        hrScreen.style.display = "flex";
+      }
+      updateHrRoleHeaderUI();
+      switchHrTab(hrState.activeTab || "swipes", true);
+    } else {
+      hrState.activeRole = "student";
+      document.body.classList.remove("hr-mode");
+      if (modeToggle) modeToggle.style.display = "flex";
+      if (hrNav) hrNav.style.display = "none";
+      if (studentNav) studentNav.style.display = "flex";
+      if (hrScreen) {
+        hrScreen.classList.remove("active");
+        hrScreen.style.display = "none";
+      }
+      updateHrRoleHeaderUI();
+      switchTab(state.activeTab || "explore", true);
+    }
+  }
+
+  function switchHrTab(tabName, force = false) {
+    const resolved = ["swipes", "vacancies", "chats"].includes(tabName) ? tabName : "swipes";
+    hrState.activeTab = resolved;
+    triggerHaptic("light");
+
+    document.querySelectorAll("#hrBottomNavWrap .hr-nav-tab-btn[data-hr-tab]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.hrTab === resolved);
+    });
+
+    const panes = {
+      swipes: document.getElementById("hrPaneSwipes"),
+      vacancies: document.getElementById("hrPaneVacancies"),
+      chats: document.getElementById("hrPaneChats"),
+    };
+    Object.entries(panes).forEach(([k, el]) => {
+      if (!el) return;
+      el.classList.toggle("active", k === resolved);
+      el.style.display = k === resolved ? "flex" : "none";
+    });
+
+    if (resolved === "swipes") {
+      loadHrVacancies().then(() => loadHrCandidatesFeed());
+    } else if (resolved === "vacancies") {
+      loadHrVacancies();
+    } else if (resolved === "chats") {
+      if (hrState.vacancies.length === 0) {
+        loadHrVacancies().then(() => loadHrMatches());
+      } else {
+        loadHrMatches();
+      }
+    }
+  }
+
+  function openHrLinkModal(tab = "creds", prefillInvite = "") {
+    const modal = document.getElementById("hrLinkModal");
+    if (!modal) return;
+    const isInvite = tab === "invite";
+    document.querySelectorAll("#hrLinkModal [data-hr-link-tab]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.hrLinkTab === (isInvite ? "invite" : "creds"));
+    });
+    const paneCreds = document.getElementById("hrLinkPaneCreds");
+    const paneInvite = document.getElementById("hrLinkPaneInvite");
+    const btnCreds = document.getElementById("hrLinkCredsSubmitBtn");
+    const btnInvite = document.getElementById("hrLinkInviteSubmitBtn");
+    if (paneCreds) paneCreds.style.display = isInvite ? "none" : "block";
+    if (paneInvite) paneInvite.style.display = isInvite ? "block" : "none";
+    if (btnCreds) btnCreds.style.display = isInvite ? "none" : "block";
+    if (btnInvite) btnInvite.style.display = isInvite ? "block" : "none";
+    if (prefillInvite) {
+      const invInput = document.getElementById("hrLinkInviteInput");
+      if (invInput) invInput.value = prefillInvite;
+    }
+    modal.style.display = "flex";
+    modal.classList.add("active");
+  }
+
+  function closeHrLinkModal() {
+    const modal = document.getElementById("hrLinkModal");
+    if (modal) {
+      modal.classList.remove("active");
+      modal.style.display = "none";
+    }
+  }
+
+  async function linkHrByCredentials() {
+    const login = document.getElementById("hrLinkLoginInput")?.value.trim() || "";
+    const password = document.getElementById("hrLinkPasswordInput")?.value || "";
+    const displayName = document.getElementById("hrLinkDisplayNameInput")?.value.trim() || "";
+    if (!login || !password) {
+      showAppToast("Введите логин и пароль HR-кабинета");
+      return;
+    }
+    const btn = document.getElementById("hrLinkCredsSubmitBtn");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await apiFetch("/api/webapp/hr/link-credentials", {
+        method: "POST",
+        skipAuthRetry: true,
+        body: JSON.stringify({ login, password, display_name: displayName || null }),
+      });
+      if (!res || res._httpOk === false || res.status !== "ok") {
+        if (res?.httpStatus === 429) {
+          showAppToast(res?.detail || "Слишком много попыток входа. Подождите.");
+        } else {
+          showAppToast(res?.detail || "Неверный логин или пароль HR");
+        }
+        return;
+      }
+      if (state.currentUser) {
+        state.currentUser.hr_profiles = res.hr_profiles || [];
+      }
+      if (res.employer?.id) {
+        hrState.activeEmployerId = String(res.employer.id);
+        try { localStorage.setItem("studmatch_hr_employer_id", hrState.activeEmployerId); } catch (e) {}
+      }
+      closeHrLinkModal();
+      updateHrRoleHeaderUI();
+      triggerHaptic("success");
+      showAppToast(`👔 Вы вошли в HR-кабинет ${res.employer?.company_name || ""}`);
+      if (state.activeTab === "profile") loadProfile();
+      switchAppRole("hr");
+    } catch (err) {
+      showAppToast("Ошибка соединения при входе в HR");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function linkHrByInvite(tokenOverride = null) {
+    const token = (tokenOverride || document.getElementById("hrLinkInviteInput")?.value || "").trim();
+    const displayName = document.getElementById("hrLinkDisplayNameInput")?.value.trim() || "";
+    if (!token) {
+      showAppToast("Введите инвайт-код");
+      return false;
+    }
+    const btn = document.getElementById("hrLinkInviteSubmitBtn");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await apiFetch("/api/webapp/hr/link-invite", {
+        method: "POST",
+        body: JSON.stringify({ token, display_name: displayName || null }),
+      });
+      if (!res || res._httpOk === false || res.status !== "ok") {
+        showAppToast(res?.detail || "Инвайт-код недействителен или истёк");
+        return false;
+      }
+      if (state.currentUser) {
+        state.currentUser.hr_profiles = res.hr_profiles || [];
+      }
+      if (res.employer?.id) {
+        hrState.activeEmployerId = String(res.employer.id);
+        try { localStorage.setItem("studmatch_hr_employer_id", hrState.activeEmployerId); } catch (e) {}
+      }
+      closeHrLinkModal();
+      updateHrRoleHeaderUI();
+      triggerHaptic("success");
+      showAppToast(`👔 Привязана компания ${res.employer?.company_name || ""}`);
+      if (state.activeTab === "profile") loadProfile();
+      switchAppRole("hr");
+      return true;
+    } catch (err) {
+      showAppToast("Ошибка при активации инвайта");
+      return false;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function unlinkHrCompany(employerId) {
+    try {
+      const res = await apiFetch("/api/webapp/hr/unlink", {
+        method: "POST",
+        body: JSON.stringify({ employer_id: employerId }),
+      });
+      if (!res || res._httpOk === false || res.status !== "ok") {
+        showAppToast(res?.detail || "Не удалось отвязать компанию");
+        return;
+      }
+      if (state.currentUser) {
+        state.currentUser.hr_profiles = res.hr_profiles || [];
+      }
+      if (String(hrState.activeEmployerId) === String(employerId)) {
+        hrState.activeEmployerId = "";
+        try { localStorage.removeItem("studmatch_hr_employer_id"); } catch (e) {}
+      }
+      updateHrRoleHeaderUI();
+      if (hrState.activeRole === "hr" && (!state.currentUser?.hr_profiles || state.currentUser.hr_profiles.length === 0)) {
+        switchAppRole("student");
+      }
+      loadProfile();
+      showAppToast("Компания отвязана");
+    } catch (err) {
+      showAppToast("Ошибка при отвязке компании");
+    }
+  }
+
+  function updateHrQuotasUI() {
+    const slotsEl = document.getElementById("hrVacancySlotsText");
+    const tariffEl = document.getElementById("hrVacancyTariffBadge");
+    const likesSubEl = document.getElementById("hrVacancyLikesSub");
+    const swipesBadge = document.getElementById("hrLikesQuotaBadge");
+
+    if (hrState.quota && slotsEl) {
+      const used = hrState.quota.used ?? hrState.quota.active_count ?? 0;
+      const limit = hrState.quota.limit ?? 3;
+      slotsEl.textContent = `Активные: ${used} / ${limit}`;
+    }
+    if (hrState.quota && tariffEl) {
+      tariffEl.textContent = hrState.quota.tariff_name || "free";
+    }
+    if (hrState.likesQuota) {
+      const rem = hrState.likesQuota.remaining ?? 0;
+      const lim = hrState.likesQuota.limit ?? 30;
+      if (swipesBadge) swipesBadge.textContent = `Лайки: ${rem}/${lim}`;
+      if (likesSubEl) likesSubEl.textContent = `Дневные лайки: ${rem} из ${lim}`;
+    }
+  }
+
+  async function loadHrVacancies() {
+    try {
+      const res = await hrApiFetch("/api/hr/vacancies");
+      if (!res || res._httpOk === false || res.status === "error") {
+        throw new Error(res?.detail || "Не удалось загрузить вакансии компании");
+      }
+      hrState.vacancies = Array.isArray(res.items) ? res.items : [];
+      hrState.quota = res.quota || hrState.quota;
+      hrState.likesQuota = res.daily_likes || res.likes_quota || hrState.likesQuota;
+      updateHrQuotasUI();
+      populateHrVacancySelectors();
+      renderHrVacanciesList();
+    } catch (err) {
+      console.error("[HR] Load vacancies error:", err);
+      const list = document.getElementById("hrVacanciesList");
+      if (list) {
+        list.innerHTML = `<div style="text-align:center;padding:24px;color:var(--text-muted);">${escapeHtml(err?.message || "Ошибка загрузки вакансий")}</div>`;
+      }
+    }
+  }
+
+  function populateHrVacancySelectors() {
+    const activeSelect = document.getElementById("hrActiveVacancySelect");
+    const chatsSelect = document.getElementById("hrChatsVacancyFilter");
+    const vacs = hrState.vacancies || [];
+
+    if (activeSelect) {
+      const swipeable = vacs.filter((v) => v.status !== "closed" && v.status !== "rejected");
+      const list = swipeable.length > 0 ? swipeable : vacs;
+      if (list.length === 0) {
+        activeSelect.innerHTML = '<option value="">Нет вакансий</option>';
+        hrState.activeVacancyId = "";
+      } else {
+        activeSelect.innerHTML = list
+          .map((v) => `<option value="${escapeHtml(String(v.id))}">${escapeHtml(v.title)} (${escapeHtml(HR_STATUS_LABELS[v.status] || v.status)})</option>`)
+          .join("");
+        const hasCurrent = list.some((v) => String(v.id) === String(hrState.activeVacancyId));
+        if (!hasCurrent) {
+          const preferred = list.find((v) => v.status === "active") || list[0];
+          hrState.activeVacancyId = String(preferred.id);
+        }
+        activeSelect.value = hrState.activeVacancyId;
+      }
+    }
+
+    if (chatsSelect) {
+      const prev = hrState.chatsVacancyFilter || "";
+      chatsSelect.innerHTML = `<option value="">Все вакансии</option>` +
+        vacs.map((v) => `<option value="${escapeHtml(String(v.id))}">${escapeHtml(v.title)}</option>`).join("");
+      chatsSelect.value = vacs.some((v) => String(v.id) === prev) ? prev : "";
+    }
+  }
+
+  function renderHrVacanciesList() {
+    const container = document.getElementById("hrVacanciesList");
+    if (!container) return;
+    const filter = hrState.vacancyStatusFilter || "all";
+    const filtered = filter === "all"
+      ? hrState.vacancies
+      : hrState.vacancies.filter((v) => v.status === filter);
+
+    if (filtered.length === 0) {
+      container.innerHTML = `
+        <div style="text-align:center;padding:34px 16px;color:var(--text-muted);">
+          <div style="font-size:38px;margin-bottom:8px;">💼</div>
+          <div style="font-weight:800;font-size:15px;color:var(--text-main);margin-bottom:4px;">Вакансий пока нет</div>
+          <div style="font-size:13px;">Создайте вакансию, чтобы искать подходящих студентов</div>
+        </div>
+      `;
+      return;
+    }
+
+    container.innerHTML = filtered.map((v) => {
+      const stLabel = HR_STATUS_LABELS[v.status] || v.status;
+      const canActivate = v.status === "paused" || v.status === "draft";
+      const canPause = v.status === "active" || v.status === "pending_review";
+      const canClose = v.status !== "closed";
+      return `
+        <div class="hr-vacancy-card" data-hr-vac-id="${escapeHtml(String(v.id))}">
+          <div class="hr-vacancy-card-top">
+            <h4 class="hr-vacancy-card-title">${escapeHtml(v.title)}</h4>
+            <span class="hr-vac-status-badge status-${escapeHtml(v.status)}">${escapeHtml(stLabel)}</span>
+          </div>
+          <div style="font-size:12.5px;color:var(--text-muted);">
+            ${escapeHtml(formatVacancySalary(v))} • ${escapeHtml(VAC_FORMAT_LABELS[v.work_format] || v.work_format || "")}
+          </div>
+          ${v.moderation_note ? `<div class="hr-vac-moderation-note">Модерация: ${escapeHtml(v.moderation_note)}</div>` : ""}
+          <div class="hr-vac-metrics-row">
+            <span>📩 Отклики: ${escapeHtml(String(Number(v.responses_count) || 0))}</span>
+            <span>❤️ Лайки: ${escapeHtml(String(Number(v.hr_likes_count) || 0))}</span>
+            <span>🤝 Мэтчи: ${escapeHtml(String(Number(v.matches_count) || 0))}</span>
+          </div>
+          <div class="hr-vac-actions-row">
+            <button type="button" class="hr-vac-action-btn primary" data-vac-swipe="${escapeHtml(String(v.id))}">🔥 Кандидаты</button>
+            <button type="button" class="hr-vac-action-btn" data-vac-edit="${escapeHtml(String(v.id))}">✏️</button>
+            ${canPause ? `<button type="button" class="hr-vac-action-btn" data-vac-status="${escapeHtml(String(v.id))}:paused">⏸ Пауза</button>` : ""}
+            ${canActivate ? `<button type="button" class="hr-vac-action-btn" data-vac-status="${escapeHtml(String(v.id))}:active">▶️ Активировать</button>` : ""}
+            ${canClose ? `<button type="button" class="hr-vac-action-btn" data-vac-status="${escapeHtml(String(v.id))}:closed">🔒 Закрыть</button>` : ""}
+            <button type="button" class="hr-vac-action-btn danger" data-vac-delete="${escapeHtml(String(v.id))}">🗑</button>
+          </div>
+        </div>
+      `;
+    }).join("");
+
+    container.querySelectorAll("[data-vac-swipe]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        hrState.activeVacancyId = btn.getAttribute("data-vac-swipe") || "";
+        switchHrTab("swipes");
+      });
+    });
+    container.querySelectorAll("[data-vac-edit]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.getAttribute("data-vac-edit");
+        const vac = hrState.vacancies.find((x) => String(x.id) === String(id));
+        if (vac) openHrVacancyFormModal(vac);
+      });
+    });
+    container.querySelectorAll("[data-vac-status]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const [id, st] = (btn.getAttribute("data-vac-status") || "").split(":");
+        if (id && st) changeHrVacancyStatus(id, st);
+      });
+    });
+    container.querySelectorAll("[data-vac-delete]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.getAttribute("data-vac-delete");
+        if (id) deleteHrVacancy(id);
+      });
+    });
+  }
+
+  function openHrVacancyFormModal(vac = null) {
+    const modal = document.getElementById("hrVacancyFormModal");
+    if (!modal) return;
+    const isEdit = Boolean(vac && vac.id);
+    document.getElementById("hrVacFormModalTitle").textContent = isEdit ? "✏️ Редактировать вакансию" : "💼 Новая вакансия";
+    document.getElementById("hrVacFormId").value = isEdit ? String(vac.id) : "";
+    document.getElementById("hrVacFormTitle").value = vac?.title || "";
+    document.getElementById("hrVacFormDirection").value = vac?.direction || "it";
+    document.getElementById("hrVacFormEmployment").value = vac?.employment_type || "internship";
+    document.getElementById("hrVacFormWorkFormat").value = vac?.work_format || "remote";
+    document.getElementById("hrVacFormCity").value = vac?.city || "";
+    document.getElementById("hrVacFormIsPaid").checked = vac ? vac.is_paid !== false : true;
+    document.getElementById("hrVacFormSalaryMin").value = vac?.salary_min || "";
+    document.getElementById("hrVacFormSalaryMax").value = vac?.salary_max || "";
+    document.getElementById("hrVacFormSalaryComment").value = vac?.salary_comment || "";
+    document.getElementById("hrVacFormSkills").value = Array.isArray(vac?.required_skills) ? vac.required_skills.join(", ") : "";
+    document.getElementById("hrVacFormMinYear").value = vac?.target_min_year || "";
+    document.getElementById("hrVacFormMaxYear").value = vac?.target_max_year || "";
+    document.getElementById("hrVacFormShortPitch").value = vac?.short_pitch || "";
+    document.getElementById("hrVacFormDescription").value = vac?.description || "";
+    const draftBtn = document.getElementById("hrVacFormDraftBtn");
+    if (draftBtn) draftBtn.style.display = isEdit ? "none" : "block";
+    document.getElementById("hrVacFormSubmitBtn").textContent = isEdit ? "💾 Сохранить" : "🚀 Опубликовать";
+    modal.style.display = "flex";
+    modal.classList.add("active");
+  }
+
+  function closeHrVacancyFormModal() {
+    const modal = document.getElementById("hrVacancyFormModal");
+    if (modal) {
+      modal.classList.remove("active");
+      modal.style.display = "none";
+    }
+  }
+
+  async function saveHrVacancyForm(asDraft = false) {
+    const vacId = document.getElementById("hrVacFormId")?.value.trim() || "";
+    const title = document.getElementById("hrVacFormTitle")?.value.trim() || "";
+    const shortPitch = document.getElementById("hrVacFormShortPitch")?.value.trim() || "";
+    const description = document.getElementById("hrVacFormDescription")?.value.trim() || "";
+
+    if (!title || !shortPitch || !description) {
+      showAppToast("Заполните название, короткий питч и описание");
+      return;
+    }
+
+    const skillsRaw = document.getElementById("hrVacFormSkills")?.value || "";
+    const requiredSkills = skillsRaw.split(",").map((s) => s.trim()).filter(Boolean);
+    const sMinVal = document.getElementById("hrVacFormSalaryMin")?.value;
+    const sMaxVal = document.getElementById("hrVacFormSalaryMax")?.value;
+    const minYVal = document.getElementById("hrVacFormMinYear")?.value;
+    const maxYVal = document.getElementById("hrVacFormMaxYear")?.value;
+
+    const payload = {
+      title,
+      short_pitch: shortPitch,
+      description,
+      direction: document.getElementById("hrVacFormDirection")?.value || "it",
+      employment_type: document.getElementById("hrVacFormEmployment")?.value || "internship",
+      work_format: document.getElementById("hrVacFormWorkFormat")?.value || "remote",
+      city: document.getElementById("hrVacFormCity")?.value.trim() || null,
+      is_paid: Boolean(document.getElementById("hrVacFormIsPaid")?.checked),
+      salary_min: sMinVal ? Number(sMinVal) : null,
+      salary_max: sMaxVal ? Number(sMaxVal) : null,
+      salary_comment: document.getElementById("hrVacFormSalaryComment")?.value.trim() || null,
+      required_skills: requiredSkills,
+      target_min_year: minYVal ? Number(minYVal) : null,
+      target_max_year: maxYVal ? Number(maxYVal) : null,
+    };
+    if (!vacId && asDraft) payload.status = "draft";
+
+    const btn = document.getElementById("hrVacFormSubmitBtn");
+    if (btn) btn.disabled = true;
+    try {
+      const res = vacId
+        ? await hrApiFetch(`/api/hr/vacancies/${encodeURIComponent(vacId)}`, { method: "PUT", body: JSON.stringify(payload) })
+        : await hrApiFetch("/api/hr/vacancies", { method: "POST", body: JSON.stringify(payload) });
+
+      if (res && (res.httpStatus === 429 || res.code === "QUOTA_EXCEEDED")) {
+        showAppToast(res.detail || "Достигнут лимит активных вакансий. Запросите расширение квоты!");
+        return;
+      }
+      if (!res || res._httpOk === false || res.status !== "ok") {
+        showAppToast(res?.detail || "Не удалось сохранить вакансию");
+        return;
+      }
+      closeHrVacancyFormModal();
+      triggerHaptic("success");
+      showAppToast(vacId ? "Вакансия обновлена" : "Вакансия создана!");
+      await loadHrVacancies();
+    } catch (err) {
+      showAppToast("Ошибка сохранения вакансии");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function changeHrVacancyStatus(vacId, status) {
+    try {
+      const res = await hrApiFetch(`/api/hr/vacancies/${encodeURIComponent(vacId)}/status`, {
+        method: "POST",
+        body: JSON.stringify({ status }),
+      });
+      if (res && (res.httpStatus === 429 || res.code === "QUOTA_EXCEEDED")) {
+        showAppToast(res.detail || "Достигнут лимит активных вакансий");
+        return;
+      }
+      if (!res || res._httpOk === false || res.status !== "ok") {
+        showAppToast(res?.detail || "Не удалось изменить статус");
+        return;
+      }
+      showAppToast("Статус вакансии обновлён");
+      await loadHrVacancies();
+    } catch (err) {
+      showAppToast("Ошибка смены статуса");
+    }
+  }
+
+  async function deleteHrVacancy(vacId) {
+    const doDel = async () => {
+      try {
+        const res = await hrApiFetch(`/api/hr/vacancies/${encodeURIComponent(vacId)}`, { method: "DELETE" });
+        if (!res || res._httpOk === false || res.status !== "ok") {
+          showAppToast(res?.detail || "Не удалось удалить вакансию");
+          return;
+        }
+        showAppToast("Вакансия удалена");
+        await loadHrVacancies();
+      } catch (err) {
+        showAppToast("Ошибка удаления");
+      }
+    };
+    if (tg?.showConfirm) {
+      tg.showConfirm("Удалить вакансию?", (ok) => { if (ok) doDel(); });
+    } else if (window.confirm("Удалить вакансию?")) {
+      doDel();
+    }
+  }
+
+  async function requestHrQuotaExpand() {
+    try {
+      const res = await hrApiFetch("/api/hr/quota-request", {
+        method: "POST",
+        body: JSON.stringify({ message: "Запрос расширения квоты HR из Telegram Mini App" }),
+      });
+      if (!res || res._httpOk === false || res.status !== "ok") {
+        showAppToast(res?.detail || "Не удалось отправить запрос");
+        return;
+      }
+      triggerHaptic("success");
+      showAppToast("✅ Запрос на расширение квоты отправлен администратору");
+    } catch (err) {
+      showAppToast("Ошибка отправки запроса");
+    }
+  }
+
+  async function loadHrCandidatesFeed() {
+    const deck = document.getElementById("hrCardDeck");
+    const emptyEl = document.getElementById("hrDeckEmpty");
+    const emptyTitle = document.getElementById("hrDeckEmptyTitle");
+    const emptyDesc = document.getElementById("hrDeckEmptyDesc");
+    const goCreateBtn = document.getElementById("hrGoCreateVacancyBtn");
+    if (!deck) return;
+
+    if (!hrState.activeVacancyId) {
+      deck.innerHTML = "";
+      if (emptyEl) emptyEl.style.display = "flex";
+      if (emptyTitle) emptyTitle.textContent = "Нет активной вакансии";
+      if (emptyDesc) emptyDesc.textContent = "Создайте вакансию, чтобы просматривать подходящих студентов.";
+      if (goCreateBtn) goCreateBtn.style.display = "block";
+      return;
+    }
+    if (goCreateBtn) goCreateBtn.style.display = "none";
+
+    const reqSeq = ++hrState.feedRequestSeq;
+    if (emptyEl) emptyEl.style.display = "none";
+    deck.innerHTML = `
+      <div class="deck-empty" style="display:flex;">
+        <div style="font-size:34px;margin-bottom:10px;">👥</div>
+        <div style="font-size:14px;font-weight:700;color:#2563EB;">Загрузка кандидатов...</div>
+      </div>
+    `;
+
+    try {
+      const params = new URLSearchParams();
+      params.set("limit", "20");
+      const cf = hrState.candFilters;
+      if (cf.work_format) params.set("work_format", cf.work_format);
+      if (cf.min_year) params.set("min_year", String(cf.min_year));
+      if (cf.max_year) params.set("max_year", String(cf.max_year));
+      if (cf.only_verified) params.set("only_verified", "true");
+      if (cf.min_rating) params.set("min_rating", String(cf.min_rating));
+      if (cf.skills_q && cf.skills_q.trim()) params.set("skills_q", cf.skills_q.trim());
+
+      const res = await hrApiFetch(`/api/hr/vacancies/${encodeURIComponent(hrState.activeVacancyId)}/feed?${params.toString()}`);
+      if (reqSeq !== hrState.feedRequestSeq) return;
+      if (!res || res._httpOk === false || res.status === "error") {
+        throw new Error(res?.detail || "Не удалось загрузить кандидатов");
+      }
+
+      hrState.feed = Array.isArray(res.items) ? res.items : [];
+      hrState.currentIndex = 0;
+      hrState.swipedIds.clear();
+      hrState.isSwiping = false;
+      if (res.quota) {
+        hrState.likesQuota = res.quota;
+        updateHrQuotasUI();
+      }
+      renderHrCandidateCardStack();
+    } catch (err) {
+      if (reqSeq !== hrState.feedRequestSeq) return;
+      deck.innerHTML = `
+        <div class="deck-empty" style="display:flex;">
+          <div class="deck-empty-icon">⚠️</div>
+          <h2 class="deck-empty-title">Ошибка загрузки</h2>
+          <p class="deck-empty-desc">${escapeHtml(err?.message || "Не удалось загрузить кандидатов")}</p>
+        </div>
+      `;
+    }
+  }
+
+  function renderHrCandidateCardStack() {
+    const deck = document.getElementById("hrCardDeck");
+    const emptyEl = document.getElementById("hrDeckEmpty");
+    const emptyTitle = document.getElementById("hrDeckEmptyTitle");
+    const emptyDesc = document.getElementById("hrDeckEmptyDesc");
+    if (!deck) return;
+
+    if (hrDragAbortController) {
+      try { hrDragAbortController.abort(); } catch (e) {}
+      hrDragAbortController = null;
+    }
+
+    deck.innerHTML = "";
+    const remaining = hrState.feed.slice(hrState.currentIndex);
+    if (remaining.length === 0) {
+      if (emptyTitle) emptyTitle.textContent = "Кандидаты закончились";
+      if (emptyDesc) emptyDesc.textContent = "Измените фильтры или выберите другую вакансию.";
+      if (emptyEl) emptyEl.style.display = "flex";
+      return;
+    }
+    if (emptyEl) emptyEl.style.display = "none";
+
+    const visibleCards = remaining.slice(0, 3).reverse();
+    visibleCards.forEach((cand, idx) => {
+      const isTop = idx === visibleCards.length - 1;
+      const cardEl = createHrCandidateCardElement(cand, isTop);
+      deck.appendChild(cardEl);
+      if (isTop) {
+        initHrCandidateCardDrag(cardEl, cand);
+      }
+    });
+  }
+
+  function createHrCandidateCardElement(cand, isTop) {
+    const card = document.createElement("div");
+    card.className = "swipe-card career-card-swipe";
+    card.dataset.userId = String(cand.user_id);
+    card.dataset.photoIndex = "0";
+
+    const photosMeta = Array.isArray(cand.photos_meta) && cand.photos_meta.length > 0
+      ? cand.photos_meta
+      : (Array.isArray(cand.photos) && cand.photos.length > 0 ? cand.photos : [DEFAULT_FALLBACK_AVATAR]).map((u, i) => ({
+          url: u,
+          is_private: false,
+          index: i,
+        }));
+    const photos = photosMeta.map((pm) => safeUrl(pm.url) || DEFAULT_FALLBACK_AVATAR);
+
+    const barsHtml = photos.length > 1
+      ? `<div class="card-stories-bars">${photos.map((_, i) => `<div class="story-bar ${i === 0 ? "active" : ""}"></div>`).join("")}</div>`
+      : "";
+
+    const matchingSet = new Set((cand.matching_skills || []).map((s) => String(s).toLowerCase()));
+    const skills = Array.isArray(cand.skills) ? cand.skills : [];
+    const portfolioHref = safeUrl(cand.career_portfolio_url, false);
+
+    const incomingBanner = cand.has_candidate_response
+      ? `
+        <div class="hr-cand-incoming-banner">
+          <div class="hr-cand-incoming-title">📩 Откликнулся на вакансию</div>
+          ${cand.candidate_comment ? `<div class="hr-cand-incoming-comment">«${escapeHtml(cand.candidate_comment)}»</div>` : ""}
+        </div>
+      `
+      : "";
+
+    const candMatchScoreRaw = cand.match_score != null && cand.match_score !== "" ? Number(cand.match_score) : NaN;
+    const candMatchScoreText = Number.isFinite(candMatchScoreRaw) && candMatchScoreRaw > 0
+      ? escapeHtml(String(Math.round(candMatchScoreRaw)))
+      : "";
+    const candRatingRaw = cand.rating_score != null && cand.rating_score !== "" ? Number(cand.rating_score) : 0;
+    const candRatingText = escapeHtml(String(Number.isFinite(candRatingRaw) ? candRatingRaw : 0));
+    const candAgeRaw = cand.age != null && cand.age !== "" ? Number(cand.age) : NaN;
+    const candAgeText = Number.isFinite(candAgeRaw) && candAgeRaw > 0
+      ? escapeHtml(String(candAgeRaw))
+      : "";
+    const candYearRaw = cand.year != null && cand.year !== "" ? Number(cand.year) : NaN;
+    const candYearText = Number.isFinite(candYearRaw) && candYearRaw > 0
+      ? escapeHtml(String(candYearRaw))
+      : "";
+
+    card.innerHTML = `
+      ${barsHtml}
+      <img src="${escapeHtml(photos[0])}" class="card-photo-bg" alt="${escapeHtml(cand.name || "Кандидат")}" onerror="this.onerror=null;this.src='${DEFAULT_FALLBACK_AVATAR}';" />
+      <div class="photo-private-overlay" style="display:${photosMeta[0]?.is_private ? "flex" : "none"};">
+        <div class="photo-private-lock-icon">🔒</div>
+        <div class="photo-private-text">Фото скрыто автором</div>
+        <div class="photo-private-subtext">Станет доступно после взаимного мэтча</div>
+      </div>
+      <div class="card-gradient-overlay"></div>
+
+      <div class="card-tap-left"></div>
+      <div class="card-tap-right"></div>
+
+      <div class="stamp like-stamp" style="border-color:#3B82F6;color:#60A5FA;">ЛАЙК</div>
+      <div class="stamp nope-stamp">ПРОПУСК</div>
+
+      <div class="card-top-bar" style="margin-top:${photos.length > 1 ? "14px" : "0"};">
+        <div class="card-tags-top">
+          ${cand.is_verified ? '<span class="card-badge verified">🎓 ВУЗ</span>' : ""}
+          ${cand.is_premium ? '<span class="card-badge premium">💎 VIP</span>' : ""}
+          ${candMatchScoreText ? `<span class="card-badge" style="background:rgba(37,99,235,0.85);">⚡ ${candMatchScoreText}%</span>` : ""}
+        </div>
+        <div class="card-rating-badge">⭐ <span>${candRatingText}</span></div>
+      </div>
+
+      <div class="card-info-bottom">
+        ${incomingBanner}
+        <div class="card-title-row">
+          <span class="card-name">${escapeHtml(cand.name || "Кандидат")}</span>
+          ${candAgeText ? `<span class="card-age">${candAgeText}</span>` : ""}
+        </div>
+        <div class="card-subtext">
+          ${cand.university ? `🏛 ${escapeHtml(cand.university)}` : ""}
+          ${candYearText ? ` • ${candYearText} курс` : ""}
+          ${cand.major ? ` • ${escapeHtml(cand.major)}` : ""}
+        </div>
+        ${cand.career_work_format ? `<div style="margin:3px 0;"><span class="career-badge-format">🟢 ${escapeHtml(cand.career_work_format)}</span></div>` : ""}
+        ${skills.length > 0 ? `
+          <div class="career-skills-chips" style="margin:4px 0;">
+            ${skills.slice(0, 5).map((s) => {
+              const isMatch = matchingSet.has(String(s).toLowerCase());
+              return `<span class="career-skill-chip" style="${isMatch ? "background:rgba(37,99,235,0.45);border-color:#93C5FD;color:#fff;" : ""}">#${escapeHtml(s)}</span>`;
+            }).join("")}
+          </div>
+        ` : ""}
+        ${cand.career_goal ? `<p class="card-bio">${escapeHtml(cand.career_goal)}</p>` : ""}
+        ${portfolioHref ? `<a href="${escapeHtml(portfolioHref)}" target="_blank" rel="noopener noreferrer" class="career-portfolio-link" onclick="event.stopPropagation();">🔗 Портфолио / Резюме →</a>` : ""}
+
+        <div class="vacancy-card-actions" style="border-top-color:rgba(255,255,255,0.14);margin-top:8px;">
+          <button type="button" class="vac-action-btn skip" data-hr-cand-action="skip" title="Пропустить [←]">✕</button>
+          <button type="button" class="vac-action-btn note" data-hr-cand-action="note" title="Пригласить с сообщением [↑]">💌 Пригласить</button>
+          <button type="button" class="vac-action-btn like" data-hr-cand-action="like" title="Лайк [→]">👍 Лайк</button>
+        </div>
+      </div>
+    `;
+
+    const tapLeft = card.querySelector(".card-tap-left");
+    const tapRight = card.querySelector(".card-tap-right");
+    const photoImg = card.querySelector(".card-photo-bg");
+    const storyBars = card.querySelectorAll(".story-bar");
+    const privateOverlay = card.querySelector(".photo-private-overlay");
+
+    const updatePhoto = (idx) => {
+      const meta = photosMeta[idx] || { is_private: false };
+      photoImg.src = photos[idx];
+      storyBars.forEach((b, i) => b.classList.toggle("active", i <= idx));
+      if (meta.is_private) {
+        photoImg.classList.add("photo-private");
+        if (privateOverlay) privateOverlay.style.display = "flex";
+      } else {
+        photoImg.classList.remove("photo-private");
+        if (privateOverlay) privateOverlay.style.display = "none";
+      }
+    };
+
+    if (tapLeft && tapRight && photos.length > 1) {
+      tapLeft.addEventListener("click", (e) => {
+        e.stopPropagation();
+        let idx = parseInt(card.dataset.photoIndex || "0", 10);
+        if (idx > 0) {
+          idx--;
+          card.dataset.photoIndex = String(idx);
+          updatePhoto(idx);
+        }
+      });
+      tapRight.addEventListener("click", (e) => {
+        e.stopPropagation();
+        let idx = parseInt(card.dataset.photoIndex || "0", 10);
+        if (idx < photos.length - 1) {
+          idx++;
+          card.dataset.photoIndex = String(idx);
+          updatePhoto(idx);
+        }
+      });
+    }
+
+    card.querySelectorAll("[data-hr-cand-action]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const act = btn.getAttribute("data-hr-cand-action");
+        if (act === "note") {
+          openCoverNoteModal("hr", cand, card);
+        } else if (act === "skip" || act === "like") {
+          triggerHrCardAction(cand, act, null, card);
+        }
+      });
+    });
+
+    return card;
+  }
+
+  function initHrCandidateCardDrag(card, cand) {
+    let startX = 0;
+    let startY = 0;
+    let currentX = 0;
+    let currentY = 0;
+    let isDragging = false;
+
+    const likeStamp = card.querySelector(".like-stamp");
+    const nopeStamp = card.querySelector(".nope-stamp");
+
+    function onStart(e) {
+      if (hrState.isSwiping) return;
+      if (e.target && e.target.closest("button, a")) return;
+      isDragging = true;
+      startX = e.touches ? e.touches[0].clientX : e.clientX;
+      startY = e.touches ? e.touches[0].clientY : e.clientY;
+      card.style.transition = "none";
+    }
+
+    function onMove(e) {
+      if (!isDragging) return;
+      const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+      const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+      currentX = clientX - startX;
+      currentY = clientY - startY;
+      const rotate = Math.max(-14, Math.min(14, currentX * 0.065));
+      card.style.transform = `translate(${currentX}px, ${currentY * 0.4}px) rotate(${rotate}deg)`;
+      if (currentX > 35) {
+        if (likeStamp) likeStamp.style.opacity = Math.min(1, (currentX - 35) / 80);
+        if (nopeStamp) nopeStamp.style.opacity = 0;
+      } else if (currentX < -35) {
+        if (nopeStamp) nopeStamp.style.opacity = Math.min(1, (-currentX - 35) / 80);
+        if (likeStamp) likeStamp.style.opacity = 0;
+      } else {
+        if (likeStamp) likeStamp.style.opacity = 0;
+        if (nopeStamp) nopeStamp.style.opacity = 0;
+      }
+    }
+
+    function onEnd() {
+      if (!isDragging) return;
+      isDragging = false;
+      const thresholdX = Math.round(Math.min(105, Math.max(75, window.innerWidth * 0.22)));
+      if (currentX > thresholdX) {
+        triggerHrCardAction(cand, "like", null, card);
+      } else if (currentX < -thresholdX) {
+        triggerHrCardAction(cand, "skip", null, card);
+      } else {
+        card.style.transition = "transform 0.26s cubic-bezier(0.16, 1, 0.3, 1)";
+        card.style.transform = "translate(0, 0) rotate(0deg)";
+        if (likeStamp) likeStamp.style.opacity = 0;
+        if (nopeStamp) nopeStamp.style.opacity = 0;
+      }
+    }
+
+    if (hrDragAbortController) {
+      try { hrDragAbortController.abort(); } catch (e) {}
+    }
+    hrDragAbortController = new AbortController();
+    const sig = hrDragAbortController.signal;
+
+    card.addEventListener("touchstart", onStart, { passive: true, signal: sig });
+    window.addEventListener("touchmove", onMove, { passive: true, signal: sig });
+    window.addEventListener("touchend", onEnd, { signal: sig });
+    card.addEventListener("mousedown", onStart, { signal: sig });
+    window.addEventListener("mousemove", onMove, { signal: sig });
+    window.addEventListener("mouseup", onEnd, { signal: sig });
+  }
+
+  async function triggerHrCardAction(cand, action, comment = null, cardEl = null) {
+    const candKey = cand && cand.user_id != null ? String(cand.user_id) : "";
+    if (hrState.isSwiping || !cand || !candKey || !hrState.activeVacancyId || hrState.swipedIds.has(candKey)) return;
+    const currentTop = hrState.feed[hrState.currentIndex];
+    if (!currentTop || String(currentTop.user_id) !== candKey) return;
+
+    hrState.isSwiping = true;
+    triggerHaptic("medium");
+    let removalScheduled = false;
+
+    const deck = document.getElementById("hrCardDeck");
+    const activeCard = cardEl || deck?.querySelector(`.swipe-card[data-user-id="${CSS.escape(candKey)}"]`);
+    const exitX = action === "like" ? Math.max(520, window.innerWidth + 100) : -Math.max(520, window.innerWidth + 100);
+
+    try {
+      const vacId = hrState.activeVacancyId;
+      const res = await hrApiFetch(`/api/hr/vacancies/${encodeURIComponent(vacId)}/swipe`, {
+        method: "POST",
+        body: JSON.stringify({
+          candidate_user_id: cand.user_id,
+          action: action,
+          comment: comment || null,
+        }),
+      });
+
+      if (res && (res.httpStatus === 429 || res.code === "QUOTA_EXCEEDED")) {
+        if (activeCard) {
+          activeCard.style.transition = "transform 0.25s ease";
+          activeCard.style.transform = "translate(0, 0) rotate(0deg)";
+        }
+        if (res.quota) {
+          hrState.likesQuota = res.quota;
+          updateHrQuotasUI();
+        }
+        showQuotaExceededPrompt("hr", res.detail);
+        return;
+      }
+
+      if (!res || res._httpOk === false || res.status === "error") {
+        if (res?.code !== "ALREADY_SWIPED") {
+          if (activeCard) {
+            activeCard.style.transition = "transform 0.25s ease";
+            activeCard.style.transform = "translate(0, 0) rotate(0deg)";
+          }
+          showAppToast(res?.detail || "Не удалось выполнить действие");
+          return;
+        }
+      }
+
+      if (res?.quota) {
+        hrState.likesQuota = res.quota;
+        updateHrQuotasUI();
+      }
+
+      hrState.swipedIds.add(candKey);
+
+      if (activeCard) {
+        activeCard.style.transition = "transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.25s ease";
+        activeCard.style.transform = `translate(${exitX}px, 0) rotate(${exitX * 0.06}deg)`;
+        activeCard.style.opacity = "0";
+      }
+
+      const expectedFeed = hrState.feed;
+      removalScheduled = true;
+      setTimeout(() => {
+        try {
+          if (activeCard) activeCard.remove();
+          if (hrState.feed === expectedFeed) {
+            const idx = hrState.feed.findIndex((item) => String(item.user_id) === candKey);
+            if (idx === hrState.currentIndex) {
+              hrState.currentIndex++;
+            } else if (idx > hrState.currentIndex) {
+              hrState.feed.splice(idx, 1);
+            }
+            renderHrCandidateCardStack();
+          }
+        } finally {
+          hrState.isSwiping = false;
+        }
+      }, 240);
+
+      if (res?.is_match && res?.match_id) {
+        const activeVac = hrState.vacancies.find((v) => String(v.id) === String(vacId));
+        showVacancyMatchModal({
+          matchId: res.match_id,
+          role: "hr",
+          partnerName: cand.name || "Кандидат",
+          vacancyTitle: activeVac?.title || "Вакансия",
+          partnerAvatar: safeUrl(cand.photos?.[0]) || DEFAULT_FALLBACK_AVATAR,
+        });
+      }
+    } catch (err) {
+      if (activeCard) {
+        activeCard.style.transition = "transform 0.25s ease";
+        activeCard.style.transform = "translate(0, 0) rotate(0deg)";
+      }
+      showAppToast("Ошибка соединения");
+    } finally {
+      if (!removalScheduled) {
+        hrState.isSwiping = false;
+      }
+    }
+  }
+
+  async function loadHrMatches() {
+    const container = document.getElementById("hrMatchesList");
+    if (!container) return;
+    container.innerHTML = '<div style="text-align:center;padding:30px;color:var(--text-muted);">Загрузка чатов...</div>';
+
+    try {
+      const params = new URLSearchParams();
+      params.set("role", "hr");
+      if (hrState.chatsVacancyFilter) {
+        params.set("vacancy_id", hrState.chatsVacancyFilter);
+      }
+      const res = await hrApiFetch(`/api/vacancy-matches?${params.toString()}`);
+      if (!res || res._httpOk === false || res.status === "error") {
+        throw new Error(res?.detail || "Не удалось загрузить чаты");
+      }
+
+      const items = Array.isArray(res.items) ? res.items : [];
+      hrState.matches = items;
+      const totalUnread = items.reduce((sum, m) => sum + (m.unread_count || 0), 0);
+      updateHrChatsBadge(totalUnread);
+
+      if (items.length === 0) {
+        container.innerHTML = `
+          <div style="text-align:center;padding:40px 20px;">
+            <div style="font-size:42px;margin-bottom:10px;">💬</div>
+            <h3 style="font-size:17px;font-weight:800;margin-bottom:4px;">Пока нет мэтчей</h3>
+            <p style="font-size:13px;color:var(--text-muted);">Свайпайте кандидатов или отвечайте на отклики</p>
+          </div>
+        `;
+        return;
+      }
+
+      container.innerHTML = items.map((m) => renderVacancyMatchCardHtml(m, "hr")).join("");
+      container.querySelectorAll(".match-item[data-vacancy-match-id]").forEach((el) => {
+        el.addEventListener("click", () => {
+          const vmId = el.dataset.vacancyMatchId;
+          if (vmId) openVacancyChat(vmId, "hr");
+        });
+      });
+    } catch (err) {
+      container.innerHTML = `<div style="text-align:center;padding:30px;color:#EF4444;">${escapeHtml(err?.message || "Ошибка загрузки чатов")}</div>`;
+    }
+  }
+
+  function setupHrListeners() {
+    document.getElementById("hrRoleSwitcherBtn")?.addEventListener("click", () => {
+      switchAppRole(hrState.activeRole === "hr" ? "student" : "hr");
+    });
+    document.getElementById("hrExitModeBtn")?.addEventListener("click", () => switchAppRole("student"));
+    document.getElementById("hrNavSwitchStudentBtn")?.addEventListener("click", () => switchAppRole("student"));
+
+    document.querySelectorAll("#hrBottomNavWrap .hr-nav-tab-btn[data-hr-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => switchHrTab(btn.dataset.hrTab));
+    });
+
+    document.getElementById("hrCompanySelect")?.addEventListener("change", (e) => {
+      hrState.activeEmployerId = String(e.target.value || "");
+      try { localStorage.setItem("studmatch_hr_employer_id", hrState.activeEmployerId); } catch (err) {}
+      hrState.vacancies = [];
+      hrState.activeVacancyId = "";
+      hrState.feed = [];
+      hrState.matches = [];
+      hrState.chatsVacancyFilter = "";
+      switchHrTab(hrState.activeTab || "swipes", true);
+    });
+
+    document.getElementById("hrActiveVacancySelect")?.addEventListener("change", (e) => {
+      hrState.activeVacancyId = String(e.target.value || "");
+      loadHrCandidatesFeed();
+    });
+
+    document.getElementById("hrCandFilterToggleBtn")?.addEventListener("click", () => {
+      const panel = document.getElementById("hrCandFiltersPanel");
+      if (panel) panel.style.display = panel.style.display === "none" ? "flex" : "none";
+    });
+
+    const resetHrCandFilters = () => {
+      hrState.candFilters = { work_format: "", min_year: "", max_year: "", only_verified: false, min_rating: "", skills_q: "" };
+      const wf = document.getElementById("hrFilterWorkFormat");
+      const sq = document.getElementById("hrFilterSkillsQ");
+      const minY = document.getElementById("hrFilterMinYear");
+      const maxY = document.getElementById("hrFilterMaxYear");
+      const minR = document.getElementById("hrFilterMinRating");
+      const ver = document.getElementById("hrFilterOnlyVerified");
+      if (wf) wf.value = "";
+      if (sq) sq.value = "";
+      if (minY) minY.value = "";
+      if (maxY) maxY.value = "";
+      if (minR) minR.value = "";
+      if (ver) ver.checked = false;
+      const panel = document.getElementById("hrCandFiltersPanel");
+      if (panel) panel.style.display = "none";
+      loadHrCandidatesFeed();
+    };
+
+    document.getElementById("hrApplyCandFiltersBtn")?.addEventListener("click", () => {
+      hrState.candFilters = {
+        work_format: document.getElementById("hrFilterWorkFormat")?.value || "",
+        skills_q: document.getElementById("hrFilterSkillsQ")?.value.trim() || "",
+        min_year: document.getElementById("hrFilterMinYear")?.value || "",
+        max_year: document.getElementById("hrFilterMaxYear")?.value || "",
+        min_rating: document.getElementById("hrFilterMinRating")?.value || "",
+        only_verified: Boolean(document.getElementById("hrFilterOnlyVerified")?.checked),
+      };
+      const panel = document.getElementById("hrCandFiltersPanel");
+      if (panel) panel.style.display = "none";
+      loadHrCandidatesFeed();
+    });
+    document.getElementById("hrResetCandFiltersBtn")?.addEventListener("click", resetHrCandFilters);
+    document.getElementById("hrResetCandFiltersEmptyBtn")?.addEventListener("click", resetHrCandFilters);
+
+    document.getElementById("hrGoCreateVacancyBtn")?.addEventListener("click", () => {
+      switchHrTab("vacancies");
+      openHrVacancyFormModal();
+    });
+    document.getElementById("hrCreateVacancyBtn")?.addEventListener("click", () => openHrVacancyFormModal());
+    document.getElementById("hrQuotaExpandBtn")?.addEventListener("click", requestHrQuotaExpand);
+    document.getElementById("hrSwipesQuotaReqBtn")?.addEventListener("click", requestHrQuotaExpand);
+
+    document.querySelectorAll("#hrVacancyStatusPills .hr-status-pill").forEach((pill) => {
+      pill.addEventListener("click", () => {
+        document.querySelectorAll("#hrVacancyStatusPills .hr-status-pill").forEach((p) => p.classList.remove("active"));
+        pill.classList.add("active");
+        hrState.vacancyStatusFilter = pill.dataset.vacStatus || "all";
+        renderHrVacanciesList();
+      });
+    });
+
+    document.getElementById("hrChatsVacancyFilter")?.addEventListener("change", (e) => {
+      hrState.chatsVacancyFilter = String(e.target.value || "");
+      loadHrMatches();
+    });
+
+    // HR Link Modal
+    document.getElementById("closeHrLinkModalBtn")?.addEventListener("click", closeHrLinkModal);
+    document.querySelectorAll("#hrLinkModal [data-hr-link-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => openHrLinkModal(btn.dataset.hrLinkTab));
+    });
+    document.getElementById("hrLinkCredsSubmitBtn")?.addEventListener("click", linkHrByCredentials);
+    document.getElementById("hrLinkInviteSubmitBtn")?.addEventListener("click", () => linkHrByInvite());
+
+    // HR Vacancy Form Modal
+    document.getElementById("closeHrVacFormModalBtn")?.addEventListener("click", closeHrVacancyFormModal);
+    document.getElementById("hrVacFormSubmitBtn")?.addEventListener("click", () => saveHrVacancyForm(false));
+    document.getElementById("hrVacFormDraftBtn")?.addEventListener("click", () => saveHrVacancyForm(true));
+  }
+
+  // ─── Deep-Link Handlers (vacancy_ / hr_vac_ / vchat_ / hr_invite_) ───
+  async function handleVacancyDeepLink(vacId) {
+    if (hrState.activeRole === "hr") switchAppRole("student");
+    currentCareerView = "vacancies";
+    switchTab("explore", true);
+    await setMode("career", false);
+    await loadVacanciesFeed(vacId);
+  }
+
+  async function handleHrVacancyDeepLink(vacId) {
+    const profiles = Array.isArray(state.currentUser?.hr_profiles) ? state.currentUser.hr_profiles : [];
+    if (profiles.length === 0) {
+      openHrLinkModal("creds");
+      showAppToast("Привяжите HR-аккаунт для просмотра кандидатов по вакансии");
+      return;
+    }
+    if (vacId && profiles.length > 1) {
+      const currentEmpId = getEffectiveEmployerId();
+      const ordered = [
+        ...profiles.filter((p) => String(p.employer_id) === String(currentEmpId)),
+        ...profiles.filter((p) => String(p.employer_id) !== String(currentEmpId)),
+      ];
+      for (const hp of ordered) {
+        try {
+          const empIdStr = String(hp.employer_id);
+          const res = await apiFetch("/api/hr/vacancies", {
+            headers: { "X-Employer-Id": empIdStr },
+          });
+          const items = Array.isArray(res?.items) ? res.items : [];
+          if (items.some((v) => String(v.id) === String(vacId))) {
+            hrState.activeEmployerId = empIdStr;
+            try { localStorage.setItem("studmatch_hr_employer_id", empIdStr); } catch (e) {}
+            break;
+          }
+        } catch (e) {}
+      }
+    }
+    hrState.activeVacancyId = vacId ? String(vacId) : "";
+    hrState.activeTab = "swipes";
+    switchAppRole("hr");
+  }
+
+  async function handleVacancyChatDeepLink(matchId) {
+    const profiles = Array.isArray(state.currentUser?.hr_profiles) ? state.currentUser.hr_profiles : [];
+    if (profiles.length > 0) {
+      const currentEmpId = getEffectiveEmployerId();
+      const ordered = [
+        ...profiles.filter((p) => String(p.employer_id) === String(currentEmpId)),
+        ...profiles.filter((p) => String(p.employer_id) !== String(currentEmpId)),
+      ];
+      for (const hp of ordered) {
+        try {
+          const empIdStr = String(hp.employer_id);
+          const hrRes = await apiFetch("/api/vacancy-matches?role=hr", {
+            headers: { "X-Employer-Id": empIdStr },
+          });
+          const hrList = Array.isArray(hrRes?.items) ? hrRes.items : [];
+          if (hrList.some((m) => String(m.id) === String(matchId))) {
+            hrState.activeEmployerId = empIdStr;
+            try { localStorage.setItem("studmatch_hr_employer_id", empIdStr); } catch (e) {}
+            hrState.activeTab = "chats";
+            switchAppRole("hr");
+            openVacancyChat(matchId, "hr");
+            return;
+          }
+        } catch (e) {}
+      }
+    }
+    openVacancyChat(matchId, "candidate");
+  }
+
+  async function handleHrInviteDeepLink(inviteToken) {
+    if (state.token) {
+      const ok = await linkHrByInvite(inviteToken);
+      if (ok) return;
+    }
+    openHrLinkModal("invite", inviteToken);
+  }
+
   document.addEventListener("DOMContentLoaded", () => {
     try {
       applyTheme("light", false);
@@ -12216,6 +15339,8 @@
 
     setupNavigation();
     setupCareerListeners();
+    setupVacancyListeners();
+    setupHrListeners();
     setupProjectsListeners();
     setupThemeListeners();
     setupMaintenanceListeners();

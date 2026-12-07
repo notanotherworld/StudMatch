@@ -1,0 +1,768 @@
+{% extends "employer/base.html" %}
+{% block title %}Вакансии — {{ employer.company_name }} | СтудМэч HR{% endblock %}
+{% block page_title %}💼 Управление вакансиями{% endblock %}
+
+{% block extra_head %}
+<style>
+  .vac-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 16px;
+    margin-bottom: 24px;
+  }
+
+  .quota-banner {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+    padding: 20px 24px;
+    margin-bottom: 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 18px;
+  }
+
+  .quota-bar-track {
+    width: 100%;
+    max-width: 340px;
+    height: 8px;
+    background: var(--surface2);
+    border-radius: 999px;
+    overflow: hidden;
+    margin-top: 8px;
+  }
+
+  .quota-bar-fill {
+    height: 100%;
+    background: var(--accent-gradient);
+    border-radius: 999px;
+    transition: width 0.3s ease;
+  }
+
+  .vac-tabs {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 20px;
+  }
+
+  .vac-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 20px;
+  }
+
+  .vac-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    transition: var(--transition);
+  }
+
+  .vac-card:hover {
+    border-color: rgba(99, 102, 241, 0.35);
+    box-shadow: var(--shadow-md);
+  }
+
+  .vac-metrics {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 12px;
+  }
+
+  .vac-metric-item {
+    text-align: center;
+  }
+
+  .vac-metric-val {
+    font-size: 18px;
+    font-weight: 800;
+    color: var(--text);
+  }
+
+  .vac-metric-label {
+    font-size: 11px;
+    color: var(--text-muted);
+    font-weight: 600;
+  }
+
+  .vac-skills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .vac-skill-tag {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 9px;
+    border-radius: 12px;
+    background: var(--primary-light);
+    color: var(--primary);
+  }
+
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.6);
+    backdrop-filter: blur(4px);
+    z-index: 1000;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+
+  .modal-backdrop.open {
+    display: flex;
+  }
+
+  .modal-box {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+    width: 100%;
+    max-width: 660px;
+    max-height: 90vh;
+    overflow-y: auto;
+    padding: 26px;
+    box-shadow: var(--shadow-lg);
+  }
+
+  .form-grid-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+  }
+
+  .form-group {
+    margin-bottom: 14px;
+  }
+
+  .form-label {
+    display: block;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text-secondary);
+    margin-bottom: 6px;
+  }
+
+  .form-control {
+    width: 100%;
+    padding: 10px 13px;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    color: var(--text);
+    font-size: 14px;
+    font-family: inherit;
+    outline: none;
+  }
+
+  .form-control:focus {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px var(--primary-light);
+  }
+
+  @media (max-width: 1024px) {
+    .vac-grid { grid-template-columns: 1fr; }
+  }
+
+  @media (max-width: 640px) {
+    .form-grid-2 { grid-template-columns: 1fr; }
+  }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="vac-header">
+  <div>
+    <h1 style="font-size:24px;font-weight:800;letter-spacing:-0.4px;">Вакансии и стажировки</h1>
+    <p style="color:var(--text-secondary);font-size:13px;margin-top:2px;">
+      Создавайте вакансии, свайпайте подходящих студентов и общайтесь в чатах после взаимного мэтча
+    </p>
+  </div>
+  <div style="display:flex;gap:10px;flex-wrap:wrap;">
+    <button type="button" class="btn btn-secondary" onclick="openQuotaModal()">
+      📈 Расширить квоту
+    </button>
+    <button type="button" class="btn btn-primary" onclick="openVacancyModal()">
+      ➕ Создать вакансию
+    </button>
+  </div>
+</div>
+
+<!-- Индикатор квоты и тарифа -->
+<div class="quota-banner">
+  <div style="flex:1;min-width:240px;">
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+      <span style="font-size:15px;font-weight:800;color:var(--text);">
+        Активные слоты: <span id="quotaText">{{ quota.used }} / {{ quota.limit }}</span>
+      </span>
+      <span class="badge badge-new" id="tariffBadge">Тариф: {{ quota.tariff_name or 'free' }}</span>
+      {% if premoderation %}
+        <span class="badge badge-screening">Премодерация включена</span>
+      {% endif %}
+    </div>
+    <div class="quota-bar-track">
+      {% set pct = ((quota.used / quota.limit) * 100) if quota.limit else 100 %}
+      <div class="quota-bar-fill" id="quotaBarFill" style="width:{{ [100, pct|int]|min }}%;"></div>
+    </div>
+    <div style="font-size:12px;color:var(--text-muted);margin-top:6px;" id="likesQuotaInfo">
+      Дневная квота лайков HR: <strong>{{ likes_quota.remaining }} / {{ likes_quota.limit }}</strong> осталось сегодня
+    </div>
+  </div>
+  <div style="display:flex;gap:10px;flex-wrap:wrap;">
+    <a href="/employer/swipe" class="btn btn-secondary btn-sm">🎯 Свайп кандидатов</a>
+    <a href="/employer/chats" class="btn btn-outline btn-sm">💬 Мэтчи и чаты</a>
+  </div>
+</div>
+
+<!-- Фильтр по статусам -->
+<div class="vac-tabs" id="vacStatusTabs">
+  <button type="button" class="btn btn-sm btn-primary" data-status="all" onclick="setStatusFilter('all')">Все</button>
+  <button type="button" class="btn btn-sm btn-secondary" data-status="active" onclick="setStatusFilter('active')">Активные</button>
+  <button type="button" class="btn btn-sm btn-secondary" data-status="pending_review" onclick="setStatusFilter('pending_review')">На модерации</button>
+  <button type="button" class="btn btn-sm btn-secondary" data-status="paused" onclick="setStatusFilter('paused')">На паузе</button>
+  <button type="button" class="btn btn-sm btn-secondary" data-status="closed" onclick="setStatusFilter('closed')">Закрытые</button>
+  <button type="button" class="btn btn-sm btn-secondary" data-status="rejected" onclick="setStatusFilter('rejected')">Отклонённые</button>
+</div>
+
+<!-- Список вакансий -->
+<div id="vacanciesContainer" class="vac-grid"></div>
+<div id="vacanciesEmpty" class="card" style="display:none;text-align:center;padding:48px 20px;">
+  <div style="font-size:40px;margin-bottom:10px;">💼</div>
+  <h3 style="font-size:18px;font-weight:800;">Вакансий пока нет</h3>
+  <p style="color:var(--text-muted);font-size:13px;margin:6px 0 18px;">
+    Опубликуйте первую вакансию или стажировку, чтобы начать свайпать кандидатов из базы проверенных студентов.
+  </p>
+  <button type="button" class="btn btn-primary" onclick="openVacancyModal()">➕ Создать вакансию</button>
+</div>
+
+<!-- Модальное окно создания / редактирования вакансии -->
+<div class="modal-backdrop" id="vacancyModalBackdrop">
+  <div class="modal-box">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px;padding-bottom:12px;border-bottom:1px solid var(--border);">
+      <h2 id="vacancyModalTitle" style="font-size:18px;font-weight:800;">Создать вакансию</h2>
+      <button type="button" class="btn btn-outline btn-sm" onclick="closeVacancyModal()">✕</button>
+    </div>
+
+    <form id="vacancyForm" onsubmit="submitVacancyForm(event)">
+      <input type="hidden" id="vacIdInput" value="">
+
+      <div class="form-group">
+        <label class="form-label">Название позиции *</label>
+        <input type="text" id="vacTitleInput" class="form-control" maxlength="200" required placeholder="Например: Junior Backend-разработчик (Python)">
+      </div>
+
+      <div class="form-grid-2">
+        <div class="form-group">
+          <label class="form-label">Направление</label>
+          <select id="vacDirectionInput" class="form-control">
+            <option value="it">IT и разработка</option>
+            <option value="data">Data / ML / Аналитика</option>
+            <option value="design">Дизайн / UX</option>
+            <option value="marketing">Маркетинг / PR</option>
+            <option value="management">Менеджмент / Продукт</option>
+            <option value="finance">Финансы / Экономика</option>
+            <option value="law">Право / Юриспруденция</option>
+            <option value="other">Другое</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Тип занятости</label>
+          <select id="vacEmploymentInput" class="form-control">
+            <option value="internship">Стажировка</option>
+            <option value="part_time">Частичная занятость</option>
+            <option value="full_time">Полная занятость</option>
+            <option value="project">Проектная работа</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="form-grid-2">
+        <div class="form-group">
+          <label class="form-label">Формат работы</label>
+          <select id="vacWorkFormatInput" class="form-control">
+            <option value="remote">Удалённо</option>
+            <option value="hybrid">Гибрид</option>
+            <option value="office">Офис</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Город (если офис/гибрид)</label>
+          <input type="text" id="vacCityInput" class="form-control" maxlength="100" placeholder="Москва">
+        </div>
+      </div>
+
+      <div class="form-grid-2">
+        <div class="form-group">
+          <label class="form-label">Зарплата от (₽)</label>
+          <input type="number" id="vacSalaryMinInput" class="form-control" min="0" placeholder="60000">
+        </div>
+        <div class="form-group">
+          <label class="form-label">Зарплата до (₽)</label>
+          <input type="number" id="vacSalaryMaxInput" class="form-control" min="0" placeholder="120000">
+        </div>
+      </div>
+
+      <div class="form-grid-2">
+        <div class="form-group" style="display:flex;align-items:center;gap:8px;padding-top:22px;">
+          <input type="checkbox" id="vacIsPaidInput" checked style="width:18px;height:18px;">
+          <label for="vacIsPaidInput" style="font-size:13px;font-weight:700;cursor:pointer;">Оплачиваемая позиция</label>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Комментарий по оплате</label>
+          <input type="text" id="vacSalaryCommentInput" class="form-control" maxlength="160" placeholder="По итогам собеседования / ДМС">
+        </div>
+      </div>
+
+      <div class="form-grid-2">
+        <div class="form-group">
+          <label class="form-label">Целевой курс от</label>
+          <select id="vacMinYearInput" class="form-control">
+            <option value="">Любой</option>
+            <option value="1">1 курс</option>
+            <option value="2">2 курс</option>
+            <option value="3">3 курс</option>
+            <option value="4">4 курс</option>
+            <option value="5">5 курс / Маг.</option>
+            <option value="6">6 курс / Асп.</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Целевой курс до</label>
+          <select id="vacMaxYearInput" class="form-control">
+            <option value="">Любой</option>
+            <option value="1">1 курс</option>
+            <option value="2">2 курс</option>
+            <option value="3">3 курс</option>
+            <option value="4">4 курс</option>
+            <option value="5">5 курс / Маг.</option>
+            <option value="6">6 курс / Асп.</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">Ответственный рекрутер (уведомления в Telegram)</label>
+        <select id="vacRecruiterInput" class="form-control">
+          <option value="">Не назначен (уведомлять всех привязанных)</option>
+          {% for rec in recruiters %}
+            <option value="{{ rec.id }}">{{ rec.display_name }} ({{ rec.role }})</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">Требуемые навыки (через запятую)</label>
+        <input type="text" id="vacSkillsInput" class="form-control" placeholder="Python, FastAPI, PostgreSQL, Docker">
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">Краткий питч (до 300 символов, для карточки свайпа) *</label>
+        <input type="text" id="vacShortPitchInput" class="form-control" maxlength="300" required placeholder="Оплачиваемая стажировка в команде финтеха с ментором и гибким графиком">
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">Подробное описание вакансии *</label>
+        <textarea id="vacDescriptionInput" class="form-control" rows="4" required placeholder="Задачи, требования, условия и этапы отбора..."></textarea>
+      </div>
+
+      <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:18px;">
+        <button type="button" class="btn btn-secondary" onclick="closeVacancyModal()">Отмена</button>
+        <button type="submit" class="btn btn-primary" id="vacSubmitBtn">Сохранить вакансию</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Модальное окно запроса расширения квоты -->
+<div class="modal-backdrop" id="quotaModalBackdrop">
+  <div class="modal-box" style="max-width:480px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;padding-bottom:12px;border-bottom:1px solid var(--border);">
+      <h2 style="font-size:18px;font-weight:800;">📈 Запросить расширение квоты</h2>
+      <button type="button" class="btn btn-outline btn-sm" onclick="closeQuotaModal()">✕</button>
+    </div>
+    <p style="font-size:13px;color:var(--text-secondary);margin-bottom:14px;line-height:1.5;">
+      Опишите, сколько активных вакансий или дневных свайпов нужно вашей команде — администратор СтудМэч получит уведомление и расширит лимиты.
+    </p>
+    <form onsubmit="submitQuotaRequest(event)">
+      <div class="form-group">
+        <label class="form-label">Комментарий для администратора</label>
+        <textarea id="quotaMessageInput" class="form-control" rows="3" placeholder="Нужно 10 активных вакансий и 100 лайков в день на период весеннего набора стажёров."></textarea>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:10px;">
+        <button type="button" class="btn btn-secondary" onclick="closeQuotaModal()">Отмена</button>
+        <button type="submit" class="btn btn-primary">Отправить запрос</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+  let vacanciesState = {{ vacancies | tojson }};
+  let quotaState = {{ quota | tojson }};
+  let likesQuotaState = {{ likes_quota | tojson }};
+  let currentStatusFilter = 'all';
+
+  const DIRECTION_LABELS = {
+    it: 'IT',
+    data: 'Data / ML',
+    design: 'Дизайн',
+    marketing: 'Маркетинг',
+    management: 'Менеджмент',
+    finance: 'Финансы',
+    law: 'Право',
+    other: 'Другое',
+  };
+
+  const EMPLOYMENT_LABELS = {
+    internship: 'Стажировка',
+    part_time: 'Part-time',
+    full_time: 'Full-time',
+    project: 'Проект',
+  };
+
+  const WORK_FORMAT_LABELS = {
+    remote: 'Удалённо',
+    office: 'Офис',
+    hybrid: 'Гибрид',
+  };
+
+  const STATUS_META = {
+    active: { label: 'Активна', cls: 'badge-offer' },
+    pending_review: { label: 'На модерации', cls: 'badge-screening' },
+    paused: { label: 'На паузе', cls: 'badge-interview' },
+    closed: { label: 'Закрыта', cls: 'badge-archived' },
+    rejected: { label: 'Отклонена', cls: 'badge-archived' },
+  };
+
+  function escapeHtml(val) {
+    return String(val ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function renderQuotaBanner() {
+    const qText = document.getElementById('quotaText');
+    const qBar = document.getElementById('quotaBarFill');
+    const tBadge = document.getElementById('tariffBadge');
+    const lInfo = document.getElementById('likesQuotaInfo');
+    if (qText) qText.textContent = `${quotaState.used ?? 0} / ${quotaState.limit ?? 0}`;
+    if (tBadge) tBadge.textContent = `Тариф: ${quotaState.tariff_name || 'free'}`;
+    if (qBar) {
+      const pct = quotaState.limit ? Math.min(100, Math.round((quotaState.used / quotaState.limit) * 100)) : 100;
+      qBar.style.width = `${pct}%`;
+    }
+    if (lInfo && likesQuotaState) {
+      lInfo.innerHTML = `Дневная квота лайков HR: <strong>${escapeHtml(likesQuotaState.remaining)} / ${escapeHtml(likesQuotaState.limit)}</strong> осталось сегодня`;
+    }
+  }
+
+  function formatSalary(v) {
+    if (!v.is_paid) return 'Без оплаты';
+    if (v.salary_min && v.salary_max) return `${v.salary_min.toLocaleString('ru-RU')}–${v.salary_max.toLocaleString('ru-RU')} ₽`;
+    if (v.salary_min) return `от ${v.salary_min.toLocaleString('ru-RU')} ₽`;
+    if (v.salary_max) return `до ${v.salary_max.toLocaleString('ru-RU')} ₽`;
+    return v.salary_comment ? escapeHtml(v.salary_comment) : 'Оплата обсуждается';
+  }
+
+  function renderVacancies() {
+    const container = document.getElementById('vacanciesContainer');
+    const emptyEl = document.getElementById('vacanciesEmpty');
+    const list = currentStatusFilter === 'all'
+      ? vacanciesState
+      : vacanciesState.filter(v => v.status === currentStatusFilter);
+
+    if (!list.length) {
+      container.innerHTML = '';
+      emptyEl.style.display = 'block';
+      return;
+    }
+    emptyEl.style.display = 'none';
+
+    container.innerHTML = list.map(v => {
+      const st = STATUS_META[v.status] || { label: v.status, cls: 'badge-new' };
+      const skillsHtml = (Array.isArray(v.required_skills) ? v.required_skills : [])
+        .slice(0, 6)
+        .map(s => `<span class="vac-skill-tag">${escapeHtml(s)}</span>`)
+        .join('');
+
+      const canActivate = v.status === 'paused' || v.status === 'closed';
+      const canPause = v.status === 'active';
+      const canClose = v.status === 'active' || v.status === 'paused' || v.status === 'pending_review';
+      const modNoteHtml = v.moderation_note
+        ? `<div style="font-size:12px;color:var(--warning);background:var(--warning-light);padding:8px 12px;border-radius:var(--radius-sm);">⚠️ Комментарий модератора: ${escapeHtml(v.moderation_note)}</div>`
+        : '';
+
+      return `
+        <div class="vac-card" data-vacancy-id="${escapeHtml(v.id)}">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;">
+            <div style="min-width:0;">
+              <h3 style="font-size:17px;font-weight:800;color:var(--text);margin-bottom:4px;">${escapeHtml(v.title)}</h3>
+              <div style="font-size:12px;color:var(--text-secondary);">
+                ${escapeHtml(DIRECTION_LABELS[v.direction] || v.direction)} • ${escapeHtml(EMPLOYMENT_LABELS[v.employment_type] || v.employment_type)} • ${escapeHtml(WORK_FORMAT_LABELS[v.work_format] || v.work_format)}${v.city ? ` (${escapeHtml(v.city)})` : ''}
+              </div>
+            </div>
+            <span class="badge ${st.cls}">${escapeHtml(st.label)}</span>
+          </div>
+
+          <div style="font-size:13px;color:var(--text-secondary);line-height:1.45;">
+            ${escapeHtml(v.short_pitch)}
+          </div>
+
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--text-muted);flex-wrap:wrap;gap:6px;">
+            <span>💰 <strong style="color:var(--text);">${formatSalary(v)}</strong></span>
+            ${v.responsible_recruiter_name ? `<span>👤 Рекрутер: <strong style="color:var(--text);">${escapeHtml(v.responsible_recruiter_name)}</strong></span>` : ''}
+          </div>
+
+          ${skillsHtml ? `<div class="vac-skills">${skillsHtml}</div>` : ''}
+          ${modNoteHtml}
+
+          <div class="vac-metrics">
+            <div class="vac-metric-item">
+              <div class="vac-metric-val" style="color:var(--primary);">${Number(v.responses_count || 0)}</div>
+              <div class="vac-metric-label">Отклики</div>
+            </div>
+            <div class="vac-metric-item">
+              <div class="vac-metric-val" style="color:var(--info);">${Number(v.hr_likes_count || 0)}</div>
+              <div class="vac-metric-label">Лайки HR</div>
+            </div>
+            <div class="vac-metric-item">
+              <div class="vac-metric-val" style="color:var(--success);">${Number(v.matches_count || 0)}</div>
+              <div class="vac-metric-label">Мэтчи</div>
+            </div>
+          </div>
+
+          <div style="display:flex;gap:8px;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--border);">
+            <a href="/employer/swipe?vacancy_id=${encodeURIComponent(v.id)}" class="btn btn-primary btn-sm">🎯 Свайпать</a>
+            <a href="/employer/profiles?vacancy_id=${encodeURIComponent(v.id)}&view=kanban" class="btn btn-secondary btn-sm">📋 Канбан</a>
+            <a href="/employer/chats?vacancy_id=${encodeURIComponent(v.id)}" class="btn btn-outline btn-sm">💬 Чаты</a>
+          </div>
+
+          <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+            <button type="button" class="btn btn-outline btn-sm" onclick="openVacancyModal('${escapeHtml(v.id)}')">✏️ Редактировать</button>
+            ${canPause ? `<button type="button" class="btn btn-secondary btn-sm" onclick="changeVacancyStatus('${escapeHtml(v.id)}', 'paused')">⏸ Пауза</button>` : ''}
+            ${canActivate ? `<button type="button" class="btn btn-success btn-sm" onclick="changeVacancyStatus('${escapeHtml(v.id)}', 'active')">▶️ Активировать</button>` : ''}
+            ${canClose ? `<button type="button" class="btn btn-secondary btn-sm" onclick="changeVacancyStatus('${escapeHtml(v.id)}', 'closed')">🔒 Закрыть</button>` : ''}
+            <button type="button" class="btn btn-danger btn-sm" onclick="deleteVacancy('${escapeHtml(v.id)}')">🗑</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function setStatusFilter(status) {
+    currentStatusFilter = status;
+    document.querySelectorAll('#vacStatusTabs button').forEach(btn => {
+      const isMatch = btn.getAttribute('data-status') === status;
+      btn.className = `btn btn-sm ${isMatch ? 'btn-primary' : 'btn-secondary'}`;
+    });
+    renderVacancies();
+  }
+
+  async function refreshVacancies() {
+    try {
+      const res = await fetch('/api/hr/vacancies');
+      const data = await res.json();
+      if (res.ok && data.items) {
+        vacanciesState = data.items;
+        if (data.quota) quotaState = data.quota;
+        if (data.likes_quota) likesQuotaState = data.likes_quota;
+        renderQuotaBanner();
+        renderVacancies();
+      }
+    } catch (e) {
+      showToast('⚠️ Не удалось обновить список вакансий');
+    }
+  }
+
+  function openVacancyModal(vacancyId = '') {
+    const form = document.getElementById('vacancyForm');
+    form.reset();
+    document.getElementById('vacIdInput').value = '';
+    document.getElementById('vacIsPaidInput').checked = true;
+
+    if (vacancyId) {
+      const v = vacanciesState.find(item => item.id === vacancyId);
+      if (v) {
+        document.getElementById('vacancyModalTitle').textContent = 'Редактировать вакансию';
+        document.getElementById('vacIdInput').value = v.id;
+        document.getElementById('vacTitleInput').value = v.title || '';
+        document.getElementById('vacDirectionInput').value = v.direction || 'it';
+        document.getElementById('vacEmploymentInput').value = v.employment_type || 'internship';
+        document.getElementById('vacWorkFormatInput').value = v.work_format || 'remote';
+        document.getElementById('vacCityInput').value = v.city || '';
+        document.getElementById('vacSalaryMinInput').value = v.salary_min ?? '';
+        document.getElementById('vacSalaryMaxInput').value = v.salary_max ?? '';
+        document.getElementById('vacIsPaidInput').checked = Boolean(v.is_paid);
+        document.getElementById('vacSalaryCommentInput').value = v.salary_comment || '';
+        document.getElementById('vacMinYearInput').value = v.target_min_year ?? '';
+        document.getElementById('vacMaxYearInput').value = v.target_max_year ?? '';
+        document.getElementById('vacRecruiterInput').value = v.responsible_recruiter_id || '';
+        document.getElementById('vacSkillsInput').value = Array.isArray(v.required_skills) ? v.required_skills.join(', ') : '';
+        document.getElementById('vacShortPitchInput').value = v.short_pitch || '';
+        document.getElementById('vacDescriptionInput').value = v.description || '';
+      }
+    } else {
+      document.getElementById('vacancyModalTitle').textContent = 'Создать вакансию';
+    }
+
+    document.getElementById('vacancyModalBackdrop').classList.add('open');
+  }
+
+  function closeVacancyModal() {
+    document.getElementById('vacancyModalBackdrop').classList.remove('open');
+  }
+
+  async function submitVacancyForm(e) {
+    e.preventDefault();
+    const vacId = document.getElementById('vacIdInput').value;
+    const minY = document.getElementById('vacMinYearInput').value;
+    const maxY = document.getElementById('vacMaxYearInput').value;
+    const salMin = document.getElementById('vacSalaryMinInput').value;
+    const salMax = document.getElementById('vacSalaryMaxInput').value;
+    const recId = document.getElementById('vacRecruiterInput').value;
+
+    const payload = {
+      title: document.getElementById('vacTitleInput').value.trim(),
+      direction: document.getElementById('vacDirectionInput').value,
+      employment_type: document.getElementById('vacEmploymentInput').value,
+      work_format: document.getElementById('vacWorkFormatInput').value,
+      city: document.getElementById('vacCityInput').value.trim() || null,
+      salary_min: salMin !== '' ? parseInt(salMin, 10) : null,
+      salary_max: salMax !== '' ? parseInt(salMax, 10) : null,
+      is_paid: document.getElementById('vacIsPaidInput').checked,
+      salary_comment: document.getElementById('vacSalaryCommentInput').value.trim() || null,
+      target_min_year: minY !== '' ? parseInt(minY, 10) : null,
+      target_max_year: maxY !== '' ? parseInt(maxY, 10) : null,
+      responsible_recruiter_id: recId || null,
+      required_skills: document.getElementById('vacSkillsInput').value.split(',').map(s => s.trim()).filter(Boolean),
+      short_pitch: document.getElementById('vacShortPitchInput').value.trim(),
+      description: document.getElementById('vacDescriptionInput').value.trim(),
+    };
+
+    const url = vacId ? `/api/hr/vacancies/${encodeURIComponent(vacId)}` : '/api/hr/vacancies';
+    const method = vacId ? 'PUT' : 'POST';
+
+    try {
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        if (res.status === 429 || data.code === 'QUOTA_EXCEEDED') {
+          showToast(`⚠️ ${escapeHtml(data.detail || 'Достигнут лимит активных вакансий')}`);
+          closeVacancyModal();
+          openQuotaModal();
+          return;
+        }
+        showToast(`⚠️ ${escapeHtml(data.detail || 'Ошибка сохранения вакансии')}`);
+        return;
+      }
+      closeVacancyModal();
+      showToast(vacId ? '✅ Вакансия обновлена' : '✅ Вакансия создана');
+      await refreshVacancies();
+    } catch (err) {
+      showToast('⚠️ Ошибка сети при сохранении вакансии');
+    }
+  }
+
+  async function changeVacancyStatus(vacancyId, nextStatus) {
+    try {
+      const res = await fetch(`/api/hr/vacancies/${encodeURIComponent(vacancyId)}/status`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        if (res.status === 429 || data.code === 'QUOTA_EXCEEDED') {
+          showToast(`⚠️ ${escapeHtml(data.detail || 'Превышена квота активных вакансий')}`);
+          openQuotaModal();
+          return;
+        }
+        showToast(`⚠️ ${escapeHtml(data.detail || 'Не удалось изменить статус')}`);
+        return;
+      }
+      showToast('✅ Статус вакансии обновлён');
+      await refreshVacancies();
+    } catch (e) {
+      showToast('⚠️ Ошибка сети');
+    }
+  }
+
+  async function deleteVacancy(vacancyId) {
+    if (!confirm('Удалить эту вакансию? Связанные свайпы и чаты будут удалены.')) return;
+    try {
+      const res = await fetch(`/api/hr/vacancies/${encodeURIComponent(vacancyId)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(`⚠️ ${escapeHtml(data.detail || 'Не удалось удалить вакансию')}`);
+        return;
+      }
+      showToast('🗑 Вакансия удалена');
+      await refreshVacancies();
+    } catch (e) {
+      showToast('⚠️ Ошибка сети');
+    }
+  }
+
+  function openQuotaModal() {
+    document.getElementById('quotaModalBackdrop').classList.add('open');
+  }
+
+  function closeQuotaModal() {
+    document.getElementById('quotaModalBackdrop').classList.remove('open');
+  }
+
+  async function submitQuotaRequest(e) {
+    e.preventDefault();
+    const message = document.getElementById('quotaMessageInput').value.trim();
+    try {
+      const res = await fetch('/api/hr/quota-request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(`⚠️ ${escapeHtml(data.detail || 'Ошибка отправки запроса')}`);
+        return;
+      }
+      closeQuotaModal();
+      document.getElementById('quotaMessageInput').value = '';
+      showToast('📩 Запрос на расширение квоты отправлен администратору');
+    } catch (err) {
+      showToast('⚠️ Ошибка сети при отправке запроса');
+    }
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    renderQuotaBanner();
+    renderVacancies();
+  });
+</script>
+{% endblock %}

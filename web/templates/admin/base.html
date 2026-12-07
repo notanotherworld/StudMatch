@@ -1027,6 +1027,10 @@
       <span class="nav-icon">👔</span>
       <span class="nav-text">Работодатели</span>
     </a>
+    <a href="/admin/vacancies" {% if '/vacancies' in request.url.path %}class="active"{% endif %} title="Вакансии">
+      <span class="nav-icon">💼</span>
+      <span class="nav-text">Вакансии</span>
+    </a>
     <a href="/admin/universities" {% if '/universities' in request.url.path %}class="active"{% endif %} title="Вузы">
       <span class="nav-icon">🎓</span>
       <span class="nav-text">Вузы</span>
@@ -1168,6 +1172,10 @@
       </a>
       <a href="/admin/employers" class="cmd-item" data-keywords="работодатели hr компании вакансии стажировки">
         <div class="cmd-item-left"><span>👔</span> <span>Работодатели / HR</span></div>
+        <span class="cmd-item-category">Партнёры</span>
+      </a>
+      <a href="/admin/vacancies" class="cmd-item" data-keywords="вакансии модерация жалобы hr стажировки">
+        <div class="cmd-item-left"><span>💼</span> <span>Вакансии & Модерация</span></div>
         <span class="cmd-item-category">Партнёры</span>
       </a>
       <a href="/admin/universities" class="cmd-item" data-keywords="вузы университеты институты факультеты домены">

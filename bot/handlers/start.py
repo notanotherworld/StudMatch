@@ -11,8 +11,9 @@ from aiogram.fsm.context import FSMContext
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from typing import Optional
 from bot.states.fsm import ConsentState, AuthState
-from bot.keyboards.swipe import consent_keyboard, main_menu_keyboard
+from bot.keyboards.swipe import consent_keyboard, main_menu_keyboard, hr_invite_linked_keyboard
 from database.crud import set_user_consent, get_user, add_superlikes
 from database.models import User
 from web.utils.legal import get_legal_urls
@@ -20,6 +21,83 @@ from web.utils.legal import get_legal_urls
 router = Router()
 
 _LEGAL_URLS = get_legal_urls()
+
+
+def _extract_hr_token(args: Optional[str]) -> Optional[str]:
+    """Извлекает регистрозависимый инвайт-токен из аргумента `/start hr_<token>`."""
+    raw = (args or "").strip()
+    if raw.lower().startswith("hr_"):
+        token = raw[3:].strip()
+        return token or None
+    return None
+
+
+async def _is_user_hr(db: Optional[AsyncSession], user_id: int) -> bool:
+    if db is None:
+        return False
+    try:
+        from services.vacancy_matching import get_hr_profiles_for_user
+        return bool(await get_hr_profiles_for_user(db, user_id))
+    except Exception:
+        return False
+
+
+async def _process_hr_invite_link(
+    message: Message,
+    user: User,
+    db: AsyncSession,
+    token: str,
+) -> bool:
+    """Привязывает пользователя как HR-рекрутера по инвайт-токену и отправляет приветствие."""
+    from services.vacancy_matching import (
+        link_recruiter_by_invite,
+        InviteInvalidError,
+        VacancyDomainError,
+    )
+
+    try:
+        recruiter, employer, newly_linked = await link_recruiter_by_invite(db, user.id, token)
+    except (InviteInvalidError, VacancyDomainError) as exc:
+        await message.answer(
+            f"⚠️ <b>Не удалось активировать приглашение HR</b>\n\n{html.escape(exc.message)}",
+            parse_mode="HTML",
+        )
+        return False
+
+    company_name = html.escape(employer.company_name or "компании")
+    rec_name = html.escape(recruiter.display_name or "рекрутер")
+    status_line = (
+        f"Вы привязаны к компании <b>{company_name}</b> как рекрутер (<b>{rec_name}</b>)."
+        if newly_linked
+        else f"Вы уже привязаны к компании <b>{company_name}</b> как рекрутер (<b>{rec_name}</b>)."
+    )
+
+    try:
+        from aiogram.types import MenuButtonWebApp, WebAppInfo
+        from bot.config import settings
+        await message.bot.set_chat_menu_button(
+            chat_id=message.chat.id,
+            menu_button=MenuButtonWebApp(
+                text="🚀 StudMatch App",
+                web_app=WebAppInfo(url=settings.webapp_url),
+            ),
+        )
+    except Exception:
+        pass
+
+    await message.answer(
+        f"👔 <b>HR-кабинет подключён!</b>\n\n"
+        f"{status_line}\n\n"
+        "Теперь вы можете просматривать отклики и свайпать кандидатов прямо в боте или в Mini App:",
+        parse_mode="HTML",
+        reply_markup=hr_invite_linked_keyboard(token),
+    )
+    await message.answer(
+        "📋 Раздел <b>«👔 HR-подбор»</b> добавлен в главное меню:",
+        parse_mode="HTML",
+        reply_markup=main_menu_keyboard(is_hr=True),
+    )
+    return True
 
 WELCOME_TEXT = """👋 <b>Добро пожаловать в StudMatch!</b>
 
@@ -69,8 +147,14 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext,
         except Exception:
             pass
 
+    hr_token = _extract_hr_token(command.args)
+
     # Обработка целевых deep-link команд из MiniApp
     if user.consent_given and command.args:
+        if hr_token:
+            await _process_hr_invite_link(message, user, db, hr_token)
+            return
+
         raw_arg = command.args.strip().lower()
         if raw_arg == "achievements":
             if not user.profile or not user.profile.is_complete:
@@ -101,6 +185,8 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext,
         return
 
     # Сообщение #2 — Соглашение с кнопкой "Принимаю"
+    if hr_token:
+        await state.update_data(pending_hr_token=hr_token)
     await state.set_state(ConsentState.waiting_consent)
     await message.answer(
         CONSENT_TEXT,
@@ -112,6 +198,9 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext,
 
 @router.callback_query(F.data == "consent:accept", ConsentState.waiting_consent)
 async def consent_accepted(callback: CallbackQuery, state: FSMContext, user: User, db: AsyncSession):
+    fsm_data = await state.get_data()
+    pending_hr_token = fsm_data.get("pending_hr_token")
+
     await set_user_consent(db, user.id)
     user.consent_given = True
 
@@ -140,8 +229,18 @@ async def consent_accepted(callback: CallbackQuery, state: FSMContext, user: Use
             except Exception:
                 pass
 
-    await callback.message.edit_reply_markup(reply_markup=None)
+    await state.clear()
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
     await callback.answer("✅ Соглашение принято!")
+
+    if pending_hr_token:
+        linked = await _process_hr_invite_link(callback.message, user, db, str(pending_hr_token))
+        if linked:
+            return
+
     await _after_consent(callback.message, state, user, db)
 
 
@@ -176,7 +275,21 @@ async def update_announcement_open(callback: CallbackQuery, user: User, db: Asyn
 
 async def _after_consent(message: Message, state: FSMContext, user: User, db: AsyncSession):
     """Логика после согласия: мгновенный переход к созданию анкеты или главное меню."""
+    is_hr = await _is_user_hr(db, user.id)
     if not user.profile or not user.profile.is_complete:
+        if is_hr:
+            await message.answer(
+                "👔 <b>Кабинет HR-рекрутера</b>\n\n"
+                "Вы можете просматривать отклики и свайпать кандидатов:",
+                parse_mode="HTML",
+                reply_markup=hr_invite_linked_keyboard(),
+            )
+            await message.answer(
+                "📋 Выбери действие в меню:",
+                parse_mode="HTML",
+                reply_markup=main_menu_keyboard(is_hr=True),
+            )
+            return
         from bot.handlers.profile import start_profile_creation
         await start_profile_creation(message, state)
     else:
@@ -206,16 +319,17 @@ async def _after_consent(message: Message, state: FSMContext, user: User, db: As
         await message.answer(
             "📋 Или выбери действие в меню:",
             parse_mode="HTML",
-            reply_markup=main_menu_keyboard(),
+            reply_markup=main_menu_keyboard(is_hr=is_hr),
         )
 
 
 from aiogram.filters import StateFilter
 
 @router.message(StateFilter("*"), Command("menu"))
-async def cmd_menu(message: Message, user: User, state: FSMContext = None):
+async def cmd_menu(message: Message, user: User, state: FSMContext = None, db: AsyncSession = None):
     if state:
         await state.clear()
+    is_hr = await _is_user_hr(db, user.id)
     if user.profile and user.profile.is_complete:
         try:
             from aiogram.types import MenuButtonWebApp, WebAppInfo
@@ -240,7 +354,19 @@ async def cmd_menu(message: Message, user: User, state: FSMContext = None):
         await message.answer(
             "📋 <b>Главное меню:</b>",
             parse_mode="HTML",
-            reply_markup=main_menu_keyboard(),
+            reply_markup=main_menu_keyboard(is_hr=is_hr),
+        )
+    elif is_hr:
+        await message.answer(
+            "👔 <b>Кабинет HR-рекрутера</b>\n\n"
+            "Откройте список вакансий для свайпов или перейдите в Mini App:",
+            parse_mode="HTML",
+            reply_markup=hr_invite_linked_keyboard(),
+        )
+        await message.answer(
+            "📋 <b>Главное меню HR:</b>",
+            parse_mode="HTML",
+            reply_markup=main_menu_keyboard(is_hr=True),
         )
     else:
         await message.answer("❌ Сначала заполни анкету. Отправь /start")

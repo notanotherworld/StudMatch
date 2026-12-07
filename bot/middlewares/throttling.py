@@ -135,6 +135,11 @@ class ThrottlingMiddleware(BaseMiddleware):
         if not user_id:
             return await handler(event, data)
 
+        # Загрузка медиа (несколько фото подряд) не считается флудом — иначе
+        # 2-е и 3-е фото молча отбрасываются и не попадают в профиль.
+        if event.photo or event.video or event.video_note or event.document or event.media_group_id:
+            return await handler(event, data)
+
         try:
             r = get_redis()
 

@@ -1,6 +1,7 @@
 """
 Управление системными настройками платформы и Feature Flags в админ-панели.
 """
+from typing import Optional
 from fastapi import APIRouter, Request, Depends, Form
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
@@ -27,6 +28,10 @@ async def settings_page(
     result = await db.execute(select(SystemSetting))
     all_settings_list = result.scalars().all()
     settings_map = {s.key: s.value for s in all_settings_list}
+    settings_map.setdefault("vacancies_premoderation", "false")
+    settings_map.setdefault("default_hr_max_active_vacancies", "3")
+    settings_map.setdefault("default_hr_daily_likes_limit", "30")
+    settings_map.setdefault("student_daily_vacancy_likes_limit", "10")
 
     smtp_info = {
         "host": settings.SMTP_HOST,
@@ -75,6 +80,10 @@ async def save_settings(
     legal_pdn_email: str = Form(default=""),
     legal_doc_effective_date: str = Form(default=""),
     yandex_metrika_id: str = Form(default=""),
+    vacancies_premoderation: str = Form(default="false"),
+    default_hr_max_active_vacancies: Optional[str] = Form(default=None),
+    default_hr_daily_likes_limit: Optional[str] = Form(default=None),
+    student_daily_vacancy_likes_limit: Optional[str] = Form(default=None),
     admin=Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
@@ -105,7 +114,23 @@ async def save_settings(
         "legal_pdn_email": legal_pdn_email.strip(),
         "legal_doc_effective_date": legal_doc_effective_date.strip(),
         "yandex_metrika_id": clean_ym,
+        "vacancies_premoderation": (
+            "true"
+            if str(vacancies_premoderation).strip().lower() in ("true", "1", "yes", "on")
+            else "false"
+        ),
     }
+
+    for quota_key, raw_quota_val in (
+        ("default_hr_max_active_vacancies", default_hr_max_active_vacancies),
+        ("default_hr_daily_likes_limit", default_hr_daily_likes_limit),
+        ("student_daily_vacancy_likes_limit", student_daily_vacancy_likes_limit),
+    ):
+        if raw_quota_val is not None and raw_quota_val.strip() != "":
+            try:
+                updates[quota_key] = str(min(100_000, max(0, int(raw_quota_val.strip()))))
+            except ValueError:
+                pass
 
     for k, v in updates.items():
         await set_system_setting(k, v)

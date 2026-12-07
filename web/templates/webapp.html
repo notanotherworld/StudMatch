@@ -52,6 +52,9 @@
       </div>
 
       <div class="header-actions" style="display:flex;align-items:center;gap:6px;">
+        <button type="button" class="header-icon-btn hr-role-switcher-btn" id="hrRoleSwitcherBtn" title="Переключить режим Студент / HR" style="display: none;">
+          👔 HR
+        </button>
         <button class="header-icon-btn streak-flame-btn pending" id="headerStreakBtn" title="Серия дней (Стрик) 🔥" aria-label="Стрик активности" style="display: none;">
           <span class="streak-icon">🔥</span>
           <span class="streak-pill" id="headerStreakBadge">0</span>
@@ -66,6 +69,16 @@
         </button>
       </div>
     </header>
+
+    <!-- HR Active Company Context Bar (shown in HR Mode) -->
+    <div class="hr-header-context-bar" id="hrHeaderContextBar" style="display: none;">
+      <div class="hr-context-company-wrap">
+        <span class="hr-context-badge">👔 HR-режим</span>
+        <select id="hrCompanySelect" class="hr-company-select" style="display: none;" aria-label="Выбор компании"></select>
+        <span id="hrSingleCompanyName" class="hr-single-company-name"></span>
+      </div>
+      <button type="button" class="hr-exit-mode-btn" id="hrExitModeBtn">🎓 Студент</button>
+    </div>
 
     <!-- Maintenance Mode Warning Banner -->
     <div class="maintenance-banner" id="maintenanceBanner" style="display: {% if is_maintenance %}flex{% else %}none{% endif %};">
@@ -191,13 +204,23 @@
     <main class="app-content">
       <!-- TAB 1: Explore / Swipes -->
       <section class="app-screen active" id="screen-explore">
-        <!-- Career Subnav Switcher: Swipes vs Feed -->
+        <!-- Career Subnav Switcher: Vacancies (default) vs Networking -->
         <div class="career-subnav-toggle" id="careerSubnavToggle" style="display: none;">
-          <button class="career-subnav-btn active" id="btnCareerSubnavSwipe" data-career-view="swipe">
-            Лента
+          <button class="career-subnav-btn active" id="btnCareerSubnavVacancies" data-career-view="vacancies">
+            💼 Вакансии
           </button>
-          <button class="career-subnav-btn" id="btnCareerSubnavFeed" data-career-view="feed">
-            Резюме
+          <button class="career-subnav-btn" id="btnCareerSubnavNetworking" data-career-view="networking">
+            🤝 Нетворкинг
+          </button>
+        </div>
+
+        <!-- Networking Sub-toggle (Resume Catalog vs Student Career Swipes) -->
+        <div class="career-networking-subtoggle" id="careerNetworkingModeToggle" style="display: none;">
+          <button type="button" class="career-net-pill active" id="btnCareerNetCatalog" data-net-view="feed">
+            📋 Резюме
+          </button>
+          <button type="button" class="career-net-pill" id="btnCareerNetSwipes" data-net-view="swipe">
+            🔥 Свайпы студентов
           </button>
         </div>
 
@@ -212,6 +235,95 @@
           <button class="projects-subnav-btn" id="btnProjectsSubnavMy" data-projects-view="my">
             Мои проекты
           </button>
+        </div>
+
+        <!-- STUDMATCH: Student Career Vacancies View -->
+        <div class="career-vacancies-view" id="careerVacanciesView" style="display: none;">
+          <!-- Incomplete Career Profile Prompt Banner -->
+          <div class="career-incomplete-banner" id="careerIncompleteBanner" style="display: none;">
+            <div class="career-incomplete-info">
+              <span class="career-incomplete-icon">📝</span>
+              <div>
+                <div class="career-incomplete-title">Заполните карьерную анкету</div>
+                <div class="career-incomplete-desc">Укажите навыки и цель, чтобы получать точные рекомендации и приглашения от HR</div>
+              </div>
+            </div>
+            <button type="button" class="career-incomplete-btn" id="btnCompleteCareerProfile">Заполнить</button>
+          </div>
+
+          <!-- Vacancy Search, Filters & Daily Quota -->
+          <div class="vacancy-filters-bar" id="vacancyFiltersBar">
+            <div class="vacancy-top-strip">
+              <div class="career-search-box vacancy-search-box">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="11" cy="11" r="8"></circle>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                </svg>
+                <input type="text" id="vacFilterQuery" class="career-search-input" placeholder="Поиск вакансий, компаний, навыков..." />
+                <button type="button" class="career-search-clear-btn" id="vacFilterClearQueryBtn" style="display:none;">✕</button>
+              </div>
+              <button type="button" class="career-filter-btn vacancy-filter-toggle-btn" id="vacToggleFiltersBtn" title="Фильтры вакансий">
+                🎛️
+              </button>
+              <div class="vacancy-quota-pill" id="vacancyQuotaBadge" title="Дневной лимит откликов">
+                Отклики: —
+              </div>
+            </div>
+
+            <div class="vacancy-filter-controls" id="vacFilterControls" style="display: none;">
+              <div class="vacancy-filter-grid">
+                <select id="vacFilterDirection" class="filter-select vac-filter-select">
+                  <option value="">Все направления</option>
+                  <option value="it">💻 IT & Разработка</option>
+                  <option value="data">📊 Data & AI</option>
+                  <option value="design">🎨 Дизайн & UX</option>
+                  <option value="marketing">📈 Маркетинг</option>
+                  <option value="management">💼 Менеджмент</option>
+                  <option value="finance">💰 Финансы</option>
+                  <option value="law">⚖️ Право</option>
+                  <option value="other">✨ Другое</option>
+                </select>
+                <select id="vacFilterFormat" class="filter-select vac-filter-select">
+                  <option value="">Любой формат</option>
+                  <option value="remote">🟢 Удалённо</option>
+                  <option value="hybrid">🟡 Гибрид</option>
+                  <option value="office">🏢 Офис</option>
+                </select>
+                <select id="vacFilterEmployment" class="filter-select vac-filter-select">
+                  <option value="">Любая занятость</option>
+                  <option value="internship">🎓 Стажировка</option>
+                  <option value="part_time">⏱ Парт-тайм</option>
+                  <option value="full_time">💼 Полный день</option>
+                  <option value="project">🚀 Проектная</option>
+                </select>
+                <label class="vac-paid-checkbox">
+                  <input type="checkbox" id="vacFilterPaidOnly" />
+                  <span>💰 Только оплачиваемые</span>
+                </label>
+              </div>
+              <div class="vacancy-filter-actions">
+                <button type="button" class="btn-primary-sm" id="vacApplyFiltersBtn">Применить</button>
+                <button type="button" class="btn-secondary-sm" id="vacClearFiltersBtn">Сбросить</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Dedicated Vacancy Swipe Deck -->
+          <div class="vacancy-deck-container" id="vacancyDeckContainer">
+            <div class="card-stack vacancy-card-stack" id="vacancyCardDeck">
+              <!-- Vacancy swipe cards injected dynamically by JS -->
+            </div>
+            <div class="deck-empty" id="vacancyDeckEmpty" style="display: none;">
+              <div class="deck-empty-icon">💼</div>
+              <h2 class="deck-empty-title">Подходящие вакансии закончились</h2>
+              <p class="deck-empty-desc">Вы просмотрели все актуальные вакансии по текущим фильтрам. Пропущенные вакансии скрыты навсегда.</p>
+              <div style="display:flex;flex-direction:column;gap:10px;width:100%;max-width:240px;margin:0 auto;">
+                <button type="button" class="btn-primary" id="vacResetFiltersBtn" style="background:linear-gradient(135deg,#2563EB,#1D4ED8);">
+                  🎯 Сбросить фильтры
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
 
         <div class="deck-container">
@@ -456,7 +568,151 @@
           <!-- Injected dynamically by JS -->
         </div>
       </section>
+
+      <!-- HR MODE SCREEN (3 Tabs: Свайпы, Вакансии, Чаты) -->
+      <section class="app-screen hr-screen" id="screen-hr" style="display: none;">
+        <!-- HR Tab 1: Свайпы кандидатов -->
+        <div class="hr-pane active" id="hrPaneSwipes">
+          <div class="hr-swipes-toolbar">
+            <select id="hrActiveVacancySelect" class="hr-vacancy-select" aria-label="Активная вакансия">
+              <option value="">Загрузка вакансий...</option>
+            </select>
+            <button type="button" class="hr-filter-toggle-btn" id="hrCandFilterToggleBtn" title="Фильтры кандидатов">🎛️</button>
+            <div class="hr-quota-pill" id="hrLikesQuotaBadge" title="Дневной лимит лайков HR">Лайки: —</div>
+            <button type="button" class="hr-quota-expand-mini-btn" id="hrSwipesQuotaReqBtn" title="Запросить расширение квоты">⚡+</button>
+          </div>
+
+          <div class="hr-cand-filters-panel" id="hrCandFiltersPanel" style="display: none;">
+            <div class="vacancy-filter-grid">
+              <select id="hrFilterWorkFormat" class="filter-select vac-filter-select">
+                <option value="">Формат: любой</option>
+                <option value="remote">🟢 Удалённо</option>
+                <option value="hybrid">🟡 Гибрид</option>
+                <option value="office">🏢 Офис</option>
+              </select>
+              <input type="text" id="hrFilterSkillsQ" class="filter-input vac-filter-select" placeholder="Навыки (Python, Figma...)" />
+              <select id="hrFilterMinYear" class="filter-select vac-filter-select">
+                <option value="">Курс от: любой</option>
+                <option value="1">От 1 курса</option>
+                <option value="2">От 2 курса</option>
+                <option value="3">От 3 курса</option>
+                <option value="4">От 4 курса</option>
+                <option value="5">Магистратура (5+)</option>
+              </select>
+              <select id="hrFilterMaxYear" class="filter-select vac-filter-select">
+                <option value="">Курс до: любой</option>
+                <option value="1">До 1 курса</option>
+                <option value="2">До 2 курса</option>
+                <option value="3">До 3 курса</option>
+                <option value="4">До 4 курса</option>
+                <option value="5">До 5 курса</option>
+                <option value="6">До 6 курса</option>
+              </select>
+              <input type="number" id="hrFilterMinRating" class="filter-input vac-filter-select" min="0" step="0.5" placeholder="Мин. рейтинг" />
+              <label class="vac-paid-checkbox">
+                <input type="checkbox" id="hrFilterOnlyVerified" />
+                <span>🎓 Только верифицированные</span>
+              </label>
+            </div>
+            <div class="vacancy-filter-actions">
+              <button type="button" class="btn-primary-sm" id="hrApplyCandFiltersBtn">Применить</button>
+              <button type="button" class="btn-secondary-sm" id="hrResetCandFiltersBtn">Сбросить</button>
+            </div>
+          </div>
+
+          <div class="hr-deck-container" id="hrDeckContainer">
+            <div class="card-stack hr-card-stack" id="hrCardDeck"></div>
+            <div class="deck-empty" id="hrDeckEmpty" style="display: none;">
+              <div class="deck-empty-icon">👥</div>
+              <h2 class="deck-empty-title" id="hrDeckEmptyTitle">Кандидаты закончились</h2>
+              <p class="deck-empty-desc" id="hrDeckEmptyDesc">Измените фильтры или выберите другую вакансию.</p>
+              <div style="display:flex;flex-direction:column;gap:10px;width:100%;max-width:240px;margin:0 auto;">
+                <button type="button" class="btn-primary" id="hrResetCandFiltersEmptyBtn" style="background:linear-gradient(135deg,#2563EB,#1D4ED8);">
+                  🎯 Сбросить фильтры
+                </button>
+                <button type="button" class="btn-secondary" id="hrGoCreateVacancyBtn" style="display:none;">
+                  ➕ Создать вакансию
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- HR Tab 2: Вакансии компании -->
+        <div class="hr-pane" id="hrPaneVacancies" style="display: none;">
+          <div class="screen-padding hr-pane-scroll">
+            <div class="hr-pane-header-row">
+              <div>
+                <h2 class="section-title">Вакансии</h2>
+                <p class="section-desc">Управление позициями компании</p>
+              </div>
+              <button type="button" class="btn-primary-sm" id="hrCreateVacancyBtn">+ Создать</button>
+            </div>
+
+            <div class="hr-quota-banner" id="hrVacanciesQuotaBar">
+              <div class="hr-quota-banner-left">
+                <div class="hr-quota-banner-title">
+                  <span id="hrVacancySlotsText">Активные: 0 / 3</span>
+                  <span class="hr-tariff-pill" id="hrVacancyTariffBadge">free</span>
+                </div>
+                <div class="hr-quota-banner-sub" id="hrVacancyLikesSub">Дневные лайки: —</div>
+              </div>
+              <button type="button" class="hr-quota-expand-btn" id="hrQuotaExpandBtn">Запросить расширение</button>
+            </div>
+
+            <div class="hr-status-filter-pills" id="hrVacancyStatusPills">
+              <button type="button" class="hr-status-pill active" data-vac-status="all">Все</button>
+              <button type="button" class="hr-status-pill" data-vac-status="active">Активные</button>
+              <button type="button" class="hr-status-pill" data-vac-status="pending_review">На модерации</button>
+              <button type="button" class="hr-status-pill" data-vac-status="paused">Пауза</button>
+              <button type="button" class="hr-status-pill" data-vac-status="closed">Закрытые</button>
+              <button type="button" class="hr-status-pill" data-vac-status="draft">Черновики</button>
+            </div>
+
+            <div class="hr-vacancies-list" id="hrVacanciesList"></div>
+          </div>
+        </div>
+
+        <!-- HR Tab 3: Чаты по вакансиям -->
+        <div class="hr-pane" id="hrPaneChats" style="display: none;">
+          <div class="screen-padding hr-pane-scroll">
+            <div class="hr-pane-header-row">
+              <div>
+                <h2 class="section-title">Чаты</h2>
+                <p class="section-desc">Мэтчи и переписка с кандидатами</p>
+              </div>
+              <select id="hrChatsVacancyFilter" class="hr-chats-vacancy-filter" aria-label="Фильтр по вакансии">
+                <option value="">Все вакансии</option>
+              </select>
+            </div>
+            <div class="matches-list hr-matches-list" id="hrMatchesList"></div>
+          </div>
+        </div>
+      </section>
     </main>
+
+    <!-- HR Floating Bottom Navigation Bar -->
+    <div class="bottom-nav-wrap hr-bottom-nav-wrap" id="hrBottomNavWrap" style="display: none;">
+      <nav class="floating-nav hr-floating-nav">
+        <button type="button" class="hr-nav-tab-btn active" data-hr-tab="swipes" title="Свайпы">
+          <span class="hr-nav-emoji">🔥</span>
+          <span class="nav-label">Свайпы</span>
+        </button>
+        <button type="button" class="hr-nav-tab-btn" data-hr-tab="vacancies" title="Вакансии">
+          <span class="hr-nav-emoji">💼</span>
+          <span class="nav-label">Вакансии</span>
+        </button>
+        <button type="button" class="hr-nav-tab-btn" data-hr-tab="chats" title="Чаты">
+          <span class="hr-nav-emoji">💬</span>
+          <span class="nav-badge" id="hrNavChatsBadge" style="display: none;"></span>
+          <span class="nav-label">Чаты</span>
+        </button>
+        <button type="button" class="hr-nav-tab-btn" id="hrNavSwitchStudentBtn" title="Режим студента">
+          <span class="hr-nav-emoji">🎓</span>
+          <span class="nav-label">Студент</span>
+        </button>
+      </nav>
+    </div>
 
     <!-- Floating Bottom Navigation Bar (Figma Prototype Island Dock) -->
     <div class="bottom-nav-wrap" id="bottomNavWrap">
@@ -738,6 +994,19 @@
             </div>
           </div>
         </header>
+
+        <!-- HR Kanban Stage Bar (visible only in HR vacancy chat) -->
+        <div class="chat-hr-stage-bar" id="chatHrStageBar" style="display: none;">
+          <span class="chat-hr-stage-label">📋 Этап воронки:</span>
+          <select id="chatHrStageSelect" class="chat-hr-stage-select" aria-label="Этап воронки кандидата">
+            <option value="new">🆕 Новый</option>
+            <option value="screening">👀 Скрининг</option>
+            <option value="interview">📞 Интервью</option>
+            <option value="offer">📝 Оффер</option>
+            <option value="hired">✅ Нанят</option>
+            <option value="rejected">❌ Отказ</option>
+          </select>
+        </div>
 
         <!-- Telegram Mutual Consent Banner -->
         <div class="chat-tg-banner" id="chatTgBanner">
@@ -2791,6 +3060,250 @@
       <button class="onboarding-signin-link" id="onboardingCloseBtn">
         Уже есть анкета? <b>Войти</b>
       </button>
+    </div>
+  </div>
+
+  <!-- STUDMATCH: Vacancy / HR Invite Cover Note Modal -->
+  <div class="modal-overlay" id="vacancyCoverNoteModal" style="display: none;">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 class="modal-title" id="vacancyCoverNoteTitle">✉️ Сопроводительное письмо</h3>
+        <button type="button" class="modal-close" id="closeVacancyCoverNoteBtn">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="vacancyCoverNoteSub" style="font-size:13px;color:var(--text-muted);margin-bottom:10px;">
+          Расскажите, почему вам интересна эта позиция, или добавьте приветствие (до 300 символов):
+        </p>
+        <textarea id="vacancyCoverNoteInput" class="filter-textarea" maxlength="300" rows="4" placeholder="Привет! Имею опыт с..."></textarea>
+        <div style="font-size:12px;color:var(--text-muted);text-align:right;margin-top:4px;">
+          <span id="vacancyCoverNoteCount">0</span>/300
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn-primary" id="vacancyCoverNoteSubmitBtn" style="background:linear-gradient(135deg,#2563EB,#1D4ED8);">✉️ Отправить</button>
+        <button type="button" class="btn-secondary" id="vacancyCoverNoteCancelBtn">Отмена</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- STUDMATCH: Vacancy Details Bottom Sheet -->
+  <div class="bottom-sheet-overlay" id="vacancyDetailsModal" style="display: none;">
+    <div class="bottom-sheet-content vacancy-details-sheet">
+      <div class="sheet-top-header">
+        <div class="sheet-drag-handle"></div>
+        <button type="button" class="sheet-close-circle-btn" id="closeVacancyDetailsBtn" aria-label="Закрыть">✕</button>
+      </div>
+      <div class="sheet-body" id="vacancyDetailsBody"></div>
+    </div>
+  </div>
+
+  <!-- STUDMATCH: Vacancy Report Modal -->
+  <div class="modal-overlay" id="vacancyReportModal" style="display: none;">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 class="modal-title">🚩 Пожаловаться на вакансию</h3>
+        <button type="button" class="modal-close" id="closeVacancyReportBtn">✕</button>
+      </div>
+      <div class="modal-body">
+        <p style="font-size:13px;color:var(--text-muted);margin-bottom:12px;">
+          Выберите причину жалобы. Модератор проверит вакансию:
+        </p>
+        <div class="report-options" id="vacancyReportOptions">
+          <label class="report-option"><input type="radio" name="vacancyReportReason" value="Спам или реклама" checked /> 📢 Спам или реклама</label>
+          <label class="report-option"><input type="radio" name="vacancyReportReason" value="Вводящие в заблуждение условия" /> ⚠️ Недостоверные условия / зарплата</label>
+          <label class="report-option"><input type="radio" name="vacancyReportReason" value="Мошенничество / предоплата" /> 🚫 Мошенничество / просьба оплаты</label>
+          <label class="report-option"><input type="radio" name="vacancyReportReason" value="Неприемлемый контент" /> 🔞 Неприемлемый контент</label>
+        </div>
+        <textarea id="vacancyReportCustomReason" class="filter-textarea" rows="2" maxlength="300" placeholder="Дополнительный комментарий (необязательно)" style="margin-top:10px;"></textarea>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn-primary danger" id="submitVacancyReportBtn">Отправить жалобу</button>
+        <button type="button" class="btn-secondary" id="cancelVacancyReportBtn">Отмена</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- STUDMATCH: Vacancy Mutual Match Modal -->
+  <div class="match-modal-overlay" id="vacancyMatchModal" style="display: none;">
+    <div class="match-modal-content vacancy-match-modal-content">
+      <div class="match-avatars-pair">
+        <img src="/static/webapp/assets/default_avatar.jpg" class="pair-avatar" id="vacMatchMyAvatar" alt="You" />
+        <img src="/static/webapp/assets/icon_career.svg" class="pair-avatar" id="vacMatchPartnerAvatar" alt="Partner" />
+        <div class="pair-heart" style="background:linear-gradient(135deg,#2563EB,#1D4ED8);">💼</div>
+      </div>
+      <h2 class="match-title" id="vacMatchTitle">Взаимный мэтч по вакансии!</h2>
+      <p class="match-desc" id="vacMatchDesc">Теперь вы можете обсудить детали в чате и открыть контакты Telegram.</p>
+      <div class="match-modal-buttons">
+        <button type="button" class="btn-primary" id="vacancyMatchChatBtn" style="background:linear-gradient(135deg,#2563EB,#1D4ED8);">
+          💬 Открыть чат
+        </button>
+        <button type="button" class="btn-secondary" id="vacancyMatchCloseBtn">
+          Продолжить
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- STUDMATCH: HR Link Account Modal (Я рекрутер (HR)) -->
+  <div class="modal-overlay" id="hrLinkModal" style="display: none;">
+    <div class="modal-card hr-link-modal-card">
+      <div class="modal-header">
+        <h3 class="modal-title">👔 Я рекрутер (HR) — Вход</h3>
+        <button type="button" class="modal-close" id="closeHrLinkModalBtn">✕</button>
+      </div>
+      <div class="profile-edit-tabs hr-link-tabs">
+        <button type="button" class="profile-edit-tab-btn active" data-hr-link-tab="creds">🔑 Логин и пароль</button>
+        <button type="button" class="profile-edit-tab-btn" data-hr-link-tab="invite">🎟 Инвайт-код</button>
+      </div>
+      <div class="modal-body">
+        <div class="filter-group">
+          <label class="filter-label" for="hrLinkDisplayNameInput">Ваше имя / роль в компании (опционально):</label>
+          <input type="text" id="hrLinkDisplayNameInput" class="filter-input" placeholder="Например: Анна, Tech Recruiter" maxlength="100" />
+        </div>
+
+        <div id="hrLinkPaneCreds" class="hr-link-pane active">
+          <div class="filter-group">
+            <label class="filter-label" for="hrLinkLoginInput">Логин кабинета HR:</label>
+            <input type="text" id="hrLinkLoginInput" class="filter-input" placeholder="Логин компании" autocomplete="username" />
+          </div>
+          <div class="filter-group">
+            <label class="filter-label" for="hrLinkPasswordInput">Пароль:</label>
+            <input type="password" id="hrLinkPasswordInput" class="filter-input" placeholder="Пароль" autocomplete="current-password" />
+          </div>
+        </div>
+
+        <div id="hrLinkPaneInvite" class="hr-link-pane" style="display: none;">
+          <div class="filter-group">
+            <label class="filter-label" for="hrLinkInviteInput">Инвайт-код или токен приглашения:</label>
+            <input type="text" id="hrLinkInviteInput" class="filter-input" placeholder="Вставьте код приглашения" />
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn-primary" id="hrLinkCredsSubmitBtn" style="background:linear-gradient(135deg,#2563EB,#1D4ED8);">
+          🔐 Войти как рекрутер
+        </button>
+        <button type="button" class="btn-primary" id="hrLinkInviteSubmitBtn" style="display:none;background:linear-gradient(135deg,#2563EB,#1D4ED8);">
+          🎟 Привязать по инвайту
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- STUDMATCH: HR Vacancy Create / Edit Modal -->
+  <div class="modal-overlay" id="hrVacancyFormModal" style="display: none;">
+    <div class="modal-card hr-vacancy-form-card">
+      <div class="modal-header">
+        <h3 class="modal-title" id="hrVacFormModalTitle">💼 Новая вакансия</h3>
+        <button type="button" class="modal-close" id="closeHrVacFormModalBtn">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="hrVacFormId" value="" />
+        <div class="filter-group">
+          <label class="filter-label" for="hrVacFormTitle">Название позиции *:</label>
+          <input type="text" id="hrVacFormTitle" class="filter-input" placeholder="Например: Junior Backend Developer (Python)" maxlength="200" />
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div class="filter-group">
+            <label class="filter-label" for="hrVacFormDirection">Направление:</label>
+            <select id="hrVacFormDirection" class="filter-select">
+              <option value="it">💻 IT & Код</option>
+              <option value="data">📊 Data & AI</option>
+              <option value="design">🎨 Дизайн</option>
+              <option value="marketing">📈 Маркетинг</option>
+              <option value="management">💼 Менеджмент</option>
+              <option value="finance">💰 Финансы</option>
+              <option value="law">⚖️ Право</option>
+              <option value="other">✨ Другое</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <label class="filter-label" for="hrVacFormEmployment">Занятость:</label>
+            <select id="hrVacFormEmployment" class="filter-select">
+              <option value="internship">🎓 Стажировка</option>
+              <option value="part_time">⏱ Парт-тайм</option>
+              <option value="full_time">💼 Полный день</option>
+              <option value="project">🚀 Проект</option>
+            </select>
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div class="filter-group">
+            <label class="filter-label" for="hrVacFormWorkFormat">Формат работы:</label>
+            <select id="hrVacFormWorkFormat" class="filter-select">
+              <option value="remote">🟢 Удалённо</option>
+              <option value="hybrid">🟡 Гибрид</option>
+              <option value="office">🏢 Офис</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <label class="filter-label" for="hrVacFormCity">Город:</label>
+            <input type="text" id="hrVacFormCity" class="filter-input" placeholder="Москва / Любой" maxlength="100" />
+          </div>
+        </div>
+        <div class="filter-group">
+          <label class="vac-paid-checkbox">
+            <input type="checkbox" id="hrVacFormIsPaid" checked />
+            <span>💰 Оплачиваемая позиция</span>
+          </label>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;" id="hrVacFormSalaryRow">
+          <div class="filter-group">
+            <label class="filter-label" for="hrVacFormSalaryMin">З/п от (₽):</label>
+            <input type="number" id="hrVacFormSalaryMin" class="filter-input" min="0" placeholder="50000" />
+          </div>
+          <div class="filter-group">
+            <label class="filter-label" for="hrVacFormSalaryMax">З/п до (₽):</label>
+            <input type="number" id="hrVacFormSalaryMax" class="filter-input" min="0" placeholder="120000" />
+          </div>
+        </div>
+        <div class="filter-group">
+          <label class="filter-label" for="hrVacFormSalaryComment">Комментарий по оплате:</label>
+          <input type="text" id="hrVacFormSalaryComment" class="filter-input" placeholder="Например: по итогам собеседования / премии" maxlength="120" />
+        </div>
+        <div class="filter-group">
+          <label class="filter-label" for="hrVacFormSkills">Требуемые навыки (через запятую):</label>
+          <input type="text" id="hrVacFormSkills" class="filter-input" placeholder="Python, FastAPI, SQL, Docker" />
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div class="filter-group">
+            <label class="filter-label" for="hrVacFormMinYear">Курс от:</label>
+            <select id="hrVacFormMinYear" class="filter-select">
+              <option value="">Любой</option>
+              <option value="1">1 курс</option>
+              <option value="2">2 курс</option>
+              <option value="3">3 курс</option>
+              <option value="4">4 курс</option>
+              <option value="5">5 курс</option>
+              <option value="6">6 курс</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <label class="filter-label" for="hrVacFormMaxYear">Курс до:</label>
+            <select id="hrVacFormMaxYear" class="filter-select">
+              <option value="">Любой</option>
+              <option value="1">1 курс</option>
+              <option value="2">2 курс</option>
+              <option value="3">3 курс</option>
+              <option value="4">4 курс</option>
+              <option value="5">5 курс</option>
+              <option value="6">6 курс</option>
+            </select>
+          </div>
+        </div>
+        <div class="filter-group">
+          <label class="filter-label" for="hrVacFormShortPitch">Короткий питч (1–2 строки) *:</label>
+          <input type="text" id="hrVacFormShortPitch" class="filter-input" placeholder="Чем занимается команда и кого вы ищете?" maxlength="300" />
+        </div>
+        <div class="filter-group">
+          <label class="filter-label" for="hrVacFormDescription">Подробное описание *:</label>
+          <textarea id="hrVacFormDescription" class="career-textarea" rows="4" placeholder="Задачи, требования, условия и бонусы..."></textarea>
+        </div>
+      </div>
+      <div class="modal-footer" style="display:flex;gap:8px;">
+        <button type="button" class="btn-primary" id="hrVacFormSubmitBtn" style="flex:1;background:linear-gradient(135deg,#2563EB,#1D4ED8);">🚀 Опубликовать</button>
+        <button type="button" class="btn-secondary" id="hrVacFormDraftBtn">Черновик</button>
+      </div>
     </div>
   </div>
 

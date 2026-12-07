@@ -10,19 +10,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from contextlib import asynccontextmanager
 from urllib.parse import urlparse
 
-from web.routers import landing, webapp
+from web.routers import landing, webapp, vacancies_api
 from web.routers.admin import (
     auth as admin_auth, dashboard, users, documents, ratings,
-    payments as admin_payments, tariffs as admin_tariffs, employers, universities,
+    payments as admin_payments, tariffs as admin_tariffs, employers, vacancies as admin_vacancies, universities,
     broadcast, tags, reports, health, audit, promos, settings as admin_settings,
     consents, fake_users, support as admin_support, economy as admin_economy,
 )
 from web.routers.employer import (
     auth as employer_auth,
+    chats as employer_chats,
     dashboard as employer_dashboard,
     profiles as employer_profiles,
     requests as employer_requests,
     settings as employer_settings,
+    swipe as employer_swipe,
+    vacancies as employer_vacancies,
 )
 from web.dependencies import generate_csrf_token, get_db
 from bot.config import settings
@@ -258,6 +261,9 @@ app.include_router(landing.router, tags=["Landing"])
 # Telegram Mini App (WebApp)
 app.include_router(webapp.router, tags=["WebApp"])
 
+# Vacancies Matching REST + WebSocket API
+app.include_router(vacancies_api.router, tags=["Vacancies API"])
+
 app.include_router(admin_auth.router, prefix="/admin", tags=["Admin Auth"])
 app.include_router(dashboard.router, prefix="/admin", tags=["Dashboard"])
 app.include_router(fake_users.router, prefix="/admin", tags=["Fake Users"])
@@ -268,6 +274,7 @@ app.include_router(admin_payments.router, prefix="/admin", tags=["Payments"])
 app.include_router(admin_tariffs.router, prefix="/admin", tags=["Tariffs"])
 app.include_router(admin_economy.router, prefix="/admin", tags=["Economy"])
 app.include_router(employers.router, prefix="/admin", tags=["Employers"])
+app.include_router(admin_vacancies.router, prefix="/admin", tags=["Admin Vacancies"])
 app.include_router(universities.router, prefix="/admin", tags=["Universities"])
 app.include_router(broadcast.router, prefix="/admin", tags=["Broadcast"])
 app.include_router(tags.router, prefix="/admin", tags=["Tags"])
@@ -282,6 +289,9 @@ app.include_router(consents.router, prefix="/admin", tags=["Consents"])
 # Роутеры — Кабинет HR / Работодателя
 app.include_router(employer_auth.router, prefix="/employer", tags=["Employer Auth"])
 app.include_router(employer_dashboard.router, prefix="/employer", tags=["Employer Dashboard"])
+app.include_router(employer_vacancies.router, prefix="/employer", tags=["Employer Vacancies"])
+app.include_router(employer_swipe.router, prefix="/employer", tags=["Employer Swipe"])
+app.include_router(employer_chats.router, prefix="/employer", tags=["Employer Chats"])
 app.include_router(employer_profiles.router, prefix="/employer", tags=["Employer Profiles"])
 app.include_router(employer_requests.router, prefix="/employer", tags=["Employer Requests"])
 app.include_router(employer_settings.router, prefix="/employer", tags=["Employer Settings"])

@@ -49,6 +49,7 @@ from database.crud import (
     record_user_daily_activity, get_streak_hub_data, repair_broken_streak,
     buy_streak_freeze, claim_streak_milestone, track_daily_quest_event,
 )
+from services.vacancy_matching import get_hr_profiles_for_user
 from bot.services.economy_service import get_frame_title
 
 logger = logging.getLogger(__name__)
@@ -402,6 +403,8 @@ async def webapp_auth(
     if not maintenance_message or not maintenance_message.strip():
         maintenance_message = default_msg
 
+    hr_profiles = await get_hr_profiles_for_user(db, user.id)
+
     return {
         "status": "ok",
         "token": token,
@@ -424,6 +427,8 @@ async def webapp_auth(
             "equipped_frame_title": get_frame_title(user.equipped_frame),
             "mode": user.mode.value if user.mode else "dating",
             "has_profile": profile is not None and bool(profile.name),
+            "career_is_complete": bool(profile.career_is_complete) if profile else False,
+            "hr_profiles": hr_profiles,
             "is_superadmin": is_superadmin,
         },
     }
@@ -1914,6 +1919,7 @@ async def webapp_profile(
         )
     )
     rewind_count = rewind_res.scalar_one_or_none() or 0
+    hr_profiles = await get_hr_profiles_for_user(db, student.id)
 
     return {
         "status": "ok",
@@ -1960,6 +1966,7 @@ async def webapp_profile(
             "equipped_frame": student.equipped_frame,
             "equipped_frame_title": get_frame_title(student.equipped_frame),
             "rewind_count": rewind_count,
+            "hr_profiles": hr_profiles,
             "privacy": {
                 "online_visibility": privacy.online_visibility or "all",
                 "message_permission": privacy.message_permission or "matches",

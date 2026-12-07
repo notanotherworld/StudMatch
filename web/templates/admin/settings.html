@@ -161,6 +161,40 @@
       </div>
     </div>
 
+    <!-- Блок: Вакансии HR и лимиты свайпов -->
+    <div class="card" style="grid-column:span 2;border:1px solid rgba(99,102,241,0.35);">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:10px;">
+        <div style="font-size:16px;font-weight:700;display:flex;align-items:center;gap:8px;">
+          <span>💼</span> Вакансии HR и лимиты свайпов
+        </div>
+        <label style="display:flex;align-items:center;gap:10px;cursor:pointer;">
+          <input type="checkbox" name="vacancies_premoderation" value="true"
+                 {% if cfg.vacancies_premoderation == 'true' %}checked{% endif %}
+                 style="width:20px;height:20px;accent-color:var(--accent);">
+          <span style="font-weight:600;font-size:14px;">
+            Премодерация новых вакансий
+          </span>
+        </label>
+      </div>
+      <p style="font-size:13px;color:var(--muted);margin-bottom:16px;">
+        При включённой премодерации новые публикации работодателей попадают в статус <code>pending_review</code> и становятся видны студентам после одобрения в разделе <a href="/admin/vacancies" style="color:var(--accent2);">Вакансии</a>.
+      </p>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));gap:16px;">
+        <div class="form-group" style="margin-bottom:0;">
+          <label>🏢 Лимит активных вакансий HR (дефолт)</label>
+          <input type="number" name="default_hr_max_active_vacancies" value="{{ cfg.default_hr_max_active_vacancies or '3' }}" min="0" max="100000" required>
+        </div>
+        <div class="form-group" style="margin-bottom:0;">
+          <label>💘 Дневной лимит лайков HR (дефолт)</label>
+          <input type="number" name="default_hr_daily_likes_limit" value="{{ cfg.default_hr_daily_likes_limit or '30' }}" min="0" max="100000" required>
+        </div>
+        <div class="form-group" style="margin-bottom:0;">
+          <label>🎓 Дневной лимит откликов студента</label>
+          <input type="number" name="student_daily_vacancy_likes_limit" value="{{ cfg.student_daily_vacancy_likes_limit or '10' }}" min="0" max="100000" required>
+        </div>
+      </div>
+    </div>
+
     <!-- Блок: Автоматическая рассылка об обновлениях -->
     <div class="card" style="grid-column:span 2;border:1px solid {% if cfg.auto_update_broadcast_enabled == 'true' %}rgba(99,102,241,0.5){% else %}var(--border){% endif %};">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:10px;">

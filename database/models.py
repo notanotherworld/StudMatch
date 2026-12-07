@@ -11,6 +11,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.types import TypeDecorator
 
 from database.session import Base
 from sqlalchemy.ext.compiler import compiles
@@ -27,6 +28,47 @@ def compile_array_sqlite(type_, compiler, **kw):
 @compiles(UUID, "sqlite")
 def compile_uuid_sqlite(type_, compiler, **kw):
     return "VARCHAR(36)"
+
+
+class StringList(TypeDecorator):
+    """Список строк: ARRAY(String) в PostgreSQL и JSON-строка в Text на SQLite."""
+
+    impl = Text
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect):
+        if dialect.name == "postgresql":
+            return dialect.type_descriptor(ARRAY(String))
+        return dialect.type_descriptor(Text())
+
+    @staticmethod
+    def _normalize(value) -> List[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            raw = value.strip()
+            if not raw:
+                return []
+            if raw.startswith("["):
+                try:
+                    parsed = json.loads(raw)
+                    if isinstance(parsed, list):
+                        return [str(x).strip() for x in parsed if x is not None and str(x).strip()]
+                except Exception:
+                    pass
+            return [part.strip() for part in raw.replace(";", ",").split(",") if part.strip()]
+        if isinstance(value, (list, tuple, set)):
+            return [str(x).strip() for x in value if x is not None and str(x).strip()]
+        return [str(value).strip()] if str(value).strip() else []
+
+    def process_bind_param(self, value, dialect):
+        items = self._normalize(value)
+        if dialect.name == "postgresql":
+            return items
+        return json.dumps(items, ensure_ascii=False)
+
+    def process_result_value(self, value, dialect):
+        return self._normalize(value)
 
 
 # ─────────────────────────────────────────────────────────────
@@ -547,11 +589,20 @@ class Employer(Base):
     vacancies_description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     tg_contact: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     website: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    max_active_vacancies: Mapped[int] = mapped_column(Integer, default=3, server_default="3", nullable=False)
+    daily_likes_limit: Mapped[int] = mapped_column(Integer, default=30, server_default="30", nullable=False)
+    tariff_name: Mapped[str] = mapped_column(String(30), default="free", server_default="free", nullable=False)
+    tariff_until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    logo_url: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     profile_accesses: Mapped[List["EmployerProfileAccess"]] = relationship(back_populates="employer")
     requests: Mapped[List["EmployerRequest"]] = relationship(back_populates="employer", cascade="all, delete-orphan")
+    recruiters: Mapped[List["EmployerRecruiter"]] = relationship(back_populates="employer", cascade="all, delete-orphan")
+    invite_tokens: Mapped[List["EmployerInviteToken"]] = relationship(back_populates="employer", cascade="all, delete-orphan")
+    vacancies: Mapped[List["Vacancy"]] = relationship(back_populates="employer", cascade="all, delete-orphan")
+    vacancy_matches: Mapped[List["VacancyMatch"]] = relationship(back_populates="employer", cascade="all, delete-orphan")
 
 
 # ─────────────────────────────────────────────────────────────
@@ -560,12 +611,35 @@ class Employer(Base):
 class EmployerProfileAccess(Base):
     __tablename__ = "employer_profile_access"
     __table_args__ = (
-        UniqueConstraint("employer_id", "profile_id", name="uq_employer_profile_access_pair"),
+        Index(
+            "uq_epa_legacy_pair",
+            "employer_id",
+            "profile_id",
+            unique=True,
+            postgresql_where=text("vacancy_id IS NULL"),
+            sqlite_where=text("vacancy_id IS NULL"),
+        ),
+        Index(
+            "uq_epa_vacancy_pair",
+            "employer_id",
+            "profile_id",
+            "vacancy_id",
+            unique=True,
+            postgresql_where=text("vacancy_id IS NOT NULL"),
+            sqlite_where=text("vacancy_id IS NOT NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     employer_id: Mapped[int] = mapped_column(Integer, ForeignKey("employers.id"))
     profile_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("profiles.id"))
+    vacancy_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("vacancies.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    vacancy_match_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("vacancy_matches.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    source: Mapped[str] = mapped_column(String(20), default="admin_grant", server_default="admin_grant", nullable=False)
     granted_by: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("admins.id"), nullable=True)
     note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # Пометка от модератора ("Стажировка 2025")
     status: Mapped[str] = mapped_column(String(20), default="new", server_default="new")  # "new", "screening", "interview", "offer", "hired", "archived", "rejected", "suitable", "active"
@@ -578,6 +652,8 @@ class EmployerProfileAccess(Base):
 
     employer: Mapped["Employer"] = relationship(back_populates="profile_accesses")
     profile: Mapped["Profile"] = relationship()
+    vacancy: Mapped[Optional["Vacancy"]] = relationship(foreign_keys=[vacancy_id])
+    vacancy_match: Mapped[Optional["VacancyMatch"]] = relationship(foreign_keys=[vacancy_match_id])
 
 
 # ─────────────────────────────────────────────────────────────
@@ -932,6 +1008,210 @@ class UserReceivedGift(Base):
 
     sender: Mapped[Optional["User"]] = relationship(foreign_keys=[sender_id], back_populates="sent_gifts")
     recipient: Mapped["User"] = relationship(foreign_keys=[recipient_id], back_populates="received_gifts")
+
+
+# ─────────────────────────────────────────────────────────────
+# HR-рекрутеры и инвайт-токены (R1: Вакансии ↔ Соискатели)
+# ─────────────────────────────────────────────────────────────
+class EmployerRecruiter(Base):
+    __tablename__ = "employer_recruiters"
+    __table_args__ = (
+        UniqueConstraint("employer_id", "tg_user_id", name="uq_employer_recruiter_pair"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    employer_id: Mapped[int] = mapped_column(Integer, ForeignKey("employers.id", ondelete="CASCADE"), index=True)
+    tg_user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    display_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    role: Mapped[str] = mapped_column(String(30), default="recruiter", server_default="recruiter", nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
+    linked_via: Mapped[str] = mapped_column(String(20), default="invite", server_default="invite", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    employer: Mapped["Employer"] = relationship(back_populates="recruiters")
+    user: Mapped["User"] = relationship()
+
+
+class EmployerInviteToken(Base):
+    __tablename__ = "employer_invite_tokens"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    employer_id: Mapped[int] = mapped_column(Integer, ForeignKey("employers.id", ondelete="CASCADE"), index=True)
+    token: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    created_by_admin_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("admins.id", ondelete="SET NULL"), nullable=True
+    )
+    max_uses: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+    uses_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    employer: Mapped["Employer"] = relationship(back_populates="invite_tokens")
+    created_by_admin: Mapped[Optional["Admin"]] = relationship()
+
+
+# ─────────────────────────────────────────────────────────────
+# Вакансии HR
+# ─────────────────────────────────────────────────────────────
+class Vacancy(Base):
+    __tablename__ = "vacancies"
+    __table_args__ = (
+        Index("idx_vacancies_status_published", "status", "published_at"),
+        Index("idx_vacancies_employer_status", "employer_id", "status"),
+        Index("idx_vacancies_filters", "direction", "work_format", "employment_type"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    employer_id: Mapped[int] = mapped_column(Integer, ForeignKey("employers.id", ondelete="CASCADE"), index=True)
+    responsible_recruiter_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("employer_recruiters.id", ondelete="SET NULL"), nullable=True
+    )
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    direction: Mapped[str] = mapped_column(String(50), default="it", server_default="it", nullable=False)
+    employment_type: Mapped[str] = mapped_column(String(30), default="internship", server_default="internship", nullable=False)
+    work_format: Mapped[str] = mapped_column(String(30), default="remote", server_default="remote", nullable=False)
+    city: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    salary_min: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    salary_max: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    is_paid: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
+    salary_comment: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    required_skills: Mapped[List[str]] = mapped_column(StringList(), default=list, nullable=False)
+    target_min_year: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    target_max_year: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    short_pitch: Mapped[str] = mapped_column(String(300), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="active", server_default="active", index=True, nullable=False)
+    moderation_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    published_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    employer: Mapped["Employer"] = relationship(back_populates="vacancies")
+    responsible_recruiter: Mapped[Optional["EmployerRecruiter"]] = relationship()
+    swipes: Mapped[List["VacancySwipe"]] = relationship(back_populates="vacancy", cascade="all, delete-orphan")
+    matches: Mapped[List["VacancyMatch"]] = relationship(back_populates="vacancy", cascade="all, delete-orphan")
+    reports: Mapped[List["VacancyReport"]] = relationship(back_populates="vacancy", cascade="all, delete-orphan")
+
+
+# ─────────────────────────────────────────────────────────────
+# Свайпы (Вакансия ↔ Кандидат)
+# ─────────────────────────────────────────────────────────────
+class VacancySwipe(Base):
+    __tablename__ = "vacancy_swipes"
+    __table_args__ = (
+        UniqueConstraint("vacancy_id", "candidate_user_id", "actor_side", name="uq_vacancy_swipe_side"),
+        Index("idx_vswipe_hr_quota", "employer_id", "actor_side", "action", "created_at"),
+        Index("idx_vswipe_cand_quota", "candidate_user_id", "actor_side", "action", "is_response_to_incoming", "created_at"),
+        Index("idx_vswipe_incoming_hr", "vacancy_id", "actor_side", "action", "created_at"),
+        Index("idx_vswipe_incoming_cand", "candidate_user_id", "actor_side", "action", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    vacancy_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("vacancies.id", ondelete="CASCADE"), index=True)
+    employer_id: Mapped[int] = mapped_column(Integer, ForeignKey("employers.id", ondelete="CASCADE"), index=True)
+    candidate_user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    actor_side: Mapped[str] = mapped_column(String(15), nullable=False)  # "candidate" | "hr"
+    actor_recruiter_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("employer_recruiters.id", ondelete="SET NULL"), nullable=True
+    )
+    action: Mapped[str] = mapped_column(String(15), nullable=False)  # "like" | "skip"
+    comment: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    is_response_to_incoming: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    vacancy: Mapped["Vacancy"] = relationship(back_populates="swipes")
+    employer: Mapped["Employer"] = relationship()
+    candidate: Mapped["User"] = relationship()
+    actor_recruiter: Mapped[Optional["EmployerRecruiter"]] = relationship()
+
+
+# ─────────────────────────────────────────────────────────────
+# Взаимные мэтчи по вакансиям
+# ─────────────────────────────────────────────────────────────
+class VacancyMatch(Base):
+    __tablename__ = "vacancy_matches"
+    __table_args__ = (
+        UniqueConstraint("vacancy_id", "candidate_user_id", name="uq_vacancy_match_pair"),
+        Index("idx_vmatch_emp_created", "employer_id", "created_at"),
+        Index("idx_vmatch_cand_created", "candidate_user_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    vacancy_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("vacancies.id", ondelete="CASCADE"), index=True)
+    employer_id: Mapped[int] = mapped_column(Integer, ForeignKey("employers.id", ondelete="CASCADE"), index=True)
+    candidate_user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    candidate_tg_approved: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    hr_tg_approved: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    tg_unlocked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="active", server_default="active", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    @property
+    def is_tg_unlocked(self) -> bool:
+        return bool(self.candidate_tg_approved and self.hr_tg_approved)
+
+    vacancy: Mapped["Vacancy"] = relationship(back_populates="matches")
+    employer: Mapped["Employer"] = relationship(back_populates="vacancy_matches")
+    candidate_user: Mapped["User"] = relationship()
+    messages: Mapped[List["VacancyChatMessage"]] = relationship(
+        back_populates="match", cascade="all, delete-orphan", order_by="VacancyChatMessage.created_at"
+    )
+
+
+# ─────────────────────────────────────────────────────────────
+# Сообщения чата по вакансиям
+# ─────────────────────────────────────────────────────────────
+class VacancyChatMessage(Base):
+    __tablename__ = "vacancy_chat_messages"
+    __table_args__ = (
+        Index("idx_vchat_match_created", "match_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    match_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("vacancy_matches.id", ondelete="CASCADE"), index=True)
+    sender_side: Mapped[str] = mapped_column(String(15), nullable=False)  # "candidate" | "hr" | "system"
+    sender_user_id: Mapped[Optional[int]] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    sender_recruiter_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("employer_recruiters.id", ondelete="SET NULL"), nullable=True
+    )
+    sender_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    msg_type: Mapped[str] = mapped_column(String(20), default="text", server_default="text", nullable=False)
+    is_read_by_candidate: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    is_read_by_hr: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    match: Mapped["VacancyMatch"] = relationship(back_populates="messages")
+    sender_user: Mapped[Optional["User"]] = relationship()
+    sender_recruiter: Mapped[Optional["EmployerRecruiter"]] = relationship()
+
+
+# ─────────────────────────────────────────────────────────────
+# Жалобы на вакансии
+# ─────────────────────────────────────────────────────────────
+class VacancyReport(Base):
+    __tablename__ = "vacancy_reports"
+    __table_args__ = (
+        UniqueConstraint("vacancy_id", "reporter_user_id", name="uq_vacancy_report_pair"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    vacancy_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("vacancies.id", ondelete="CASCADE"), index=True)
+    reporter_user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    reason: Mapped[str] = mapped_column(String(500), nullable=False)
+    status: Mapped[ReportStatus] = mapped_column(
+        Enum(ReportStatus), default=ReportStatus.pending, server_default="pending", index=True, nullable=False
+    )
+    resolved_by: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("admins.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    vacancy: Mapped["Vacancy"] = relationship(back_populates="reports")
+    reporter: Mapped["User"] = relationship()
+    resolver: Mapped[Optional["Admin"]] = relationship()
+
 
 
 

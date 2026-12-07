@@ -1,4 +1,5 @@
 """Inline и Reply клавиатуры для свайп-интерфейса."""
+import uuid
 from urllib.parse import urlparse
 from aiogram.types import (
     InlineKeyboardMarkup, InlineKeyboardButton,
@@ -626,19 +627,25 @@ def webapp_inline_keyboard() -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
-def main_menu_keyboard() -> ReplyKeyboardMarkup:
+def main_menu_keyboard(is_hr: bool = False) -> ReplyKeyboardMarkup:
     builder = ReplyKeyboardBuilder()
     from bot.config import settings
     from aiogram.types import WebAppInfo
     builder.button(text="🚀 Открыть StudMatch App", web_app=WebAppInfo(url=settings.webapp_url))
     builder.button(text="🔍 Смотреть анкеты")
+    builder.button(text="💼 Вакансии")
+    if is_hr:
+        builder.button(text="👔 HR-подбор")
     builder.button(text="🏪 Магазин и Зачётка")
     builder.button(text="🏅 Зал славы")
     builder.button(text="🫂 Мои мэтчи")
     builder.button(text="🐾 Мой профиль")
     builder.button(text="⚙️ Настройки")
     builder.button(text="🪢 Пригласить друга (+50 🎓)")
-    builder.adjust(1, 2, 2, 2, 1)
+    if is_hr:
+        builder.adjust(1, 2, 1, 2, 2, 2)
+    else:
+        builder.adjust(1, 2, 2, 2, 2)
     return builder.as_markup(resize_keyboard=True, input_field_placeholder="Выбери раздел...")
 
 
@@ -699,5 +706,209 @@ def founder_candidate_keyboard(project_id, candidate_user_id: int) -> InlineKeyb
     builder.button(text="⏭ Пропустить", callback_data=f"fcand:skip:{p_id_str}:{candidate_user_id}")
     builder.adjust(1, 1)
     return builder.as_markup()
+
+
+def _vacancy_uuid_parts(vacancy_id: Any) -> tuple[str, str]:
+    """Возвращает (32-символьный hex без дефисов, каноничный str UUID)."""
+    if isinstance(vacancy_id, uuid.UUID):
+        return vacancy_id.hex, str(vacancy_id)
+    raw = str(vacancy_id).strip()
+    try:
+        parsed = uuid.UUID(raw)
+        return parsed.hex, str(parsed)
+    except Exception:
+        return raw.replace("-", "")[:32], raw
+
+
+def hr_invite_linked_keyboard(token_or_emp: Optional[Any] = None) -> InlineKeyboardMarkup:
+    """Клавиатура после успешной привязки HR-рекрутера по инвайт-ссылке."""
+    if isinstance(token_or_emp, str) and token_or_emp.strip():
+        startapp = f"hr_invite_{token_or_emp.strip()}"
+    else:
+        startapp = "hr_vac_"
+    builder = InlineKeyboardBuilder()
+    builder.button(
+        text="🚀 Открыть HR-кабинет в Mini App",
+        web_app=WebAppInfo(url=f"{settings.webapp_url}?startapp={startapp}"),
+    )
+    builder.button(text="👔 Свайпать кандидатов в боте", callback_data="hrvac:list")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def vacancy_swipe_keyboard(vacancy_id: Any) -> InlineKeyboardMarkup:
+    """Inline-клавиатура карточки вакансии для соискателя."""
+    v_hex, v_str = _vacancy_uuid_parts(vacancy_id)
+    builder = InlineKeyboardBuilder()
+    builder.button(text="❤️ Откликнуться", callback_data=f"vswipe:like:{v_hex}")
+    builder.button(text="👎 Пропуск", callback_data=f"vswipe:skip:{v_hex}")
+    builder.button(text="💌 С сообщением", callback_data=f"vswipe:letter:{v_hex}")
+    builder.button(text="🔍 Фильтры", callback_data="vfilter:menu")
+    builder.button(text="🚨 Пожаловаться", callback_data=f"vreport:{v_hex}")
+    builder.button(
+        text="📱 В Mini App",
+        web_app=WebAppInfo(url=f"{settings.webapp_url}?startapp=vacancy_{v_str}"),
+    )
+    builder.adjust(2, 2, 2)
+    return builder.as_markup()
+
+
+def vacancy_filters_keyboard(filters: Optional[Dict[str, Any]] = None) -> InlineKeyboardMarkup:
+    """Inline-клавиатура настройки фильтров вакансий для соискателя."""
+    flt = filters or {}
+    cur_dir = flt.get("direction")
+    cur_wf = flt.get("work_format")
+    cur_emp = flt.get("employment_type")
+    only_paid = bool(flt.get("only_paid"))
+    cur_q = (flt.get("q") or "").strip()
+
+    builder = InlineKeyboardBuilder()
+    directions = [
+        ("it", "💻 IT"),
+        ("data", "📊 Data / Аналитика"),
+        ("design", "🎨 Дизайн"),
+        ("marketing", "📈 Маркетинг"),
+        ("management", "🚀 Менеджмент"),
+        ("finance", "🏛 Финансы"),
+        ("law", "⚖️ Право"),
+        ("other", "✨ Другое"),
+    ]
+    for code, label in directions:
+        prefix = "✅ " if cur_dir == code else ""
+        builder.button(text=f"{prefix}{label}", callback_data=f"vfilter:dir:{code}")
+
+    formats = [
+        ("remote", "🌐 Удалённо"),
+        ("office", "🏢 Офис"),
+        ("hybrid", "⚖️ Гибрид"),
+    ]
+    for code, label in formats:
+        prefix = "✅ " if cur_wf == code else ""
+        builder.button(text=f"{prefix}{label}", callback_data=f"vfilter:wf:{code}")
+
+    emp_types = [
+        ("internship", "🎓 Стажировка"),
+        ("part_time", "⏱ Part-time"),
+        ("full_time", "💼 Full-time"),
+        ("project", "🚀 Проект"),
+    ]
+    for code, label in emp_types:
+        prefix = "✅ " if cur_emp == code else ""
+        builder.button(text=f"{prefix}{label}", callback_data=f"vfilter:emp:{code}")
+
+    paid_label = "✅ 💰 Только оплачиваемые" if only_paid else "💰 Только оплачиваемые"
+    builder.button(text=paid_label, callback_data="vfilter:paid")
+    q_label = f"🔎 Поиск: {cur_q[:16]}" if cur_q else "🔎 Поиск по слову"
+    builder.button(text=q_label, callback_data="vfilter:query")
+    builder.button(text="🔄 Сбросить", callback_data="vfilter:reset")
+    builder.button(text="✔️ Применить", callback_data="vfilter:apply")
+    builder.adjust(2, 2, 2, 2, 3, 2, 2, 1, 1, 2)
+    return builder.as_markup()
+
+
+def vacancy_report_keyboard(vacancy_id: Any) -> InlineKeyboardMarkup:
+    """Клавиатура выбора причины жалобы на вакансию."""
+    v_hex, _ = _vacancy_uuid_parts(vacancy_id)
+    builder = InlineKeyboardBuilder()
+    reasons = [
+        ("scam", "⚠️ Мошенничество / фишинг"),
+        ("spam", "📢 Спам / реклама"),
+        ("offensive", "🚫 Оскорбления / 18+"),
+        ("irrelevant", "📉 Недостоверные условия"),
+    ]
+    for code, label in reasons:
+        builder.button(text=label, callback_data=f"vreport:reason:{code}:{v_hex}")
+    builder.button(text="◀️ Отмена", callback_data="vswipe:next")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def hr_vacancies_list_keyboard(vacancies: List[Dict[str, Any]]) -> InlineKeyboardMarkup:
+    """Список активных вакансий HR-рекрутера для выбора колоды кандидатов."""
+    builder = InlineKeyboardBuilder()
+    for vac in vacancies:
+        v_hex, _ = _vacancy_uuid_parts(vac["id"])
+        title = str(vac.get("title") or "Вакансия")
+        company = str(vac.get("company_name") or "").strip()
+        resp = int(vac.get("responses_count") or 0)
+        label = f"{company}: {title}" if company else title
+        if resp > 0:
+            label = f"{label[:34]} ({resp} откл.)"
+        else:
+            label = label[:46]
+        builder.button(text=f"📋 {label}", callback_data=f"hrvac:{v_hex}")
+
+    builder.button(
+        text="📱 Открыть HR-кабинет в Mini App",
+        web_app=WebAppInfo(url=f"{settings.webapp_url}?startapp=hr_vac_"),
+    )
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+hr_vacancies_select_keyboard = hr_vacancies_list_keyboard
+
+
+def hr_candidate_swipe_keyboard(vacancy_id: Any, candidate_user_id: int) -> InlineKeyboardMarkup:
+    """
+    Inline-клавиатура карточки кандидата для HR.
+    Все кнопки с callback_data строго начинаются с 'hrswipe:' или 'hrvac:' и <= 64 байт.
+    """
+    v_hex, v_str = _vacancy_uuid_parts(vacancy_id)
+    builder = InlineKeyboardBuilder()
+    builder.button(text="❤️ Пригласить", callback_data=f"hrswipe:like:{v_hex}:{candidate_user_id}")
+    builder.button(text="👎 Пропуск", callback_data=f"hrswipe:skip:{v_hex}:{candidate_user_id}")
+    builder.button(text="💌 С приглашением", callback_data=f"hrswipe:letter:{v_hex}:{candidate_user_id}")
+    builder.button(text="🔍 Фильтры", callback_data=f"hrvac:flt:{v_hex}")
+    builder.button(text="🔄 Сменить вакансию", callback_data="hrvac:list")
+    builder.button(
+        text="📱 В Mini App",
+        web_app=WebAppInfo(url=f"{settings.webapp_url}?startapp=hr_vac_{v_str}"),
+    )
+    builder.adjust(2, 2, 2)
+    return builder.as_markup()
+
+
+def hr_candidate_filters_keyboard(
+    vacancy_id: Any, filters: Optional[Dict[str, Any]] = None
+) -> InlineKeyboardMarkup:
+    """Inline-клавиатура фильтров кандидатов для HR (все callback_data на 'hrvac:')."""
+    v_hex, _ = _vacancy_uuid_parts(vacancy_id)
+    flt = filters or {}
+    only_verified = bool(flt.get("only_verified"))
+    cur_wf = flt.get("work_format")
+    skills_q = (flt.get("skills_q") or "").strip()
+
+    builder = InlineKeyboardBuilder()
+    ver_label = "✅ 🎓 Только верифицированные" if only_verified else "🎓 Только верифицированные"
+    builder.button(text=ver_label, callback_data=f"hrvac:fver:{v_hex}")
+    for code, label in [("remote", "🌐 Удалённо"), ("office", "🏢 Офис"), ("hybrid", "⚖️ Гибрид")]:
+        prefix = "✅ " if cur_wf == code else ""
+        builder.button(text=f"{prefix}{label}", callback_data=f"hrvac:fwf:{code}:{v_hex}")
+    sk_label = f"🛠 Навыки: {skills_q[:16]}" if skills_q else "🛠 Фильтр по навыкам"
+    builder.button(text=sk_label, callback_data=f"hrvac:fskills:{v_hex}")
+    builder.button(text="🔄 Сбросить фильтры", callback_data=f"hrvac:freset:{v_hex}")
+    builder.button(text="✔️ К кандидатам", callback_data=f"hrvac:{v_hex}")
+    builder.adjust(1, 3, 1, 2)
+    return builder.as_markup()
+
+
+def vacancy_match_keyboard(
+    match_id: Any, is_hr: bool = False, next_vac_hex: Optional[str] = None
+) -> InlineKeyboardMarkup:
+    """Клавиатура при взаимном мэтче по вакансии."""
+    builder = InlineKeyboardBuilder()
+    builder.button(
+        text="💬 Открыть чат в Mini App",
+        web_app=WebAppInfo(url=f"{settings.webapp_url}?startapp=vchat_{match_id}"),
+    )
+    if is_hr:
+        next_cb = f"hrvac:{next_vac_hex}" if next_vac_hex else "hrvac:list"
+    else:
+        next_cb = "vswipe:next"
+    builder.button(text="➡️ Смотреть дальше", callback_data=next_cb)
+    builder.adjust(1)
+    return builder.as_markup()
+
 
 

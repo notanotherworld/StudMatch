@@ -1,14 +1,16 @@
 """
 Настройки компании и профиля HR:
-Редактирование контактных данных, описания компании и смена пароля.
+Редактирование контактных данных, загрузка логотипа, привязанные рекрутеры и смена пароля.
 """
 from typing import Optional
 from urllib.parse import quote_plus
-from fastapi import APIRouter, Request, Depends, Form, Query, HTTPException
+import uuid
+
+from fastapi import APIRouter, Request, Depends, Form, Query, HTTPException, UploadFile, File
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, update
+from sqlalchemy import update
 
 from web.dependencies import (
     get_db,
@@ -22,7 +24,18 @@ from web.dependencies import (
     mark_password_changed,
 )
 from web.routers.webapp import sanitize_portfolio_url
+from web.utils.uploads import save_avatar_upload
 from database.models import Employer
+from database.crud import get_employer_profile_counts
+from database.vacancy_crud import (
+    get_active_recruiters_for_employer,
+    get_total_unread_hr_messages_count,
+    revoke_recruiter_by_id,
+)
+from services.vacancy_matching import (
+    get_employer_vacancy_quota_status,
+    get_hr_daily_likes_status,
+)
 
 router = APIRouter()
 templates = Jinja2Templates(directory="web/templates")
@@ -37,11 +50,22 @@ async def settings_page(
     db: AsyncSession = Depends(get_db),
 ):
     """Страница настроек работодателя."""
+    recruiters = await get_active_recruiters_for_employer(db, employer.id)
+    vacancy_quota = await get_employer_vacancy_quota_status(db, employer)
+    likes_quota = await get_hr_daily_likes_status(db, employer)
+    counts = await get_employer_profile_counts(db, employer.id)
+    unread_chats_count = await get_total_unread_hr_messages_count(db, employer.id)
+
     return templates.TemplateResponse(
         "employer/settings.html",
         {
             "request": request,
             "employer": employer,
+            "recruiters": recruiters,
+            "vacancy_quota": vacancy_quota,
+            "likes_quota": likes_quota,
+            "counts": counts,
+            "unread_chats_count": unread_chats_count,
             "success": success,
             "error": error,
         },
@@ -85,6 +109,74 @@ async def update_profile(
     )
     await db.commit()
     return RedirectResponse("/employer/settings?success=Профиль+успешно+обновлен", status_code=302)
+
+
+@router.post("/settings/logo", dependencies=[Depends(check_csrf)])
+async def upload_company_logo(
+    request: Request,
+    logo: UploadFile = File(...),
+    employer=Depends(get_current_employer),
+    db: AsyncSession = Depends(get_db),
+):
+    """Загрузка и сохранение логотипа компании."""
+    logo_url = await save_avatar_upload(logo)
+    if not logo_url:
+        return RedirectResponse(
+            f"/employer/settings?error={quote_plus('Не удалось загрузить логотип. Допустимы JPG, PNG или WEBP до 10 МБ.')}",
+            status_code=302,
+        )
+
+    await db.execute(
+        update(Employer)
+        .where(Employer.id == employer.id)
+        .values(logo_url=logo_url)
+    )
+    await db.commit()
+    return RedirectResponse("/employer/settings?success=Логотип+компании+обновлен", status_code=302)
+
+
+@router.post("/settings/recruiters/revoke", dependencies=[Depends(check_csrf)])
+async def revoke_recruiter_form(
+    request: Request,
+    recruiter_id: str = Form(...),
+    employer=Depends(get_current_employer),
+    db: AsyncSession = Depends(get_db),
+):
+    """Отзыв доступа привязанного рекрутера (через form field)."""
+    return await _handle_revoke_recruiter(recruiter_id, employer, db)
+
+
+@router.post("/settings/recruiters/{recruiter_id}/revoke", dependencies=[Depends(check_csrf)])
+async def revoke_recruiter_path(
+    recruiter_id: str,
+    request: Request,
+    employer=Depends(get_current_employer),
+    db: AsyncSession = Depends(get_db),
+):
+    """Отзыв доступа привязанного рекрутера (через path param)."""
+    return await _handle_revoke_recruiter(recruiter_id, employer, db)
+
+
+async def _handle_revoke_recruiter(
+    raw_recruiter_id: str,
+    employer: Employer,
+    db: AsyncSession,
+) -> RedirectResponse:
+    try:
+        rec_uuid = uuid.UUID(str(raw_recruiter_id).strip())
+    except ValueError:
+        return RedirectResponse(
+            f"/employer/settings?error={quote_plus('Некорректный идентификатор рекрутера')}",
+            status_code=302,
+        )
+
+    ok = await revoke_recruiter_by_id(db, rec_uuid, employer_id=employer.id)
+    if not ok:
+        return RedirectResponse(
+            f"/employer/settings?error={quote_plus('Рекрутер не найден или уже отозван')}",
+            status_code=302,
+        )
+    return RedirectResponse("/employer/settings?success=Доступ+рекрутера+отозван", status_code=302)
 
 
 @router.post("/settings/password", dependencies=[Depends(check_csrf)])

@@ -275,17 +275,17 @@
   <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
     <!-- Переключатель Таблица / Канбан -->
     <div class="view-switcher">
-      <a href="/employer/profiles?view=table{% if current_tab %}&tab={{ current_tab }}{% endif %}{% if q %}&q={{ q }}{% endif %}{% if year %}&year={{ year }}{% endif %}"
+      <a href="/employer/profiles?view=table{% if current_tab %}&tab={{ current_tab }}{% endif %}{% if selected_vacancy_id %}&vacancy_id={{ selected_vacancy_id }}{% endif %}{% if q %}&q={{ q }}{% endif %}{% if year %}&year={{ year }}{% endif %}"
          class="view-btn {% if current_view != 'kanban' %}active{% endif %}">
         <span>☰ Таблица</span>
       </a>
-      <a href="/employer/profiles?view=kanban{% if q %}&q={{ q }}{% endif %}{% if year %}&year={{ year }}{% endif %}"
+      <a href="/employer/profiles?view=kanban{% if selected_vacancy_id %}&vacancy_id={{ selected_vacancy_id }}{% endif %}{% if q %}&q={{ q }}{% endif %}{% if year %}&year={{ year }}{% endif %}"
          class="view-btn {% if current_view == 'kanban' %}active{% endif %}">
         <span>📋 Канбан-воронка</span>
       </a>
     </div>
 
-    <a href="/employer/profiles/export/csv?tab={{ current_tab }}" class="btn btn-outline btn-sm">
+    <a href="/employer/profiles/export/csv?tab={{ current_tab }}{% if selected_vacancy_id %}&vacancy_id={{ selected_vacancy_id }}{% endif %}{% if q %}&q={{ q }}{% endif %}{% if year %}&year={{ year }}{% endif %}" class="btn btn-outline btn-sm">
       📥 Экспорт CSV
     </a>
   </div>
@@ -298,9 +298,22 @@
     <input type="hidden" name="tab" value="{{ current_tab }}">
   {% endif %}
 
-  <div style="flex:1;min-width:240px;position:relative;">
+  <div style="flex:1;min-width:220px;position:relative;">
     <input type="text" name="q" value="{{ q }}" placeholder="🔍 Поиск по имени, стеку, навыкам, направлению..."
            class="filter-input" style="width:100%;">
+  </div>
+
+  <div style="min-width:200px;">
+    <select name="vacancy_id" class="filter-input" style="width:100%;">
+      <option value="">Все вакансии и выдачи</option>
+      {% if vacancies is defined and vacancies %}
+        {% for v in vacancies %}
+          <option value="{{ v.id }}" {% if selected_vacancy_id == (v.id|string) %}selected{% endif %}>
+            💼 {{ v.title }}{% if v.status == 'closed' %} (закрыта){% elif v.status == 'paused' %} (пауза){% endif %}
+          </option>
+        {% endfor %}
+      {% endif %}
+    </select>
   </div>
 
   <div style="width:140px;">
@@ -319,7 +332,7 @@
     🔍 Найти
   </button>
 
-  {% if q or year %}
+  {% if q or year or selected_vacancy_id %}
     <a href="/employer/profiles?view={{ current_view }}{% if current_view != 'kanban' %}&tab={{ current_tab }}{% endif %}" class="btn btn-secondary btn-sm">
       ✕ Сбросить
     </a>
@@ -417,31 +430,31 @@
 
   <!-- Вкладки по стадиям воронки -->
   <div class="tab-nav" style="display:flex;gap:8px;margin-bottom:20px;flex-wrap:wrap;">
-    <a href="/employer/profiles?tab=all{% if q %}&q={{ q }}{% endif %}{% if year %}&year={{ year }}{% endif %}" 
+    <a href="/employer/profiles?tab=all{% if selected_vacancy_id %}&vacancy_id={{ selected_vacancy_id }}{% endif %}{% if q %}&q={{ q }}{% endif %}{% if year %}&year={{ year }}{% endif %}" 
        class="btn btn-sm {% if current_tab == 'all' or not current_tab %}btn-primary{% else %}btn-secondary{% endif %}">
       📋 Все ({{ counts.all }})
     </a>
-    <a href="/employer/profiles?tab=new{% if q %}&q={{ q }}{% endif %}{% if year %}&year={{ year }}{% endif %}" 
+    <a href="/employer/profiles?tab=new{% if selected_vacancy_id %}&vacancy_id={{ selected_vacancy_id }}{% endif %}{% if q %}&q={{ q }}{% endif %}{% if year %}&year={{ year }}{% endif %}" 
        class="btn btn-sm {% if current_tab == 'new' %}btn-primary{% else %}btn-secondary{% endif %}">
       🆕 Новые ({{ counts.new }})
     </a>
-    <a href="/employer/profiles?tab=screening{% if q %}&q={{ q }}{% endif %}{% if year %}&year={{ year }}{% endif %}" 
+    <a href="/employer/profiles?tab=screening{% if selected_vacancy_id %}&vacancy_id={{ selected_vacancy_id }}{% endif %}{% if q %}&q={{ q }}{% endif %}{% if year %}&year={{ year }}{% endif %}" 
        class="btn btn-sm {% if current_tab == 'screening' %}btn-primary{% else %}btn-secondary{% endif %}">
       🔍 Скрининг ({{ counts.screening }})
     </a>
-    <a href="/employer/profiles?tab=interview{% if q %}&q={{ q }}{% endif %}{% if year %}&year={{ year }}{% endif %}" 
+    <a href="/employer/profiles?tab=interview{% if selected_vacancy_id %}&vacancy_id={{ selected_vacancy_id }}{% endif %}{% if q %}&q={{ q }}{% endif %}{% if year %}&year={{ year }}{% endif %}" 
        class="btn btn-sm {% if current_tab == 'interview' or current_tab == 'suitable' %}btn-primary{% else %}btn-secondary{% endif %}">
       🌟 Собеседование ({{ counts.interview + counts.suitable }})
     </a>
-    <a href="/employer/profiles?tab=offer{% if q %}&q={{ q }}{% endif %}{% if year %}&year={{ year }}{% endif %}" 
+    <a href="/employer/profiles?tab=offer{% if selected_vacancy_id %}&vacancy_id={{ selected_vacancy_id }}{% endif %}{% if q %}&q={{ q }}{% endif %}{% if year %}&year={{ year }}{% endif %}" 
        class="btn btn-sm {% if current_tab == 'offer' %}btn-primary{% else %}btn-secondary{% endif %}">
       💌 Оффер ({{ counts.offer }})
     </a>
-    <a href="/employer/profiles?tab=hired{% if q %}&q={{ q }}{% endif %}{% if year %}&year={{ year }}{% endif %}" 
+    <a href="/employer/profiles?tab=hired{% if selected_vacancy_id %}&vacancy_id={{ selected_vacancy_id }}{% endif %}{% if q %}&q={{ q }}{% endif %}{% if year %}&year={{ year }}{% endif %}" 
        class="btn btn-sm {% if current_tab == 'hired' %}btn-primary{% else %}btn-secondary{% endif %}">
       🏆 Наняты ({{ counts.hired }})
     </a>
-    <a href="/employer/profiles?tab=archived{% if q %}&q={{ q }}{% endif %}{% if year %}&year={{ year }}{% endif %}" 
+    <a href="/employer/profiles?tab=archived{% if selected_vacancy_id %}&vacancy_id={{ selected_vacancy_id }}{% endif %}{% if q %}&q={{ q }}{% endif %}{% if year %}&year={{ year }}{% endif %}" 
        class="btn btn-sm {% if current_tab == 'archived' %}btn-primary{% else %}btn-secondary{% endif %}">
       📁 Архив ({{ counts.archived }})
     </a>
@@ -474,11 +487,16 @@
                   {{ (profile.name or 'С')[0]|upper }}
                 </div>
                 <div>
-                  <a href="/employer/profiles/{{ access.id }}" style="font-weight:800;color:var(--text);text-decoration:none;">
+                  <a href="/employer/profiles/{{ access.id }}{% if selected_vacancy_id %}?vacancy_id={{ selected_vacancy_id }}{% endif %}" style="font-weight:800;color:var(--text);text-decoration:none;">
                     {{ profile.name if profile else '—' }}
                   </a>
                   {% if not access.viewed_at %}
                     <span class="badge badge-new" style="font-size:10px;padding:1px 6px;">NEW</span>
+                  {% endif %}
+                  {% if access.vacancy %}
+                    <div style="margin-top:3px;">
+                      <span class="badge badge-screening" style="font-size:10px;padding:2px 7px;">💼 {{ access.vacancy.title }}</span>
+                    </div>
                   {% endif %}
                 </div>
               </div>
@@ -506,7 +524,8 @@
 
             <td>
               <div class="star-rating" title="Оценка рекрутера">
-                {% set r = access.hr_rating or 0 %}
+                {% set raw_r = access.hr_rating if (access.hr_rating is integer and access.hr_rating is not sameas true and access.hr_rating is not sameas false) else 0 %}
+                {% set r = [[raw_r|int, 0]|max, 5]|min %}
                 {{ '★' * r }}{{ '☆' * (5 - r) }}
               </div>
             </td>
@@ -530,10 +549,15 @@
 
             <td style="text-align:right;">
               <div style="display:flex;gap:6px;justify-content:flex-end;">
+                {% if access.vacancy_match_id %}
+                  <a href="/employer/chats?match_id={{ access.vacancy_match_id }}" class="btn btn-outline btn-sm" title="Чат с кандидатом">
+                    💬
+                  </a>
+                {% endif %}
                 <button type="button" onclick="openQuickDrawer('{{ access.id }}')" class="btn btn-secondary btn-sm" title="Быстрый предпросмотр">
                   👁
                 </button>
-                <a href="/employer/profiles/{{ access.id }}" class="btn btn-primary btn-sm">
+                <a href="/employer/profiles/{{ access.id }}{% if selected_vacancy_id %}?vacancy_id={{ selected_vacancy_id }}{% endif %}" class="btn btn-primary btn-sm">
                   Профиль →
                 </a>
               </div>
@@ -667,6 +691,15 @@
       const skillsList = Array.isArray(data.skills) ? data.skills : [];
       const safeGoal = escapeHtml(data.goal || 'Не указано');
       const validTg = sanitizeTgUsername(data.tg_username);
+      const vacancyTitleHtml = data.vacancy_title
+        ? `<div style="margin-top:6px;"><span class="badge badge-screening" style="font-size:11px;">💼 ${escapeHtml(data.vacancy_title)}</span></div>`
+        : '';
+      const chatLinkHtml = data.vacancy_match_id
+        ? `<a href="/employer/chats?match_id=${encodeURIComponent(String(data.vacancy_match_id))}" class="btn btn-secondary" style="width:100%;">💬 Открыть чат по вакансии</a>`
+        : '';
+      const lockedHintHtml = (data.source === 'vacancy_match' && !data.is_tg_unlocked)
+        ? `<div style="font-size:12px;color:var(--text-muted);text-align:center;padding:8px 10px;background:var(--surface2);border-radius:var(--radius-sm);border:1px solid var(--border);">🔒 Контакты Telegram и Email откроются после взаимного согласия в чате</div>`
+        : '';
 
       content.innerHTML = `
         <div style="text-align:center;margin-bottom:20px;">
@@ -680,6 +713,7 @@
           <div style="font-size:12px;color:var(--primary);font-weight:700;margin-top:4px;">
             ${safeMajor}
           </div>
+          ${vacancyTitleHtml}
         </div>
 
         <div style="display:flex;justify-content:space-around;background:var(--surface2);border:1px solid var(--border);border-radius:var(--radius-md);padding:12px;margin-bottom:18px;">
@@ -712,7 +746,8 @@
         </div>
 
         <div style="display:flex;flex-direction:column;gap:8px;margin-top:24px;">
-          ${validTg ? `<a href="https://t.me/${validTg}" target="_blank" rel="noopener noreferrer" class="btn btn-primary" style="width:100%;">💬 Написать в Telegram (@${validTg})</a>` : ''}
+          ${validTg ? `<a href="https://t.me/${validTg}" target="_blank" rel="noopener noreferrer" class="btn btn-primary" style="width:100%;">💬 Написать в Telegram (@${validTg})</a>` : lockedHintHtml}
+          ${chatLinkHtml}
           <a href="/employer/profiles/${safeAccessId}" class="btn btn-outline" style="width:100%;">📄 Открыть полный профиль кандидата</a>
         </div>
       `;

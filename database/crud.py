@@ -1794,7 +1794,10 @@ async def get_unlocked_like_target_ids(db: AsyncSession, user_id: int) -> Set[in
 # Employer Access
 # ─────────────────────────────────────────────────────────────
 async def get_employer_profiles(
-    db: AsyncSession, employer_id: int, status: Optional[str] = None
+    db: AsyncSession,
+    employer_id: int,
+    status: Optional[str] = None,
+    vacancy_id: Optional[uuid.UUID] = None,
 ) -> List[EmployerProfileAccess]:
     query = (
         select(EmployerProfileAccess)
@@ -1808,6 +1811,8 @@ async def get_employer_profiles(
             selectinload(EmployerProfileAccess.profile)
             .selectinload(Profile.user)
             .selectinload(User.privacy),
+            selectinload(EmployerProfileAccess.vacancy),
+            selectinload(EmployerProfileAccess.vacancy_match),
         )
         .where(
             EmployerProfileAccess.employer_id == employer_id,
@@ -1816,6 +1821,9 @@ async def get_employer_profiles(
             or_(UserPrivacy.allow_employer_access.is_(None), UserPrivacy.allow_employer_access == True),
         )
     )
+
+    if vacancy_id is not None:
+        query = query.where(EmployerProfileAccess.vacancy_id == vacancy_id)
 
     if status and status != "all":
         if status == "suitable":
@@ -1832,19 +1840,27 @@ async def get_employer_profiles(
     return list(result.scalars().all())
 
 
-async def get_employer_profile_counts(db: AsyncSession, employer_id: int) -> dict:
+async def get_employer_profile_counts(
+    db: AsyncSession,
+    employer_id: int,
+    vacancy_id: Optional[uuid.UUID] = None,
+) -> dict:
     """Возвращает количество кандидатов по категориям и этапам воронки (с учётом приватности и активности)."""
+    conditions = [
+        EmployerProfileAccess.employer_id == employer_id,
+        User.is_active == True,
+        Profile.is_visible == True,
+        or_(UserPrivacy.allow_employer_access.is_(None), UserPrivacy.allow_employer_access == True),
+    ]
+    if vacancy_id is not None:
+        conditions.append(EmployerProfileAccess.vacancy_id == vacancy_id)
+
     all_res = await db.execute(
         select(EmployerProfileAccess.status, func.count(EmployerProfileAccess.id))
         .join(Profile, EmployerProfileAccess.profile_id == Profile.id)
         .join(User, Profile.user_id == User.id)
         .outerjoin(UserPrivacy, UserPrivacy.user_id == User.id)
-        .where(
-            EmployerProfileAccess.employer_id == employer_id,
-            User.is_active == True,
-            Profile.is_visible == True,
-            or_(UserPrivacy.allow_employer_access.is_(None), UserPrivacy.allow_employer_access == True),
-        )
+        .where(*conditions)
         .group_by(EmployerProfileAccess.status)
     )
     counts = {
