@@ -15,6 +15,104 @@
   </div>
 </div>
 
+{% set err = error_msg or request.query_params.get('error') %}
+{% set ok = success_msg or request.query_params.get('success') %}
+{% if err %}
+<div class="card" style="background:rgba(239,68,68,0.12);border:1px solid var(--danger);color:var(--danger);padding:12px 16px;margin-bottom:16px;font-size:14px;">
+  ❌ {{ err }}
+</div>
+{% endif %}
+{% if ok %}
+<div class="card" style="background:rgba(16,185,129,0.12);border:1px solid var(--success);color:var(--success);padding:12px 16px;margin-bottom:16px;font-size:14px;">
+  ✅ {{ ok }}
+</div>
+{% endif %}
+
+{% if registrations %}
+<div class="card" style="margin-bottom:24px;">
+  <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
+    <div>
+      <h2 style="font-size:17px;font-weight:700;">🏢 Заявки компаний на регистрацию</h2>
+      <p style="font-size:12px;color:var(--muted);margin-top:2px;">Саморегистрация через сайт и Telegram Mini App</p>
+    </div>
+    <span class="badge {% if pending_reg_count %}badge-warning{% else %}badge-success{% endif %}">
+      Ожидают: {{ pending_reg_count }} / Всего: {{ registrations|length }}
+    </span>
+  </div>
+  <div class="table-container">
+    <table style="width:100%;border-collapse:collapse;font-size:13px;">
+      <thead>
+        <tr>
+          <th>Компания / Логин</th>
+          <th>Контакт и реквизиты</th>
+          <th>Источник</th>
+          <th>Статус</th>
+          <th>Модерация</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for reg in registrations %}
+        <tr>
+          <td>
+            <div style="font-weight:700;">{{ reg.company_name }}</div>
+            <div style="font-size:12px;color:var(--muted);" class="mono">login: {{ reg.desired_login }}</div>
+            {% if reg.company_description %}
+              <div style="font-size:11px;color:var(--muted);margin-top:4px;max-width:260px;">{{ reg.company_description }}</div>
+            {% endif %}
+          </td>
+          <td>
+            <div>👤 {{ reg.contact_name }}</div>
+            <div style="font-size:12px;color:var(--muted);">
+              {% if reg.inn %}ИНН: {{ reg.inn }} · {% endif %}
+              {% if reg.contact_email %}{{ reg.contact_email }}{% endif %}
+              {% if reg.tg_contact %} · {{ reg.tg_contact }}{% endif %}
+            </div>
+            {% if reg.website %}<div style="font-size:11px;color:var(--accent2);">{{ reg.website }}</div>{% endif %}
+          </td>
+          <td>
+            <span class="badge" style="background:var(--surface2);">{{ reg.source }}</span>
+            <div style="font-size:11px;color:var(--muted);margin-top:4px;" class="mono">{{ reg.created_at.strftime('%d.%m.%Y %H:%M') }}</div>
+          </td>
+          <td>
+            {% if reg.status == 'pending' %}
+              <span class="badge" style="background:rgba(245,158,11,0.18);color:var(--warning);">⏳ На модерации</span>
+            {% elif reg.status == 'approved' %}
+              <span class="badge badge-success">✅ Одобрена</span>
+            {% else %}
+              <span class="badge badge-danger">🚫 Отклонена</span>
+            {% endif %}
+            {% if reg.moderation_note %}
+              <div style="font-size:11px;color:var(--muted);margin-top:4px;">{{ reg.moderation_note }}</div>
+            {% endif %}
+          </td>
+          <td>
+            {% if reg.status == 'pending' %}
+            <div style="display:flex;flex-direction:column;gap:6px;min-width:210px;">
+              <form method="POST" action="/admin/employers/registrations/{{ reg.id }}/approve" style="display:flex;gap:6px;">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="text" name="moderation_note" placeholder="Комментарий (опц.)" style="font-size:11px;padding:4px 8px;flex:1;">
+                <button type="submit" class="btn btn-success btn-sm">✅ Одобрить</button>
+              </form>
+              <form method="POST" action="/admin/employers/registrations/{{ reg.id }}/reject" style="display:flex;gap:6px;">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="text" name="moderation_note" placeholder="Причина отказа" style="font-size:11px;padding:4px 8px;flex:1;">
+                <button type="submit" class="btn btn-ghost btn-sm" style="color:var(--danger);">🚫 Отклонить</button>
+              </form>
+            </div>
+            {% elif reg.approved_employer_id %}
+              <a href="/admin/employers/{{ reg.approved_employer_id }}" class="btn btn-ghost btn-sm">👔 Кабинет #{{ reg.approved_employer_id }}</a>
+            {% else %}
+              <span style="color:var(--muted);font-size:12px;">—</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+
 {% if employers %}
 <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:16px;">
   {% for emp in employers %}

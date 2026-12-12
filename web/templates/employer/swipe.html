@@ -280,7 +280,10 @@
       Пропуск кандидатов по-прежнему доступен, а лимит лайков обновится в 00:00 МСК.
     </div>
   </div>
-  <button type="button" class="btn btn-primary btn-sm" onclick="requestMoreQuota()">📈 Запросить расширение</button>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+    <a href="/employer/billing" class="btn btn-primary btn-sm">💳 Купить +50 лайков / Тариф PRO</a>
+    <button type="button" class="btn btn-secondary btn-sm" onclick="requestMoreQuota()">📈 Запрос админу</button>
+  </div>
 </div>
 
 {% if not vacancies %}
@@ -643,7 +646,12 @@
             ${escapeHtml(c.career_goal || 'Карьерная цель не указана')}
           </div>
 
-          ${safePortfolio ? `<a href="${escapeHtml(safePortfolio)}" target="_blank" rel="noopener noreferrer" style="font-size:13px;font-weight:700;color:var(--primary);text-decoration:underline;">🔗 Открыть портфолио / резюме</a>` : ''}
+          ${(c.has_resume && c.resume_url) || safePortfolio ? `
+            <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+              ${c.has_resume && c.resume_url ? `<a href="${escapeHtml(c.resume_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">📄 Резюме PDF</a>` : ''}
+              ${safePortfolio ? `<a href="${escapeHtml(safePortfolio)}" target="_blank" rel="noopener noreferrer" style="font-size:13px;font-weight:700;color:var(--primary);text-decoration:underline;">🔗 Открыть портфолио</a>` : ''}
+            </div>
+          ` : ''}
         </div>
 
         <div class="swipe-actions-bar">

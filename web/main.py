@@ -18,7 +18,9 @@ from web.routers.admin import (
     consents, fake_users, support as admin_support, economy as admin_economy,
 )
 from web.routers.employer import (
+    analytics as employer_analytics,
     auth as employer_auth,
+    billing as employer_billing,
     chats as employer_chats,
     dashboard as employer_dashboard,
     profiles as employer_profiles,
@@ -295,3 +297,5 @@ app.include_router(employer_chats.router, prefix="/employer", tags=["Employer Ch
 app.include_router(employer_profiles.router, prefix="/employer", tags=["Employer Profiles"])
 app.include_router(employer_requests.router, prefix="/employer", tags=["Employer Requests"])
 app.include_router(employer_settings.router, prefix="/employer", tags=["Employer Settings"])
+app.include_router(employer_billing.router, prefix="/employer", tags=["Employer Billing"])
+app.include_router(employer_analytics.router, prefix="/employer", tags=["Employer Analytics"])

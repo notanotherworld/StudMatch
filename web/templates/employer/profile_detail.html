@@ -554,6 +554,15 @@
       5. Нанят 🎉
     </button>
   </div>
+  {% if access.source == 'vacancy_match' %}
+  <div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-top:12px;padding-top:12px;border-top:1px solid var(--border);">
+    <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;font-weight:600;color:var(--text);">
+      <input type="checkbox" id="stageNotifyStudentCheckbox" style="width:16px;height:16px;accent-color:var(--primary);">
+      <span>🔔 Уведомить студента в чат и Telegram</span>
+    </label>
+    <input type="text" id="stageNotifyMessageInput" class="form-control" maxlength="300" placeholder="Комментарий студенту (необязательно, например: приглашаем на тех-интервью)" style="flex:1;min-width:240px;font-size:12px;padding:6px 10px;">
+  </div>
+  {% endif %}
 </div>
 
 <!-- ══════════════════════════════════════════════ -->
@@ -730,14 +739,19 @@
 
           <div>
             <div style="font-size:12px;color:var(--text-muted);font-weight:600;">Портфолио / Резюме</div>
-            <div style="font-size:14px;font-weight:600;margin-top:2px;">
+            <div style="font-size:14px;font-weight:600;margin-top:2px;display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+              {% if profile.career_resume_url %}
+                <a href="/api/vacancies/resume/{{ user.id }}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">
+                  📄 Резюме PDF{% if profile.career_resume_filename %} ({{ profile.career_resume_filename }}){% endif %}
+                </a>
+              {% endif %}
               {% if profile.career_portfolio_url and profile.career_portfolio_url.lower().startswith(('http://', 'https://')) %}
                 <a href="{{ profile.career_portfolio_url }}" target="_blank" rel="noopener noreferrer" style="color:var(--primary);text-decoration:underline;">
                   🔗 Открыть портфолио
                 </a>
               {% elif profile.career_portfolio_url %}
                 <span style="color:var(--danger);font-size:12px;">⚠️ Небезопасная ссылка заблокирована</span>
-              {% else %}
+              {% elif not profile.career_resume_url %}
                 <span style="color:var(--text-muted);">Не указано</span>
               {% endif %}
             </div>
@@ -855,14 +869,20 @@
 
   async function setCandidateStage(stage) {
     try {
+      const notifyStudent = Boolean(document.getElementById('stageNotifyStudentCheckbox')?.checked);
+      const notifyMessage = (document.getElementById('stageNotifyMessageInput')?.value || '').trim();
       const res = await fetch('/employer/profiles/{{ access.id }}/status', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: stage }),
+        body: JSON.stringify({
+          status: stage,
+          notify_student: notifyStudent,
+          notify_message: notifyMessage || null,
+        }),
       });
       const data = await res.json();
       if (data.success) {
-        showToast(`✅ Этап обновлен: <strong>${stage}</strong>`);
+        showToast(`✅ Этап обновлен: <strong>${stage}</strong>${data.notified_student ? ' (студент уведомлён)' : ''}`);
         setTimeout(() => location.reload(), 400);
       }
     } catch (e) {

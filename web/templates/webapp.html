@@ -657,7 +657,15 @@
                 </div>
                 <div class="hr-quota-banner-sub" id="hrVacancyLikesSub">Дневные лайки: —</div>
               </div>
-              <button type="button" class="hr-quota-expand-btn" id="hrQuotaExpandBtn">Запросить расширение</button>
+              <div style="display:flex;flex-direction:column;gap:6px;align-items:flex-end;">
+                <button type="button" class="btn-primary-sm" id="hrOpenBillingBtn" style="background:linear-gradient(135deg,#2563EB,#1D4ED8);">💳 Тарифы и буст</button>
+                <button type="button" class="hr-quota-expand-btn" id="hrQuotaExpandBtn" style="font-size:11px;padding:4px 8px;">Запрос админу</button>
+              </div>
+            </div>
+
+            <div class="hr-funnel-summary-card" id="hrFunnelSummaryCard" style="display: none;">
+              <div class="hr-funnel-summary-title">📈 Воронка компании за 30 дней</div>
+              <div class="hr-funnel-summary-grid" id="hrFunnelSummaryGrid"></div>
             </div>
 
             <div class="hr-status-filter-pills" id="hrVacancyStatusPills">
@@ -996,8 +1004,8 @@
         </header>
 
         <!-- HR Kanban Stage Bar (visible only in HR vacancy chat) -->
-        <div class="chat-hr-stage-bar" id="chatHrStageBar" style="display: none;">
-          <span class="chat-hr-stage-label">📋 Этап воронки:</span>
+        <div class="chat-hr-stage-bar" id="chatHrStageBar" style="display: none; flex-wrap: wrap; gap: 6px;">
+          <span class="chat-hr-stage-label">📋 Этап:</span>
           <select id="chatHrStageSelect" class="chat-hr-stage-select" aria-label="Этап воронки кандидата">
             <option value="new">🆕 Новый</option>
             <option value="screening">👀 Скрининг</option>
@@ -1006,6 +1014,11 @@
             <option value="hired">✅ Нанят</option>
             <option value="rejected">❌ Отказ</option>
           </select>
+          <label class="chat-hr-notify-toggle" title="По умолчанию этап меняется тихо без сообщения студенту">
+            <input type="checkbox" id="chatHrStageNotifyCheck" />
+            <span>🔔 Уведомить</span>
+          </label>
+          <input type="text" id="chatHrStageNotifyMsg" class="filter-input" maxlength="300" placeholder="Комментарий студенту (необязательно)" style="display:none;width:100%;font-size:12px;padding:6px 10px;margin-top:2px;" />
         </div>
 
         <!-- Telegram Mutual Consent Banner -->
@@ -1238,7 +1251,7 @@
     </div>
   </div>
 
-  <!-- STUDMATCH: Career Profile Quick Edit Modal -->
+  <!-- STUDMATCH: Career Profile 3-Step Onboarding Wizard Modal -->
   <div class="modal-overlay" id="careerEditModal">
     <div class="modal-card career-edit-card">
       <div class="modal-header">
@@ -1248,39 +1261,66 @@
         </div>
         <button class="modal-close-btn" id="careerEditCloseBtn">✕</button>
       </div>
+      <div class="career-wizard-steps" id="careerWizStepsBar">
+        <button type="button" class="career-wiz-pill active" data-career-step="1">1. Цель и формат</button>
+        <button type="button" class="career-wiz-pill" data-career-step="2">2. Навыки</button>
+        <button type="button" class="career-wiz-pill" data-career-step="3">3. Портфолио и PDF</button>
+      </div>
       <div class="modal-body">
         <p class="career-modal-subtitle">
-          Заполните информацию о ваших навыках и целях, чтобы компании и другие студенты находили вас в ленте нетворкинга.
+          Заполните профиль за 3 шага, чтобы получать точные рекомендации вакансий и приглашения от HR.
         </p>
 
-        <div class="filter-group">
-          <label class="filter-label">🎯 Карьерная цель / О себе:</label>
-          <textarea id="careerInputGoal" class="career-textarea" rows="3" placeholder="Например: Ищу стажировку Backend разработчиком в Финтех, участвую в кейс-чемпионатах и хакатонах 🚀"></textarea>
+        <div class="career-wiz-pane active" id="careerWizStep1">
+          <div class="filter-group">
+            <label class="filter-label">🎯 Карьерная цель / О себе:</label>
+            <textarea id="careerInputGoal" class="career-textarea" rows="3" placeholder="Например: Ищу стажировку Backend разработчиком в Финтех, участвую в кейс-чемпионатах и хакатонах 🚀"></textarea>
+          </div>
+          <div class="filter-group">
+            <label class="filter-label">🏢 Предпочтительный формат работы:</label>
+            <select id="careerInputFormat" class="filter-select">
+              <option value="Удалённо">🟢 Удалённо</option>
+              <option value="Гибрид">🟡 Гибридный формат</option>
+              <option value="Офис">🏢 Только офис</option>
+              <option value="Стажировка">🎓 Летняя/осенняя стажировка</option>
+              <option value="Парт-тайм">⏱ Частичная занятость / парт-тайм</option>
+            </select>
+          </div>
         </div>
 
-        <div class="filter-group">
-          <label class="filter-label">💻 Стек и навыки (через запятую):</label>
-          <input type="text" id="careerInputSkills" class="filter-input" placeholder="Python, FastAPI, Docker, SQL, Git, React" />
+        <div class="career-wiz-pane" id="careerWizStep2" style="display: none;">
+          <div class="filter-group">
+            <label class="filter-label">💻 Стек и навыки (через запятую):</label>
+            <input type="text" id="careerInputSkills" class="filter-input" placeholder="Python, FastAPI, Docker, SQL, Git, React" />
+          </div>
+          <p style="font-size:12px;color:var(--text-muted);margin:6px 0 0;">
+            Совет: перечислите 4–8 ключевых технологий и инструментов — по ним работает умный подбор вакансий.
+          </p>
         </div>
 
-        <div class="filter-group">
-          <label class="filter-label">🏢 Предпочтительный формат работы:</label>
-          <select id="careerInputFormat" class="filter-select">
-            <option value="Удалённо">🟢 Удалённо</option>
-            <option value="Гибрид">🟡 Гибридный формат</option>
-            <option value="Офис">🏢 Только офис</option>
-            <option value="Стажировка">🎓 Летняя/осенняя стажировка</option>
-            <option value="Парт-тайм">⏱ Частичная занятость / парт-тайм</option>
-          </select>
-        </div>
+        <div class="career-wiz-pane" id="careerWizStep3" style="display: none;">
+          <div class="filter-group">
+            <label class="filter-label">🔗 Ссылка на портфолио / GitHub / Behance:</label>
+            <input type="url" id="careerInputPortfolio" class="filter-input" placeholder="https://github.com/username или https://hh.ru/resume/..." />
+          </div>
 
-        <div class="filter-group">
-          <label class="filter-label">🔗 Ссылка на резюме / GitHub / Behance:</label>
-          <input type="url" id="careerInputPortfolio" class="filter-input" placeholder="https://github.com/username или https://hh.ru/resume/..." />
+          <div class="filter-group">
+            <label class="filter-label">📄 Резюме в формате PDF (до 10 МБ):</label>
+            <div class="career-resume-box">
+              <div class="career-resume-status" id="careerResumeStatus">Файл не загружен</div>
+              <input type="file" id="careerResumeFileInput" accept="application/pdf,.pdf" style="display:none;" />
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+                <button type="button" class="btn-secondary-sm" id="careerResumeUploadBtn">📎 Загрузить PDF</button>
+                <button type="button" class="btn-secondary-sm" id="careerResumeDeleteBtn" style="display:none;color:#EF4444;">🗑 Удалить PDF</button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
-      <div class="modal-footer">
-        <button class="btn-primary" id="careerSaveBtn" style="background: linear-gradient(135deg, #2563EB, #1D4ED8);">
+      <div class="modal-footer" style="display:flex;gap:8px;">
+        <button type="button" class="btn-secondary" id="careerWizPrevBtn" style="display:none;">← Назад</button>
+        <button type="button" class="btn-primary" id="careerWizNextBtn" style="flex:1;background: linear-gradient(135deg, #2563EB, #1D4ED8);">Далее →</button>
+        <button class="btn-primary" id="careerSaveBtn" style="display:none;flex:1;background: linear-gradient(135deg, #2563EB, #1D4ED8);">
           💾 Сохранить в StudMatch
         </button>
       </div>
@@ -1408,6 +1448,18 @@
           <div class="filter-group">
             <label class="filter-label" for="editCareerPortfolio">🔗 Ссылка на резюме / GitHub / Behance:</label>
             <input type="url" id="editCareerPortfolio" class="filter-input" placeholder="https://github.com/username или ссылка на hh.ru" />
+          </div>
+
+          <div class="filter-group">
+            <label class="filter-label">📄 Резюме PDF (до 10 МБ):</label>
+            <div class="career-resume-box">
+              <div class="career-resume-status" id="editCareerResumeStatus">Файл не загружен</div>
+              <input type="file" id="editCareerResumeFileInput" accept="application/pdf,.pdf" style="display:none;" />
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+                <button type="button" class="btn-secondary-sm" id="editCareerResumeUploadBtn">📎 Загрузить PDF</button>
+                <button type="button" class="btn-secondary-sm" id="editCareerResumeDeleteBtn" style="display:none;color:#EF4444;">🗑 Удалить PDF</button>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -3152,11 +3204,12 @@
         <button type="button" class="modal-close" id="closeHrLinkModalBtn">✕</button>
       </div>
       <div class="profile-edit-tabs hr-link-tabs">
-        <button type="button" class="profile-edit-tab-btn active" data-hr-link-tab="creds">🔑 Логин и пароль</button>
-        <button type="button" class="profile-edit-tab-btn" data-hr-link-tab="invite">🎟 Инвайт-код</button>
+        <button type="button" class="profile-edit-tab-btn active" data-hr-link-tab="creds">🔑 Вход</button>
+        <button type="button" class="profile-edit-tab-btn" data-hr-link-tab="invite">🎟 Инвайт</button>
+        <button type="button" class="profile-edit-tab-btn" data-hr-link-tab="register">📝 Компания</button>
       </div>
       <div class="modal-body">
-        <div class="filter-group">
+        <div class="filter-group" id="hrLinkDisplayNameGroup">
           <label class="filter-label" for="hrLinkDisplayNameInput">Ваше имя / роль в компании (опционально):</label>
           <input type="text" id="hrLinkDisplayNameInput" class="filter-input" placeholder="Например: Анна, Tech Recruiter" maxlength="100" />
         </div>
@@ -3178,6 +3231,46 @@
             <input type="text" id="hrLinkInviteInput" class="filter-input" placeholder="Вставьте код приглашения" />
           </div>
         </div>
+
+        <div id="hrLinkPaneRegister" class="hr-link-pane" style="display: none;">
+          <div id="hrRegStatusBanner" class="hr-reg-status-banner" style="display: none;"></div>
+          <div class="filter-group">
+            <label class="filter-label" for="hrRegCompanyName">Название компании *:</label>
+            <input type="text" id="hrRegCompanyName" class="filter-input" placeholder="ООО Вектор Тех" maxlength="150" />
+          </div>
+          <div class="filter-group">
+            <label class="filter-label" for="hrRegContactName">Контактное лицо *:</label>
+            <input type="text" id="hrRegContactName" class="filter-input" placeholder="Анна Смирнова" maxlength="100" />
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <div class="filter-group">
+              <label class="filter-label" for="hrRegLogin">Логин для входа *:</label>
+              <input type="text" id="hrRegLogin" class="filter-input" placeholder="vector_hr" maxlength="60" />
+            </div>
+            <div class="filter-group">
+              <label class="filter-label" for="hrRegPassword">Пароль (от 6 симв.) *:</label>
+              <input type="password" id="hrRegPassword" class="filter-input" placeholder="••••••" />
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <div class="filter-group">
+              <label class="filter-label" for="hrRegInn">ИНН:</label>
+              <input type="text" id="hrRegInn" class="filter-input" placeholder="7701234567" maxlength="20" />
+            </div>
+            <div class="filter-group">
+              <label class="filter-label" for="hrRegWebsite">Сайт компании:</label>
+              <input type="url" id="hrRegWebsite" class="filter-input" placeholder="https://company.ru" maxlength="255" />
+            </div>
+          </div>
+          <div class="filter-group">
+            <label class="filter-label" for="hrRegEmail">Email или Telegram:</label>
+            <input type="text" id="hrRegEmail" class="filter-input" placeholder="hr@company.ru" maxlength="120" />
+          </div>
+          <div class="filter-group">
+            <label class="filter-label" for="hrRegDescription">Кого планируете искать:</label>
+            <textarea id="hrRegDescription" class="career-textarea" rows="2" placeholder="Стажёры и джуны Python, Analytics, Design..." maxlength="800"></textarea>
+          </div>
+        </div>
       </div>
       <div class="modal-footer">
         <button type="button" class="btn-primary" id="hrLinkCredsSubmitBtn" style="background:linear-gradient(135deg,#2563EB,#1D4ED8);">
@@ -3185,6 +3278,9 @@
         </button>
         <button type="button" class="btn-primary" id="hrLinkInviteSubmitBtn" style="display:none;background:linear-gradient(135deg,#2563EB,#1D4ED8);">
           🎟 Привязать по инвайту
+        </button>
+        <button type="button" class="btn-primary" id="hrLinkRegisterSubmitBtn" style="display:none;background:linear-gradient(135deg,#2563EB,#1D4ED8);">
+          🚀 Отправить заявку на модерацию
         </button>
       </div>
     </div>
@@ -3303,6 +3399,23 @@
       <div class="modal-footer" style="display:flex;gap:8px;">
         <button type="button" class="btn-primary" id="hrVacFormSubmitBtn" style="flex:1;background:linear-gradient(135deg,#2563EB,#1D4ED8);">🚀 Опубликовать</button>
         <button type="button" class="btn-secondary" id="hrVacFormDraftBtn">Черновик</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- STUDMATCH: HR B2B Billing & Likes Boost Modal -->
+  <div class="modal-overlay" id="hrBillingModal" style="display: none;">
+    <div class="modal-card hr-vac-form-card">
+      <div class="modal-header">
+        <h3 class="modal-title">💳 Тарифы HR и буст лайков</h3>
+        <button type="button" class="modal-close" id="closeHrBillingModalBtn">✕</button>
+      </div>
+      <div class="modal-body" id="hrBillingModalBody">
+        <div style="text-align:center;padding:24px;color:var(--text-muted);">Загрузка тарифов...</div>
+      </div>
+      <div class="modal-footer" style="display:flex;gap:8px;">
+        <button type="button" class="btn-secondary" id="hrBillingManualReqBtn" style="flex:1;">📩 Запрос админу вручную</button>
+        <button type="button" class="btn-secondary" id="hrBillingCloseFooterBtn">Закрыть</button>
       </div>
     </div>
   </div>

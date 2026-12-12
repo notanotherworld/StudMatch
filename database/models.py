@@ -373,6 +373,9 @@ class Profile(Base):
     career_custom_skills: Mapped[Optional[str]] = mapped_column(Text, nullable=True)          # Свободные навыки
     career_portfolio_url: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)   # GitHub / Behance / Резюме
     career_work_format: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)      # Удалённо / Офис / Гибрид
+    career_resume_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)       # MinIO/локальный путь PDF-резюме
+    career_resume_filename: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)  # Оригинальное имя файла
+    career_resume_uploaded_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     career_is_complete: Mapped[bool] = mapped_column(Boolean, default=False)                   # Анкета карьеры заполнена
 
     # Проектная анкета (Проекты и стартапы)
@@ -591,6 +594,8 @@ class Employer(Base):
     website: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
     max_active_vacancies: Mapped[int] = mapped_column(Integer, default=3, server_default="3", nullable=False)
     daily_likes_limit: Mapped[int] = mapped_column(Integer, default=30, server_default="30", nullable=False)
+    bonus_likes_today: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    bonus_likes_date: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
     tariff_name: Mapped[str] = mapped_column(String(30), default="free", server_default="free", nullable=False)
     tariff_until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     logo_url: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
@@ -603,6 +608,7 @@ class Employer(Base):
     invite_tokens: Mapped[List["EmployerInviteToken"]] = relationship(back_populates="employer", cascade="all, delete-orphan")
     vacancies: Mapped[List["Vacancy"]] = relationship(back_populates="employer", cascade="all, delete-orphan")
     vacancy_matches: Mapped[List["VacancyMatch"]] = relationship(back_populates="employer", cascade="all, delete-orphan")
+    payments_b2b: Mapped[List["EmployerPayment"]] = relationship(back_populates="employer", cascade="all, delete-orphan")
 
 
 # ─────────────────────────────────────────────────────────────
@@ -1211,6 +1217,84 @@ class VacancyReport(Base):
     vacancy: Mapped["Vacancy"] = relationship(back_populates="reports")
     reporter: Mapped["User"] = relationship()
     resolver: Mapped[Optional["Admin"]] = relationship()
+
+
+# ─────────────────────────────────────────────────────────────
+# Заявки на саморегистрацию компаний / HR
+# ─────────────────────────────────────────────────────────────
+class EmployerRegistrationRequest(Base):
+    __tablename__ = "employer_registration_requests"
+    __table_args__ = (
+        Index("idx_emp_reg_status_created", "status", "created_at"),
+        Index("idx_emp_reg_login", "desired_login"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    company_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    inn: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    website: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    company_description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    contact_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    contact_email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    tg_contact: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    desired_login: Mapped[str] = mapped_column(String(64), nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    applicant_tg_user_id: Mapped[Optional[int]] = mapped_column(
+        BigInteger, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    source: Mapped[str] = mapped_column(String(20), default="web", server_default="web", nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="pending", server_default="pending", index=True, nullable=False)
+    moderation_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    reviewed_by_admin_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("admins.id", ondelete="SET NULL"), nullable=True
+    )
+    reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_employer_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("employers.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    applicant_user: Mapped[Optional["User"]] = relationship()
+    reviewed_by_admin: Mapped[Optional["Admin"]] = relationship()
+    created_employer: Mapped[Optional["Employer"]] = relationship()
+
+
+# ─────────────────────────────────────────────────────────────
+# B2B-платежи работодателей (ЮКасса)
+# ─────────────────────────────────────────────────────────────
+class EmployerPayment(Base):
+    __tablename__ = "employer_payments"
+    __table_args__ = (
+        Index("idx_emp_pay_employer_created", "employer_id", "created_at"),
+        Index("uq_emp_pay_yk_id", "yookassa_payment_id", unique=True),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    employer_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("employers.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    initiated_by_recruiter_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("employer_recruiters.id", ondelete="SET NULL"), nullable=True
+    )
+    yookassa_payment_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    tariff_code: Mapped[str] = mapped_column(String(50), nullable=False)
+    tariff_type: Mapped[str] = mapped_column(String(20), default="subscription", server_default="subscription", nullable=False)
+    tariff_title: Mapped[str] = mapped_column(String(120), nullable=False)
+    amount_rub: Mapped[float] = mapped_column(Numeric(10, 2), nullable=False)
+    duration_days: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    granted_max_vacancies: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    granted_daily_likes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    granted_bonus_likes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    previous_snapshot_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    status: Mapped[PaymentStatus] = mapped_column(
+        Enum(PaymentStatus), default=PaymentStatus.pending, server_default="pending", nullable=False, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), onupdate=func.now())
+    paid_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    employer: Mapped["Employer"] = relationship(back_populates="payments_b2b")
+    initiated_by_recruiter: Mapped[Optional["EmployerRecruiter"]] = relationship()
 
 
 

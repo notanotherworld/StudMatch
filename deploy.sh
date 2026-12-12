@@ -24,8 +24,8 @@ if [ ! -f .env ]; then
 fi
 
 echo "📁 Подготавливаем папки..."
-mkdir -p web/static/uploads/avatars web/static/uploads/projects backups
-chmod -R 775 web/static/uploads 2>/dev/null || true
+mkdir -p web/static/uploads/avatars web/static/uploads/projects uploads/resumes backups
+chmod -R 775 web/static/uploads uploads/resumes 2>/dev/null || true
 chown -R 1000:1000 backups 2>/dev/null || chmod 775 backups 2>/dev/null || true
 
 # Определяем, нужна ли пересборка образов

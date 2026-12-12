@@ -1,4 +1,5 @@
 """Хэндлеры вакансий (соискатели) и HR-подбора (рекрутеры) в Telegram-боте."""
+import asyncio
 import html
 import logging
 import os
@@ -9,15 +10,19 @@ from aiogram import F, Router
 from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import (
+    BufferedInputFile,
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
     WebAppInfo,
 )
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from bot.config import settings
+from bot.utils.minio_client import get_object_data
 from bot.handlers import browse
 from bot.handlers.browse import (
     DEFAULT_FALLBACK_AVATAR_PATH,
@@ -35,7 +40,7 @@ from bot.keyboards.swipe import (
     vacancy_swipe_keyboard,
 )
 from bot.states.fsm import HRSwipeState, VacancyFilterState, VacancySwipeState
-from database.models import User
+from database.models import Profile, User, UserPrivacy
 from database.vacancy_crud import (
     get_active_recruiters_for_user,
     get_vacancy_by_id,
@@ -390,6 +395,9 @@ def _format_candidate_card_text(
         lines.append("")
         lines.append(f"🎯 {html.escape(str(cand['career_goal']))}")
 
+    if cand.get("has_resume"):
+        lines.append("📄 Резюме: прикреплено (PDF)")
+
     if cand.get("career_portfolio_url"):
         lines.append(f"🔗 Портфолио: {html.escape(str(cand['career_portfolio_url']))}")
 
@@ -578,7 +586,11 @@ async def _send_next_hr_candidate_card(
         chat_id,
         photo_ref,
         caption,
-        hr_candidate_swipe_keyboard(vacancy_id, int(cand["user_id"])),
+        hr_candidate_swipe_keyboard(
+            vacancy_id,
+            int(cand["user_id"]),
+            has_resume=bool(cand.get("has_resume")),
+        ),
     )
 
 
@@ -1451,6 +1463,83 @@ async def msg_hr_invite_note(
 
     await message.answer("💌 <b>Приглашение с сообщением отправлено кандидату!</b>", parse_mode="HTML")
     await _send_next_hr_candidate_card(message.bot, message.chat.id, db, ctx, vac_uuid, state)
+
+
+@router.callback_query(F.data.startswith("hrswipe:resume:"))
+async def cb_hr_candidate_resume(
+    callback: CallbackQuery, user: User, db: AsyncSession
+) -> None:
+    """Отправляет PDF-резюме кандидата HR-рекрутеру по нажатию кнопки в карточке."""
+    parts = callback.data.split(":", 3)
+    if len(parts) < 4:
+        await callback.answer("Некорректный запрос", show_alert=True)
+        return
+    vac_uuid = _parse_uuid(parts[2])
+    try:
+        cand_id = int(parts[3])
+    except ValueError:
+        cand_id = 0
+    if not vac_uuid or not cand_id:
+        await callback.answer("Некорректные данные", show_alert=True)
+        return
+
+    vacancy = await get_vacancy_by_id(db, vac_uuid)
+    if not vacancy:
+        await callback.answer("Вакансия не найдена", show_alert=True)
+        return
+
+    try:
+        await resolve_hr_context(db, user_id=user.id, requested_employer_id=vacancy.employer_id)
+    except VacancyDomainError as exc:
+        await callback.answer(exc.message, show_alert=True)
+        return
+
+    res = await db.execute(
+        select(Profile, User, UserPrivacy)
+        .join(User, Profile.user_id == User.id)
+        .outerjoin(UserPrivacy, UserPrivacy.user_id == User.id)
+        .where(Profile.user_id == cand_id)
+    )
+    row = res.first()
+    if not row:
+        await callback.answer("Кандидат не найден", show_alert=True)
+        return
+    prof, target_user, priv = row
+    if not target_user.is_active or not prof.is_visible or (priv and priv.allow_employer_access is False):
+        await callback.answer("Анкета скрыта настройками приватности", show_alert=True)
+        return
+    resume_ref = prof.career_resume_url
+    if not resume_ref:
+        await callback.answer("PDF-резюме не прикреплено", show_alert=True)
+        return
+
+    pdf_bytes: Optional[bytes] = None
+    if resume_ref.startswith("local_resume:"):
+        safe_name = os.path.basename(resume_ref.split(":", 1)[1])
+        local_path = os.path.join(os.path.abspath("uploads/resumes"), safe_name)
+        if os.path.exists(local_path):
+            with open(local_path, "rb") as fh:
+                pdf_bytes = fh.read()
+    else:
+        try:
+            pdf_bytes, _ctype = await asyncio.to_thread(get_object_data, resume_ref)
+        except Exception as exc:
+            logger.warning(f"Bot resume MinIO fetch failed for user {cand_id}: {exc}")
+
+    if not pdf_bytes:
+        await callback.answer("Файл резюме временно недоступен", show_alert=True)
+        return
+
+    out_name = os.path.basename(prof.career_resume_filename or "resume.pdf")
+    if not out_name.lower().endswith(".pdf"):
+        out_name += ".pdf"
+
+    await callback.answer("📄 Отправляю PDF...")
+    await callback.message.answer_document(
+        document=BufferedInputFile(pdf_bytes, filename=out_name),
+        caption=f"📄 Резюме кандидата <b>{html.escape(prof.name or 'Студент')}</b>",
+        parse_mode="HTML",
+    )
 
 
 @router.callback_query(F.data.startswith("hrswipe:"))

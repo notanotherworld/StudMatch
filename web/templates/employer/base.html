@@ -597,12 +597,20 @@
         <span class="nav-item-icon">📋</span>
         <span>Воронка найма</span>
       </a>
+      <a href="/employer/analytics" class="nav-item {% if '/employer/analytics' in request.url.path %}active{% endif %}">
+        <span class="nav-item-icon">📈</span>
+        <span>Аналитика воронки</span>
+      </a>
       <a href="/employer/requests" class="nav-item {% if '/employer/requests' in request.url.path %}active{% endif %}">
         <span class="nav-item-icon">📝</span>
         <span>Заявки на подбор</span>
       </a>
 
       <div class="nav-section-title">Кабинет</div>
+      <a href="/employer/billing" class="nav-item {% if '/employer/billing' in request.url.path %}active{% endif %}">
+        <span class="nav-item-icon">💳</span>
+        <span>Тарифы и оплата</span>
+      </a>
       <a href="/employer/settings" class="nav-item {% if '/employer/settings' in request.url.path %}active{% endif %}">
         <span class="nav-item-icon">⚙️</span>
         <span>Настройки компании</span>

@@ -1,0 +1,184 @@
+{% extends "employer/base.html" %}
+{% block title %}Тарифы и оплата — {{ employer.company_name }} | СтудМэч HR{% endblock %}
+{% block page_title %}💳 Тарифы и оплата{% endblock %}
+
+{% block content %}
+<style>
+  .tariff-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 18px;
+    margin-bottom: 28px;
+  }
+  .tariff-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+    padding: 24px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    position: relative;
+  }
+  .tariff-card.featured {
+    border-color: rgba(99, 102, 241, 0.55);
+    box-shadow: 0 10px 30px rgba(99, 102, 241, 0.14);
+  }
+  .tariff-price {
+    font-size: 30px;
+    font-weight: 800;
+    color: var(--text);
+    margin: 12px 0 8px;
+  }
+</style>
+
+{% if success_msg %}
+<div class="card" style="background:var(--success-light);border-color:rgba(16,185,129,0.4);color:var(--success);margin-bottom:18px;">
+  ✅ <strong>{{ success_msg }}</strong>
+</div>
+{% endif %}
+
+{% if error_msg %}
+<div class="card" style="background:var(--danger-light);border-color:rgba(239,68,68,0.4);color:var(--danger);margin-bottom:18px;">
+  ⚠️ <strong>{{ error_msg }}</strong>
+</div>
+{% endif %}
+
+{% if checked_payment %}
+<div class="card" style="background:var(--primary-light);border-color:rgba(99,102,241,0.35);margin-bottom:18px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+  <div>
+    <strong>Платёж «{{ checked_payment.tariff_title }}»</strong> — статус:
+    <span class="badge {% if checked_payment.status == 'succeeded' %}badge-offer{% elif checked_payment.status == 'pending' %}badge-interview{% else %}badge-archived{% endif %}">
+      {{ checked_payment.status }}
+    </span>
+  </div>
+  {% if checked_payment.status == 'pending' %}
+    <a href="/employer/billing?payment_id={{ checked_payment.id }}" class="btn btn-primary btn-sm">🔄 Обновить статус</a>
+  {% endif %}
+</div>
+{% endif %}
+
+<!-- Текущие квоты -->
+<div class="card" style="margin-bottom:24px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:16px;">
+  <div>
+    <div style="font-size:12px;font-weight:700;color:var(--text-muted);text-transform:uppercase;">Текущий план компании</div>
+    <div style="font-size:22px;font-weight:800;margin-top:4px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+      <span>{{ (quota.tariff_name or 'free')|upper }}</span>
+      {% if quota.tariff_until %}
+        <span class="badge badge-screening">действует до {{ quota.tariff_until[:10] }}</span>
+      {% else %}
+        <span class="badge badge-new">бессрочный</span>
+      {% endif %}
+    </div>
+  </div>
+  <div style="display:flex;gap:18px;flex-wrap:wrap;">
+    <div style="background:var(--surface2);padding:12px 18px;border-radius:var(--radius-md);border:1px solid var(--border);">
+      <div style="font-size:11px;color:var(--text-muted);font-weight:700;">Активные вакансии</div>
+      <div style="font-size:20px;font-weight:800;">{{ quota.used }} / {{ quota.limit }}</div>
+    </div>
+    <div style="background:var(--surface2);padding:12px 18px;border-radius:var(--radius-md);border:1px solid var(--border);">
+      <div style="font-size:11px;color:var(--text-muted);font-weight:700;">Лайки HR сегодня</div>
+      <div style="font-size:20px;font-weight:800;">
+        {{ likes_quota.remaining }} / {{ likes_quota.limit }}
+        {% if likes_quota.bonus_likes_today %}
+          <span style="font-size:12px;color:var(--success);">(+{{ likes_quota.bonus_likes_today }} буст)</span>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Сетка тарифов -->
+<div class="tariff-grid">
+  {% for t in tariffs %}
+  <div class="tariff-card {% if t.tariff_name == 'pro' %}featured{% endif %}">
+    <div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+        <span style="font-size:28px;">{{ t.emoji or '💼' }}</span>
+        {% if t.tariff_type == 'likes_boost' %}
+          <span class="badge badge-interview">Разовый буст</span>
+        {% elif t.tariff_type == 'subscription' %}
+          <span class="badge badge-new">{{ t.duration_days or 30 }} дней</span>
+        {% else %}
+          <span class="badge badge-archived">Базовый</span>
+        {% endif %}
+      </div>
+      <h3 style="font-size:18px;font-weight:800;margin-top:10px;">{{ t.name }}</h3>
+      <div class="tariff-price">
+        {% if t.price > 0 %}{{ t.price }} ₽{% else %}Бесплатно{% endif %}
+      </div>
+      <p style="font-size:13px;color:var(--text-secondary);line-height:1.5;margin-bottom:14px;">
+        {{ t.description }}
+      </p>
+      <ul style="list-style:none;font-size:13px;color:var(--text);display:flex;flex-direction:column;gap:6px;margin-bottom:18px;">
+        {% if t.tariff_type == 'likes_boost' %}
+          <li>⚡ <strong>+{{ t.bonus_likes }}</strong> лайков HR до конца дня (МСК)</li>
+        {% else %}
+          <li>💼 До <strong>{{ t.max_active_vacancies }}</strong> активных вакансий</li>
+          <li>❤️ До <strong>{{ t.daily_likes_limit }}</strong> исходящих лайков в сутки</li>
+        {% endif %}
+      </ul>
+    </div>
+
+    <div>
+      {% if t.price > 0 %}
+      <form method="POST" action="/employer/billing/checkout" style="margin:0;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="tariff_code" value="{{ t.code }}">
+        <button type="submit" class="btn {% if t.tariff_name == 'pro' %}btn-primary{% else %}btn-secondary{% endif %}" style="width:100%;">
+          💳 Оплатить через ЮКассу
+        </button>
+      </form>
+      {% else %}
+      <button type="button" class="btn btn-outline" style="width:100%;" disabled>Включено по умолчанию</button>
+      {% endif %}
+    </div>
+  </div>
+  {% endfor %}
+</div>
+
+<!-- История оплат -->
+<div class="card">
+  <h3 style="font-size:16px;font-weight:800;margin-bottom:14px;">🧾 История оплат компании</h3>
+  {% if payments %}
+  <div style="overflow-x:auto;">
+    <table style="width:100%;border-collapse:collapse;font-size:13px;">
+      <thead>
+        <tr style="border-bottom:1px solid var(--border);color:var(--text-muted);text-align:left;">
+          <th style="padding:10px 8px;">Дата</th>
+          <th style="padding:10px 8px;">Тариф / Услуга</th>
+          <th style="padding:10px 8px;">Сумма</th>
+          <th style="padding:10px 8px;">Статус</th>
+          <th style="padding:10px 8px;">Действие</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for p in payments %}
+        <tr style="border-bottom:1px solid var(--border-light);">
+          <td style="padding:10px 8px;">{{ p.created_at.strftime('%d.%m.%Y %H:%M') if p.created_at else '—' }}</td>
+          <td style="padding:10px 8px;font-weight:700;">{{ p.tariff_title }}</td>
+          <td style="padding:10px 8px;">{{ "%.0f"|format(p.amount_rub or 0) }} ₽</td>
+          <td style="padding:10px 8px;">
+            {% set st = p.status.value if p.status.value is defined else p.status %}
+            <span class="badge {% if st == 'succeeded' %}badge-offer{% elif st == 'pending' %}badge-interview{% else %}badge-archived{% endif %}">
+              {{ st }}
+            </span>
+          </td>
+          <td style="padding:10px 8px;">
+            {% set st = p.status.value if p.status.value is defined else p.status %}
+            {% if st == 'pending' %}
+              <a href="/employer/billing?payment_id={{ p.id }}" class="btn btn-outline btn-sm">Проверить</a>
+            {% else %}
+              <span style="color:var(--text-muted);">—</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div style="color:var(--text-muted);font-size:13px;padding:12px 0;">Пока нет совершённых платежей.</div>
+  {% endif %}
+</div>
+{% endblock %}

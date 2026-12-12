@@ -1,0 +1,169 @@
+{% extends "employer/base.html" %}
+{% block title %}Регистрация компании — СтудМэч HR{% endblock %}
+
+{% block content %}
+<style>
+  .sidebar, .topbar { display: none !important; }
+  .main-wrapper { margin-left: 0 !important; width: 100% !important; }
+
+  .register-wrapper {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: calc(100vh - 60px);
+    padding: 28px 16px;
+  }
+
+  .register-box {
+    width: 100%;
+    max-width: 580px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+    padding: 36px 32px;
+    box-shadow: var(--shadow-lg);
+  }
+
+  .register-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+  }
+
+  .form-group { margin-bottom: 14px; }
+  .form-label {
+    display: block;
+    font-size: 12px;
+    font-weight: 700;
+    margin-bottom: 6px;
+    color: var(--text-secondary);
+  }
+  .form-input {
+    width: 100%;
+    padding: 11px 14px;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    color: var(--text);
+    font-size: 14px;
+    font-family: inherit;
+    outline: none;
+  }
+  .form-input:focus {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px var(--primary-light);
+  }
+
+  .alert-box {
+    padding: 14px 16px;
+    border-radius: var(--radius-md);
+    font-size: 13px;
+    font-weight: 600;
+    margin-bottom: 18px;
+    line-height: 1.5;
+  }
+  .alert-error { background: var(--danger-light); border: 1px solid rgba(239,68,68,0.3); color: var(--danger); }
+  .alert-success { background: var(--success-light); border: 1px solid rgba(16,185,129,0.35); color: var(--success); }
+
+  @media (max-width: 640px) {
+    .register-grid { grid-template-columns: 1fr; }
+    .register-box { padding: 24px 18px; }
+  }
+</style>
+
+<div class="register-wrapper">
+  <div class="register-box">
+    <div style="text-align:center;margin-bottom:24px;">
+      <div style="width:56px;height:56px;border-radius:16px;background:var(--accent-gradient);display:flex;align-items:center;justify-content:center;font-size:26px;margin:0 auto 12px;">🏢</div>
+      <h1 style="font-size:22px;font-weight:800;letter-spacing:-0.3px;">Регистрация компании в СтудМэч HR</h1>
+      <p style="font-size:13px;color:var(--text-secondary);margin-top:4px;">
+        Оставьте заявку — после быстрой проверки модератором вы получите доступ к вакансиям, свайпам кандидатов и Канбану.
+      </p>
+    </div>
+
+    {% if error %}
+      <div class="alert-box alert-error">⚠️ {{ error }}</div>
+    {% endif %}
+
+    {% if success %}
+      <div class="alert-box alert-success">
+        ✅ <strong>Заявка успешно отправлена!</strong><br>
+        Компания <strong>{{ registration.company_name }}</strong> (логин <code>{{ registration.desired_login }}</code>) передана на модерацию администратору. После одобрения вы сможете войти по логину и паролю.
+      </div>
+      <div style="display:flex;gap:10px;justify-content:center;margin-top:18px;flex-wrap:wrap;">
+        <a href="/employer/login" class="btn btn-primary">Войти в кабинет HR →</a>
+        <a href="/" class="btn btn-secondary">На главную</a>
+      </div>
+    {% else %}
+      <form method="POST" action="/employer/register">
+        <div class="register-grid">
+          <div class="form-group">
+            <label class="form-label">Название компании *</label>
+            <input type="text" name="company_name" value="{{ form.company_name or '' }}" placeholder="ООО Технологии" required class="form-input">
+          </div>
+          <div class="form-group">
+            <label class="form-label">ИНН (необязательно)</label>
+            <input type="text" name="inn" value="{{ form.inn or '' }}" placeholder="7700000000" class="form-input">
+          </div>
+        </div>
+
+        <div class="register-grid">
+          <div class="form-group">
+            <label class="form-label">Имя контактного HR *</label>
+            <input type="text" name="contact_name" value="{{ form.contact_name or '' }}" placeholder="Анна Смирнова" required class="form-input">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Корпоративный Email</label>
+            <input type="email" name="contact_email" value="{{ form.contact_email or '' }}" placeholder="hr@company.ru" class="form-input">
+          </div>
+        </div>
+
+        <div class="register-grid">
+          <div class="form-group">
+            <label class="form-label">Telegram для связи</label>
+            <input type="text" name="tg_contact" value="{{ form.tg_contact or '' }}" placeholder="@hr_company" class="form-input">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Сайт компании</label>
+            <input type="text" name="website" value="{{ form.website or '' }}" placeholder="https://company.ru" class="form-input">
+          </div>
+        </div>
+
+        <div class="register-grid">
+          <div class="form-group">
+            <label class="form-label">Логин для входа *</label>
+            <input type="text" name="desired_login" value="{{ form.desired_login or '' }}" placeholder="company_hr" required pattern="[A-Za-z0-9_.\-]{3,64}" class="form-input">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Пароль * (мин. 8 симв., буква + цифра)</label>
+            <input type="password" name="password" placeholder="••••••••" required class="form-input">
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">О компании и кого ищете</label>
+          <textarea name="company_description" rows="3" class="form-input" placeholder="Стажировки и junior-позиции для студентов IT, дизайна, аналитики...">{{ form.company_description or '' }}</textarea>
+        </div>
+
+        <label style="display:flex;align-items:flex-start;gap:8px;font-size:12px;color:var(--text-secondary);margin-bottom:16px;cursor:pointer;">
+          <input type="checkbox" name="agree_terms" value="1" required style="margin-top:2px;">
+          <span>
+            Я принимаю <a href="/terms" target="_blank" style="color:var(--primary);">Условия использования</a>,
+            <a href="/offer" target="_blank" style="color:var(--primary);">Публичную оферту</a> и
+            <a href="/privacy" target="_blank" style="color:var(--primary);">Политику конфиденциальности</a>.
+          </span>
+        </label>
+
+        <button type="submit" class="btn btn-primary btn-lg" style="width:100%;">
+          🚀 Отправить заявку на регистрацию
+        </button>
+      </form>
+
+      <div style="margin-top:18px;text-align:center;font-size:13px;color:var(--text-secondary);">
+        Уже есть аккаунт компании? <a href="/employer/login" style="color:var(--primary);font-weight:700;text-decoration:none;">Войти в кабинет →</a>
+      </div>
+    {% endif %}
+  </div>
+</div>
+{% include "partials/cookie_consent.html" %}
+{% endblock %}

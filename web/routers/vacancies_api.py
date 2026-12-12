@@ -2,16 +2,22 @@
 Единый REST + WebSocket API роутер для двустороннего мэтчинга «Вакансии (HR) ↔ Соискатели».
 Тонкий адаптер поверх services/vacancy_matching.py, database/vacancy_crud.py и web/services/vacancy_ws.py.
 """
+import asyncio
 import logging
+import os
+import re
 import uuid
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+import aiofiles
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, WebSocket
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.crud import get_user, update_user_last_active
+from database.models import Admin, EmployerProfileAccess, VacancyMatch
 from database.vacancy_crud import (
     delete_vacancy_row,
     get_recruiter_link,
@@ -20,6 +26,18 @@ from database.vacancy_crud import (
     get_vacancy_match_by_id,
     get_vacancy_stats_map,
     list_employer_vacancies,
+)
+from services.hr_billing import (
+    check_hr_payment_status,
+    create_hr_payment,
+    get_purchasable_hr_tariffs,
+    list_employer_payments,
+    _serialize_hr_payment,
+)
+from services.hr_registration import (
+    get_latest_registration_for_tg_user,
+    serialize_registration_request,
+    submit_employer_registration,
 )
 from services.vacancy_matching import (
     ForbiddenError,
@@ -31,6 +49,7 @@ from services.vacancy_matching import (
     create_vacancy,
     delete_vacancy,
     get_candidates_feed_for_vacancy,
+    get_employer_funnel_analytics,
     get_employer_vacancy_quota_status,
     get_hr_daily_likes_status,
     get_hr_profiles_for_user,
@@ -369,6 +388,29 @@ class ChatMessageCreateBody(BaseModel):
 
 class MatchStageBody(BaseModel):
     status: str
+    notify_student: bool = False
+    notify_message: Optional[str] = None
+
+
+class HRRegisterBody(BaseModel):
+    company_name: str
+    contact_name: str
+    desired_login: str
+    password: str
+    inn: Optional[str] = None
+    website: Optional[str] = None
+    company_description: Optional[str] = None
+    contact_email: Optional[str] = None
+    tg_contact: Optional[str] = None
+
+
+class HRCheckoutBody(BaseModel):
+    tariff_code: str
+    return_url: Optional[str] = None
+
+
+class HRCheckPaymentBody(BaseModel):
+    payment_id: str
 
 
 # ─────────────────────────────────────────────────────────────
@@ -1076,6 +1118,8 @@ async def update_vacancy_match_stage_endpoint(
             match_uuid,
             actor_employer_id,
             payload.status,
+            notify_student=bool(payload.notify_student),
+            notify_message=payload.notify_message,
         )
     except VacancyDomainError as exc:
         return _domain_error_response(exc)
@@ -1088,6 +1132,8 @@ async def update_vacancy_match_stage_endpoint(
             "match_id": res["match_id"],
             "kanban_status": res["kanban_status"],
             "access_id": res["access_id"],
+            "notified": res.get("notified", False),
+            "notified_student": res.get("notified", False),
             "system_message": sys_msg,
         },
     )
@@ -1101,6 +1147,8 @@ async def update_vacancy_match_stage_endpoint(
         "match_id": res["match_id"],
         "kanban_status": res["kanban_status"],
         "access_id": res["access_id"],
+        "notified": res.get("notified", False),
+        "notified_student": res.get("notified", False),
         "system_message": sys_msg,
     }
 
@@ -1108,3 +1156,293 @@ async def update_vacancy_match_stage_endpoint(
 @router.websocket("/api/ws/vacancy-chat/{match_id}")
 async def ws_vacancy_chat(websocket: WebSocket, match_id: str):
     await vacancy_chat_websocket_endpoint(websocket, match_id)
+
+
+# ─────────────────────────────────────────────────────────────
+# 5. Защищённый прокси PDF-резюме студента
+# ─────────────────────────────────────────────────────────────
+_PRIVATE_RESUME_DIR = os.path.abspath("uploads/resumes")
+
+
+async def _read_resume_bytes(resume_ref: str) -> bytes:
+    if resume_ref.startswith("local_resume:"):
+        fname = os.path.basename(resume_ref.split("local_resume:", 1)[1])
+        local_path = os.path.abspath(os.path.join(_PRIVATE_RESUME_DIR, fname))
+        if not local_path.startswith(_PRIVATE_RESUME_DIR + os.sep) or not os.path.exists(local_path):
+            raise HTTPException(status_code=404, detail="Файл резюме не найден")
+        async with aiofiles.open(local_path, "rb") as f_in:
+            return await f_in.read()
+
+    from bot.utils.minio_client import get_object_data
+
+    try:
+        data, _ = await asyncio.to_thread(get_object_data, resume_ref)
+        return data
+    except Exception as exc:
+        logger.warning(f"Failed reading resume from MinIO ({resume_ref}): {exc}")
+        raise HTTPException(status_code=404, detail="Файл резюме недоступен")
+
+
+@router.get("/api/vacancies/resume/{user_id}")
+async def get_candidate_resume_pdf(
+    user_id: int,
+    request: Request,
+    employer_id: Optional[int] = Query(None),
+    x_employer_id: Optional[int] = Header(None, alias="X-Employer-Id"),
+    authorization: Optional[str] = Header(None),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Отдача PDF-резюме студента с проверкой прав доступа:
+    - сам студент;
+    - администратор (admin_token);
+    - авторизованный HR (employer_token или привязанный рекрутер) при соблюдении приватности.
+    """
+    token = None
+    if authorization and authorization.strip().lower().startswith("bearer "):
+        token = authorization.split(" ", 1)[1].strip()
+    if not token:
+        token = (
+            request.cookies.get("employer_token")
+            or request.cookies.get("student_token")
+            or request.cookies.get("admin_token")
+        )
+    if not token:
+        raise HTTPException(status_code=401, detail="Требуется авторизация")
+
+    payload = decode_token(token)
+    if not payload:
+        raise HTTPException(status_code=401, detail="Неверный или истёкший токен")
+
+    is_owner_student = False
+    is_admin = False
+    hr_employer_id: Optional[int] = None
+
+    if "admin_id" in payload:
+        try:
+            adm_id = int(payload["admin_id"])
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=401, detail="Неверный токен")
+        if await is_token_revoked(payload, "admin", adm_id):
+            raise HTTPException(status_code=401, detail="Сессия администратора отозвана")
+        adm = await db.scalar(select(Admin).where(Admin.id == adm_id, Admin.is_active == True))
+        if not adm:
+            raise HTTPException(status_code=401, detail="Администратор не найден")
+        is_admin = True
+    elif "employer_id" in payload:
+        try:
+            emp_id = int(payload["employer_id"])
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=401, detail="Неверный токен")
+        if await is_token_revoked(payload, "employer", emp_id):
+            raise HTTPException(status_code=401, detail="Сессия работодателя отозвана")
+        try:
+            ctx = await resolve_hr_context(db, employer_id=emp_id)
+        except VacancyDomainError as exc:
+            return _domain_error_response(exc)
+        hr_employer_id = ctx.employer.id
+    elif "user_id" in payload:
+        try:
+            uid = int(payload["user_id"])
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=401, detail="Неверный токен")
+        actor = await get_user(db, uid)
+        if not actor or not actor.is_active:
+            raise HTTPException(status_code=401, detail="Пользователь заблокирован или не найден")
+        if uid == user_id:
+            is_owner_student = True
+        else:
+            req_emp_id = x_employer_id if x_employer_id is not None else employer_id
+            try:
+                ctx = await resolve_hr_context(db, user_id=uid, requested_employer_id=req_emp_id)
+            except VacancyDomainError:
+                raise HTTPException(status_code=403, detail="Доступ к резюме запрещён")
+            hr_employer_id = ctx.employer.id
+    else:
+        raise HTTPException(status_code=401, detail="Неверный токен")
+
+    target_user = await get_user(db, user_id)
+    if not target_user or not target_user.profile or not target_user.profile.career_resume_url:
+        raise HTTPException(status_code=404, detail="Резюме не найдено")
+
+    prof = target_user.profile
+    priv = target_user.privacy
+
+    if not is_owner_student and not is_admin:
+        if not target_user.is_active or not prof.is_visible:
+            raise HTTPException(status_code=403, detail="Анкета кандидата скрыта")
+        if priv and priv.allow_employer_access is False:
+            raise HTTPException(status_code=403, detail="Кандидат запретил доступ работодателям")
+        if not prof.career_is_complete and hr_employer_id is not None:
+            has_rel = await db.scalar(
+                select(VacancyMatch.id).where(
+                    VacancyMatch.employer_id == hr_employer_id,
+                    VacancyMatch.candidate_user_id == user_id,
+                )
+            )
+            if has_rel is None:
+                has_rel = await db.scalar(
+                    select(EmployerProfileAccess.id).where(
+                        EmployerProfileAccess.employer_id == hr_employer_id,
+                        EmployerProfileAccess.profile_id == prof.id,
+                    )
+                )
+            if has_rel is None:
+                raise HTTPException(status_code=403, detail="Карьерная анкета кандидата не завершена")
+
+    pdf_bytes = await _read_resume_bytes(prof.career_resume_url)
+    safe_fname = re.sub(r'[^A-Za-z0-9._-]+', '_', prof.career_resume_filename or f"resume_{user_id}.pdf").strip("._")
+    if not safe_fname.lower().endswith(".pdf"):
+        safe_fname = f"{safe_fname or 'resume'}.pdf"
+
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'inline; filename="{safe_fname}"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
+# ─────────────────────────────────────────────────────────────
+# 6. Саморегистрация компаний / HR из Mini App
+# ─────────────────────────────────────────────────────────────
+@router.get("/api/webapp/hr/register/status")
+async def webapp_hr_register_status(
+    student=Depends(get_current_student),
+    db: AsyncSession = Depends(get_db),
+):
+    reg = await get_latest_registration_for_tg_user(db, student.id)
+    return {
+        "status": "ok",
+        "registration": serialize_registration_request(reg) if reg else None,
+    }
+
+
+@router.post("/api/webapp/hr/register")
+async def webapp_hr_register(
+    payload: HRRegisterBody,
+    student=Depends(get_current_student),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        reg = await submit_employer_registration(
+            db,
+            company_name=payload.company_name,
+            contact_name=payload.contact_name,
+            desired_login=payload.desired_login,
+            password=payload.password,
+            inn=payload.inn,
+            website=payload.website,
+            company_description=payload.company_description,
+            contact_email=payload.contact_email,
+            tg_contact=payload.tg_contact or student.tg_username,
+            applicant_tg_user_id=student.id,
+            source="webapp",
+        )
+    except VacancyDomainError as exc:
+        return _domain_error_response(exc)
+    return {"status": "ok", "registration": serialize_registration_request(reg)}
+
+
+# ─────────────────────────────────────────────────────────────
+# 7. Аналитика воронки и биллинг HR (ЮКасса)
+# ─────────────────────────────────────────────────────────────
+@router.get("/api/hr/analytics")
+async def hr_analytics_endpoint(
+    days: int = Query(30),
+    vacancy_id: Optional[str] = Query(None),
+    auth: _HRAuthParams = Depends(),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        ctx = await _resolve_hr_context_or_raise(
+            auth.request, auth.authorization, auth.x_employer_id, auth.employer_id, db
+        )
+        vac_uuid = _parse_uuid(vacancy_id, "ID вакансии") if vacancy_id else None
+        analytics = await get_employer_funnel_analytics(
+            db, ctx.employer.id, days=days, vacancy_id=vac_uuid
+        )
+    except VacancyDomainError as exc:
+        return _domain_error_response(exc)
+    return {"status": "ok", **analytics}
+
+
+@router.get("/api/hr/billing/tariffs")
+async def hr_billing_tariffs(
+    auth: _HRAuthParams = Depends(),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        ctx = await _resolve_hr_context_or_raise(
+            auth.request, auth.authorization, auth.x_employer_id, auth.employer_id, db
+        )
+        tariffs = await get_purchasable_hr_tariffs()
+        quota = await get_employer_vacancy_quota_status(db, ctx.employer)
+        daily_likes = await get_hr_daily_likes_status(db, ctx.employer)
+        payments = await list_employer_payments(db, ctx.employer.id, limit=20)
+    except VacancyDomainError as exc:
+        return _domain_error_response(exc)
+    return {
+        "status": "ok",
+        "tariffs": tariffs,
+        "quota": quota,
+        "daily_likes": daily_likes,
+        "payments": [_serialize_hr_payment(p) for p in payments],
+    }
+
+
+@router.post("/api/hr/billing/checkout")
+async def hr_billing_checkout(
+    payload: HRCheckoutBody,
+    auth: _HRAuthParams = Depends(),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        ctx = await _resolve_hr_context_or_raise(
+            auth.request, auth.authorization, auth.x_employer_id, auth.employer_id, db
+        )
+        res = await create_hr_payment(
+            db,
+            employer=ctx.employer,
+            tariff_code=payload.tariff_code,
+            return_url=payload.return_url,
+            recruiter_id=ctx.recruiter.id if ctx.recruiter else None,
+        )
+        quota = await get_employer_vacancy_quota_status(db, ctx.employer)
+        daily_likes = await get_hr_daily_likes_status(db, ctx.employer)
+    except VacancyDomainError as exc:
+        return _domain_error_response(exc)
+    return {
+        **res,
+        "quota": quota,
+        "daily_likes": daily_likes,
+    }
+
+
+@router.post("/api/hr/billing/check-status")
+async def hr_billing_check_status(
+    payload: HRCheckPaymentBody,
+    auth: _HRAuthParams = Depends(),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        ctx = await _resolve_hr_context_or_raise(
+            auth.request, auth.authorization, auth.x_employer_id, auth.employer_id, db
+        )
+        pay_uuid = _parse_uuid(payload.payment_id, "ID платежа")
+        pay_data = await check_hr_payment_status(
+            db, employer_id=ctx.employer.id, payment_id=pay_uuid
+        )
+        quota = await get_employer_vacancy_quota_status(db, ctx.employer)
+        daily_likes = await get_hr_daily_likes_status(db, ctx.employer)
+    except VacancyDomainError as exc:
+        return _domain_error_response(exc)
+    return {
+        "status": "ok",
+        "payment": pay_data,
+        "quota": quota,
+        "daily_likes": daily_likes,
+    }

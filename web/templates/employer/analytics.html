@@ -1,0 +1,152 @@
+{% extends "employer/base.html" %}
+{% block title %}Аналитика воронки — {{ employer.company_name }} | СтудМэч HR{% endblock %}
+{% block page_title %}📈 Аналитика воронки найма{% endblock %}
+
+{% block content %}
+<style>
+  .kpi-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 14px;
+    margin-bottom: 24px;
+  }
+  .kpi-mini {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 18px;
+  }
+  .kpi-mini-val { font-size: 26px; font-weight: 800; margin-top: 6px; }
+  .kpi-mini-lbl { font-size: 12px; color: var(--text-muted); font-weight: 700; }
+  .funnel-bar-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 10px;
+  }
+  .funnel-bar-track {
+    flex: 1;
+    height: 12px;
+    background: var(--surface2);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .funnel-bar-fill {
+    height: 100%;
+    background: var(--accent-gradient);
+    border-radius: 999px;
+  }
+</style>
+
+<!-- Фильтры периода и вакансии -->
+<div class="card" style="margin-bottom:20px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;">
+  <form method="GET" action="/employer/analytics" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+    <select name="days" onchange="this.form.submit()" class="btn btn-secondary btn-sm">
+      <option value="7" {% if selected_days == 7 %}selected{% endif %}>За 7 дней</option>
+      <option value="30" {% if selected_days == 30 %}selected{% endif %}>За 30 дней</option>
+      <option value="90" {% if selected_days == 90 %}selected{% endif %}>За 90 дней</option>
+    </select>
+    <select name="vacancy_id" onchange="this.form.submit()" class="btn btn-secondary btn-sm">
+      <option value="">Все вакансии компании</option>
+      {% for v in vacancies %}
+        <option value="{{ v.id }}" {% if selected_vacancy_id == (v.id|string) %}selected{% endif %}>{{ v.title }}</option>
+      {% endfor %}
+    </select>
+  </form>
+  <a href="/employer/analytics/export/csv?days={{ selected_days }}&vacancy_id={{ selected_vacancy_id }}" class="btn btn-outline btn-sm">
+    ⬇️ Экспорт CSV
+  </a>
+</div>
+
+{% set s = analytics.summary %}
+<div class="kpi-row">
+  <div class="kpi-mini">
+    <div class="kpi-mini-lbl">Отклики студентов</div>
+    <div class="kpi-mini-val" style="color:var(--info);">{{ s.candidate_likes }}</div>
+  </div>
+  <div class="kpi-mini">
+    <div class="kpi-mini-lbl">Лайки HR</div>
+    <div class="kpi-mini-val" style="color:var(--primary);">{{ s.hr_likes }}</div>
+  </div>
+  <div class="kpi-mini">
+    <div class="kpi-mini-lbl">Мэтчи</div>
+    <div class="kpi-mini-val" style="color:var(--success);">{{ s.matches_count }}</div>
+    <div style="font-size:11px;color:var(--text-muted);margin-top:4px;">Match Rate: {{ s.match_rate_pct }}%</div>
+  </div>
+  <div class="kpi-mini">
+    <div class="kpi-mini-lbl">Интервью / Офферы / Найм</div>
+    <div class="kpi-mini-val">{{ s.stages.interview + s.stages.offer + s.stages.hired }} / {{ s.stages.offer + s.stages.hired }} / {{ s.stages.hired }}</div>
+    <div style="font-size:11px;color:var(--text-muted);margin-top:4px;">Найм от мэтчей: {{ s.hire_rate_pct }}%</div>
+  </div>
+  <div class="kpi-mini">
+    <div class="kpi-mini-lbl">Медиана до мэтча</div>
+    <div class="kpi-mini-val">{% if s.median_match_hours is not none %}{{ s.median_match_hours }} ч{% else %}—{% endif %}</div>
+    <div style="font-size:11px;color:var(--text-muted);margin-top:4px;">Раскрыто TG: {{ s.tg_unlocked_count }}</div>
+  </div>
+</div>
+
+<!-- Визуальная воронка -->
+<div class="card" style="margin-bottom:24px;">
+  <h3 style="font-size:16px;font-weight:800;margin-bottom:16px;">🔻 Конверсионная воронка ({{ selected_days }} дн.)</h3>
+  {% set max_step = [s.candidate_likes, s.hr_likes, s.matches_count, 1]|max %}
+  {% for label, val in [
+    ('Отклики студентов', s.candidate_likes),
+    ('Исходящие лайки HR', s.hr_likes),
+    ('Взаимные мэтчи', s.matches_count),
+    ('Скрининг', s.stages.screening),
+    ('Собеседования', s.stages.interview + s.stages.offer + s.stages.hired),
+    ('Офферы', s.stages.offer + s.stages.hired),
+    ('Нанято', s.stages.hired),
+  ] %}
+    {% set pct = ((val / max_step) * 100)|int if max_step else 0 %}
+    <div class="funnel-bar-row">
+      <div style="width:170px;font-size:13px;font-weight:700;">{{ label }}</div>
+      <div class="funnel-bar-track"><div class="funnel-bar-fill" style="width:{{ [100, pct]|min }}%;"></div></div>
+      <div style="width:50px;text-align:right;font-weight:800;font-size:13px;">{{ val }}</div>
+    </div>
+  {% endfor %}
+</div>
+
+<!-- Таблица по вакансиям -->
+<div class="card">
+  <h3 style="font-size:16px;font-weight:800;margin-bottom:14px;">💼 Конверсия по каждой вакансии</h3>
+  {% if analytics.per_vacancy %}
+  <div style="overflow-x:auto;">
+    <table style="width:100%;border-collapse:collapse;font-size:13px;">
+      <thead>
+        <tr style="border-bottom:1px solid var(--border);color:var(--text-muted);text-align:left;">
+          <th style="padding:10px 8px;">Вакансия</th>
+          <th style="padding:10px 8px;">Статус</th>
+          <th style="padding:10px 8px;">Отклики</th>
+          <th style="padding:10px 8px;">Лайки HR</th>
+          <th style="padding:10px 8px;">Мэтчи</th>
+          <th style="padding:10px 8px;">Match %</th>
+          <th style="padding:10px 8px;">TG</th>
+          <th style="padding:10px 8px;">Интервью+</th>
+          <th style="padding:10px 8px;">Оффер+</th>
+          <th style="padding:10px 8px;">Нанято</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in analytics.per_vacancy %}
+        <tr style="border-bottom:1px solid var(--border-light);">
+          <td style="padding:10px 8px;font-weight:700;">{{ row.title }}</td>
+          <td style="padding:10px 8px;"><span class="badge badge-new">{{ row.status }}</span></td>
+          <td style="padding:10px 8px;">{{ row.candidate_likes }}</td>
+          <td style="padding:10px 8px;">{{ row.hr_likes }}</td>
+          <td style="padding:10px 8px;font-weight:800;color:var(--success);">{{ row.matches_count }}</td>
+          <td style="padding:10px 8px;">{{ row.match_rate_pct }}%</td>
+          <td style="padding:10px 8px;">{{ row.tg_unlocked_count }}</td>
+          <td style="padding:10px 8px;">{{ row.interview_count }}</td>
+          <td style="padding:10px 8px;">{{ row.offer_count }}</td>
+          <td style="padding:10px 8px;font-weight:800;">{{ row.hired_count }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div style="color:var(--text-muted);font-size:13px;">Нет вакансий за выбранный период.</div>
+  {% endif %}
+</div>
+{% endblock %}

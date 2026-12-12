@@ -142,6 +142,76 @@
   </div>
 </form>
 
+<!-- B2B HR Тарифы и бусты -->
+{% if hr_catalog %}
+<div style="margin-top:36px;">
+  <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:16px;">
+    <div>
+      <h2 style="font-size:20px;font-weight:800;">👔 B2B Тарифы работодателей и бусты лайков</h2>
+      <p style="font-size:13px;color:var(--muted);margin-top:2px;">Покупок: <b>{{ hr_total_count }}</b> · Выручка B2B: <b>{{ "%.0f"|format(hr_total_revenue) }} ₽</b></p>
+    </div>
+  </div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fill, minmax(340px, 1fr));gap:16px;">
+    {% for ht in hr_catalog %}
+    <div class="card" style="{% if not ht.is_active %}opacity:0.65;{% endif %}">
+      <form method="POST" action="/admin/tariffs/hr/save">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="code" value="{{ ht.code }}">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <div>
+            <span style="font-size:20px;">{{ ht.emoji }}</span>
+            <strong style="font-size:15px;">{{ ht.name }}</strong>
+            <div class="mono" style="font-size:11px;color:var(--muted);">{{ ht.code }}</div>
+          </div>
+          <span class="badge {% if ht.is_active %}badge-success{% else %}badge-danger{% endif %}">
+            {{ ht.sales_count }} покупок · {{ "%.0f"|format(ht.sales_revenue) }} ₽
+          </span>
+        </div>
+        <div class="form-group">
+          <label>Название</label>
+          <input type="text" name="name" value="{{ ht.name }}" required>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div class="form-group">
+            <label>Цена (₽)</label>
+            <input type="number" name="price_rub" value="{{ ht.price }}" min="0" required>
+          </div>
+          <div class="form-group">
+            <label>Срок (дней)</label>
+            <input type="number" name="duration_days" value="{{ ht.duration_days }}" min="0" required>
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
+          <div class="form-group">
+            <label>Вакансий</label>
+            <input type="number" name="max_active_vacancies" value="{{ ht.max_active_vacancies }}" min="0" required>
+          </div>
+          <div class="form-group">
+            <label>Лайки/день</label>
+            <input type="number" name="daily_likes_limit" value="{{ ht.daily_likes_limit }}" min="0" required>
+          </div>
+          <div class="form-group">
+            <label>+Бонус лайков</label>
+            <input type="number" name="bonus_likes" value="{{ ht.bonus_likes }}" min="0" required>
+          </div>
+        </div>
+        <div class="form-group">
+          <label>Описание</label>
+          <input type="text" name="description" value="{{ ht.description }}">
+        </div>
+        <div style="display:flex;gap:8px;justify-content:space-between;">
+          <button type="submit" class="btn btn-primary btn-sm">💾 Сохранить</button>
+          <button type="submit" formaction="/admin/tariffs/hr/{{ ht.code }}/toggle" formmethod="POST" class="btn btn-ghost btn-sm">
+            {% if ht.is_active %}⏸ Выключить{% else %}▶️ Включить{% endif %}
+          </button>
+        </div>
+      </form>
+    </div>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+
 <!-- Модальное окно добавления тарифа / услуги -->
 <div id="addTariffModal"
      style="display:none;position:fixed;inset:0;background:#000a;z-index:100;

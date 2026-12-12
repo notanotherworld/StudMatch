@@ -577,6 +577,67 @@ MIGRATION_STATEMENTS = [
     VALUES ('student_daily_vacancy_likes_limit', '10', 'Дневной лимит исходящих откликов студента на вакансии (без Premium)')
     ON CONFLICT (key) DO NOTHING;
     """,
+    # 035_hr_growth_monetization_v2 (PDF-резюме, саморегистрация HR, B2B-биллинг)
+    "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS career_resume_url VARCHAR(500);",
+    "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS career_resume_filename VARCHAR(255);",
+    "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS career_resume_uploaded_at TIMESTAMP WITH TIME ZONE;",
+    "ALTER TABLE employers ADD COLUMN IF NOT EXISTS bonus_likes_today INTEGER NOT NULL DEFAULT 0;",
+    "ALTER TABLE employers ADD COLUMN IF NOT EXISTS bonus_likes_date VARCHAR(10);",
+    """
+    DO $$ BEGIN
+        CREATE TYPE paymentstatus AS ENUM ('pending', 'succeeded', 'canceled', 'refunded');
+    EXCEPTION WHEN duplicate_object THEN null;
+    END $$;
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS employer_registration_requests (
+        id UUID PRIMARY KEY,
+        company_name VARCHAR(200) NOT NULL,
+        inn VARCHAR(20),
+        website VARCHAR(200),
+        company_description TEXT,
+        contact_name VARCHAR(100) NOT NULL,
+        contact_email VARCHAR(255),
+        tg_contact VARCHAR(100),
+        desired_login VARCHAR(64) NOT NULL,
+        password_hash VARCHAR(255) NOT NULL,
+        applicant_tg_user_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
+        source VARCHAR(20) NOT NULL DEFAULT 'web',
+        status VARCHAR(20) NOT NULL DEFAULT 'pending',
+        moderation_note TEXT,
+        reviewed_by_admin_id INTEGER REFERENCES admins(id) ON DELETE SET NULL,
+        reviewed_at TIMESTAMP WITH TIME ZONE,
+        created_employer_id INTEGER REFERENCES employers(id) ON DELETE SET NULL,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT now()
+    );
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_emp_reg_status_created ON employer_registration_requests (status, created_at);",
+    "CREATE INDEX IF NOT EXISTS idx_emp_reg_login ON employer_registration_requests (desired_login);",
+    "CREATE INDEX IF NOT EXISTS idx_emp_reg_applicant_tg ON employer_registration_requests (applicant_tg_user_id);",
+    """
+    CREATE TABLE IF NOT EXISTS employer_payments (
+        id UUID PRIMARY KEY,
+        employer_id INTEGER NOT NULL REFERENCES employers(id) ON DELETE CASCADE,
+        initiated_by_recruiter_id UUID REFERENCES employer_recruiters(id) ON DELETE SET NULL,
+        yookassa_payment_id VARCHAR(100),
+        tariff_code VARCHAR(50) NOT NULL,
+        tariff_type VARCHAR(20) NOT NULL DEFAULT 'subscription',
+        tariff_title VARCHAR(120) NOT NULL,
+        amount_rub NUMERIC(10, 2) NOT NULL,
+        duration_days INTEGER,
+        granted_max_vacancies INTEGER,
+        granted_daily_likes INTEGER,
+        granted_bonus_likes INTEGER,
+        previous_snapshot_json TEXT,
+        status paymentstatus NOT NULL DEFAULT 'pending',
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT now(),
+        updated_at TIMESTAMP WITH TIME ZONE,
+        paid_at TIMESTAMP WITH TIME ZONE
+    );
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_emp_pay_employer_created ON employer_payments (employer_id, created_at);",
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_emp_pay_yk_id ON employer_payments (yookassa_payment_id);",
+    "CREATE INDEX IF NOT EXISTS idx_emp_pay_status ON employer_payments (status);",
 ]
 
 ALEMBIC_SYNC_STATEMENT = """
@@ -584,10 +645,10 @@ ALEMBIC_SYNC_STATEMENT = """
     BEGIN
         IF EXISTS (SELECT FROM information_schema.tables WHERE table_name = 'alembic_version') THEN
             ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(128);
-            UPDATE alembic_version SET version_num = '034_hr_vacancies_matching';
+            UPDATE alembic_version SET version_num = '035_hr_growth_monetization_v2';
         ELSE
             CREATE TABLE alembic_version (version_num VARCHAR(128) NOT NULL, CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num));
-            INSERT INTO alembic_version (version_num) VALUES ('034_hr_vacancies_matching');
+            INSERT INTO alembic_version (version_num) VALUES ('035_hr_growth_monetization_v2');
         END IF;
     END $$;
 """
@@ -695,6 +756,12 @@ async def ensure_database_schema(engine: AsyncEngine) -> None:
                     "CREATE INDEX IF NOT EXISTS idx_vmatch_emp_created ON vacancy_matches (employer_id, created_at);",
                     "CREATE INDEX IF NOT EXISTS idx_vmatch_cand_created ON vacancy_matches (candidate_user_id, created_at);",
                     "CREATE INDEX IF NOT EXISTS idx_vchat_match_created ON vacancy_chat_messages (match_id, created_at);",
+                    "CREATE INDEX IF NOT EXISTS idx_emp_reg_status_created ON employer_registration_requests (status, created_at);",
+                    "CREATE INDEX IF NOT EXISTS idx_emp_reg_login ON employer_registration_requests (desired_login);",
+                    "CREATE INDEX IF NOT EXISTS idx_emp_reg_applicant_tg ON employer_registration_requests (applicant_tg_user_id);",
+                    "CREATE INDEX IF NOT EXISTS idx_emp_pay_employer_created ON employer_payments (employer_id, created_at);",
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_emp_pay_yk_id ON employer_payments (yookassa_payment_id);",
+                    "CREATE INDEX IF NOT EXISTS idx_emp_pay_status ON employer_payments (status);",
                 ]
                 try:
                     sync_conn.exec_driver_sql("DROP INDEX IF EXISTS uq_employer_profile_access_pair;")

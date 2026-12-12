@@ -23,9 +23,15 @@ from database.vacancy_crud import (
     revoke_recruiter_by_id,
 )
 from services.vacancy_matching import (
+    VacancyDomainError,
     get_effective_employer_quotas,
     get_employer_vacancy_quota_status,
     get_hr_daily_likes_status,
+)
+from services.hr_registration import (
+    approve_employer_registration,
+    list_employer_registrations,
+    reject_employer_registration,
 )
 from bot.config import settings as app_settings
 from web.utils.audit import log_admin_action
@@ -55,6 +61,9 @@ async def list_employers(
     )
     requests_list = req_res.scalars().all()
 
+    registrations = await list_employer_registrations(db, limit=100)
+    pending_reg_count = sum(1 for r in registrations if r.status == "pending")
+
     token_str = generate_csrf_token(request.cookies.get("admin_token", ""))
 
     return templates.TemplateResponse(
@@ -64,10 +73,85 @@ async def list_employers(
             "admin": admin,
             "employers": employers,
             "requests_list": requests_list,
+            "registrations": registrations,
+            "pending_reg_count": pending_reg_count,
             "csrf_token": token_str,
             "error_msg": error,
             "success_msg": success,
         },
+    )
+
+
+@router.post("/employers/registrations/{request_id}/approve", dependencies=[Depends(check_csrf)])
+async def approve_registration_route(
+    request_id: str,
+    moderation_note: str = Form(default=""),
+    admin=Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        req_uuid = uuid.UUID(str(request_id).strip())
+    except ValueError:
+        return RedirectResponse(f"/admin/employers?error={quote_plus('Некорректный ID заявки')}", status_code=302)
+
+    try:
+        res = await approve_employer_registration(
+            db,
+            request_id=req_uuid,
+            admin_id=admin.id,
+            moderation_note=moderation_note.strip() or None,
+        )
+    except VacancyDomainError as exc:
+        return RedirectResponse(f"/admin/employers?error={quote_plus(exc.message)}", status_code=302)
+
+    emp = res["employer"]
+    await log_admin_action(
+        db=db,
+        admin=admin,
+        action="approve_employer_registration",
+        target_type="employer_registration",
+        target_id=str(req_uuid),
+        details=f"Одобрена регистрация компании «{emp.company_name}» (employer_id={emp.id}, login={emp.login})",
+    )
+    return RedirectResponse(
+        f"/admin/employers?success={quote_plus(f'Компания «{emp.company_name}» одобрена и активирована')}",
+        status_code=302,
+    )
+
+
+@router.post("/employers/registrations/{request_id}/reject", dependencies=[Depends(check_csrf)])
+async def reject_registration_route(
+    request_id: str,
+    moderation_note: str = Form(default=""),
+    admin=Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        req_uuid = uuid.UUID(str(request_id).strip())
+    except ValueError:
+        return RedirectResponse(f"/admin/employers?error={quote_plus('Некорректный ID заявки')}", status_code=302)
+
+    try:
+        reg = await reject_employer_registration(
+            db,
+            request_id=req_uuid,
+            admin_id=admin.id,
+            moderation_note=moderation_note.strip() or None,
+        )
+    except VacancyDomainError as exc:
+        return RedirectResponse(f"/admin/employers?error={quote_plus(exc.message)}", status_code=302)
+
+    await log_admin_action(
+        db=db,
+        admin=admin,
+        action="reject_employer_registration",
+        target_type="employer_registration",
+        target_id=str(req_uuid),
+        details=f"Отклонена заявка компании «{reg.company_name}»",
+    )
+    return RedirectResponse(
+        f"/admin/employers?success={quote_plus(f'Заявка «{reg.company_name}» отклонена')}",
+        status_code=302,
     )
 
 

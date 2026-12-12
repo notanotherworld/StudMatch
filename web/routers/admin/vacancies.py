@@ -12,7 +12,12 @@ from sqlalchemy.orm import selectinload
 
 from database.models import Employer, ReportStatus, Vacancy, VacancyReport
 from database.vacancy_crud import get_vacancy_stats_map
-from services.vacancy_matching import NotFoundError, ValidationError, moderate_vacancy
+from services.vacancy_matching import (
+    NotFoundError,
+    ValidationError,
+    get_admin_hr_funnel_analytics,
+    moderate_vacancy,
+)
 from web.dependencies import check_csrf, generate_csrf_token, get_current_admin, get_db
 from web.utils.audit import log_admin_action
 
@@ -43,6 +48,7 @@ async def list_vacancies_admin(
     status: str = Query(default="all"),
     q: str = Query(default=""),
     report_status: str = Query(default="pending"),
+    days: int = Query(default=30),
     error: Optional[str] = Query(default=None),
     success: Optional[str] = Query(default=None),
 ):
@@ -115,6 +121,9 @@ async def list_vacancies_admin(
         or 0
     )
 
+    funnel_days = days if days in (7, 30, 90) else 30
+    hr_funnel = await get_admin_hr_funnel_analytics(db, days=funnel_days)
+
     token_str = generate_csrf_token(request.cookies.get("admin_token", ""))
 
     return templates.TemplateResponse(
@@ -130,6 +139,8 @@ async def list_vacancies_admin(
             "reports": reports,
             "current_report_status": clean_rep_status,
             "pending_reports_count": pending_reports_count,
+            "hr_funnel": hr_funnel,
+            "funnel_days": funnel_days,
             "csrf_token": token_str,
             "error_msg": error,
             "success_msg": success,

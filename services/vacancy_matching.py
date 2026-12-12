@@ -518,6 +518,25 @@ async def unlink_recruiter(
 # ─────────────────────────────────────────────────────────────
 # Квоты и тарифы
 # ─────────────────────────────────────────────────────────────
+def _msk_today_str(now_utc: Optional[datetime] = None) -> str:
+    from datetime import timedelta
+
+    now = now_utc or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    return (now + timedelta(hours=3)).strftime("%Y-%m-%d")
+
+
+def _active_bonus_likes(employer: Employer) -> int:
+    bonus = int(getattr(employer, "bonus_likes_today", 0) or 0)
+    bdate = getattr(employer, "bonus_likes_date", None)
+    if bonus <= 0 or not bdate:
+        return 0
+    if str(bdate).strip() != _msk_today_str():
+        return 0
+    return bonus
+
+
 async def get_effective_employer_quotas(employer: Employer) -> Dict[str, Any]:
     default_vacancies = await _safe_int_setting("default_hr_max_active_vacancies", 3)
     default_likes = await _safe_int_setting("default_hr_daily_likes_limit", 30)
@@ -543,9 +562,13 @@ async def get_effective_employer_quotas(employer: Employer) -> Dict[str, Any]:
         )
         effective_tariff = employer.tariff_name or "free"
 
+    bonus_today = _active_bonus_likes(employer)
+
     return {
         "max_active_vacancies": max(0, max_vac),
         "daily_likes_limit": max(0, daily_likes),
+        "bonus_likes_today": bonus_today,
+        "effective_daily_likes_limit": max(0, daily_likes) + bonus_today,
         "tariff_name": effective_tariff,
         "raw_tariff_name": employer.tariff_name or "free",
         "tariff_until": tariff_until.isoformat() if tariff_until else None,
@@ -576,7 +599,15 @@ async def _ensure_employer_loaded(db: AsyncSession, employer: Employer) -> Emplo
     unloaded = state.unloaded
     if any(
         attr in unloaded
-        for attr in ("id", "tariff_until", "max_active_vacancies", "daily_likes_limit", "tariff_name")
+        for attr in (
+            "id",
+            "tariff_until",
+            "max_active_vacancies",
+            "daily_likes_limit",
+            "tariff_name",
+            "bonus_likes_today",
+            "bonus_likes_date",
+        )
     ):
         eid = state.identity[0] if state.identity else employer.id
         reloaded = await get_employer_by_id(db, eid)
@@ -608,10 +639,14 @@ async def get_hr_daily_likes_status(
     employer = await _ensure_employer_loaded(db, employer)
     eff = await get_effective_employer_quotas(employer)
     used = await count_hr_daily_likes(db, employer.id, _today_start_msk_utc())
-    limit = eff["daily_likes_limit"]
+    base_limit = eff["daily_likes_limit"]
+    bonus_today = eff["bonus_likes_today"]
+    limit = base_limit + bonus_today
     return {
         "used": used,
         "limit": limit,
+        "base_limit": base_limit,
+        "bonus_likes_today": bonus_today,
         "remaining": max(0, limit - used),
         "unlimited": False,
         "reset_at": next_msk_reset_utc().isoformat(),
@@ -1135,6 +1170,9 @@ def serialize_candidate_card(
     hide_course = bool(privacy and privacy.hide_course)
     photos_meta = _build_masked_photos(profile, privacy, is_matched=is_matched)
 
+    has_resume = bool(getattr(profile, "career_resume_url", None))
+    resume_filename = getattr(profile, "career_resume_filename", None) if has_resume else None
+
     return {
         "user_id": user.id,
         "profile_id": str(profile.id),
@@ -1147,6 +1185,9 @@ def serialize_candidate_card(
         "career_goal": profile.career_goal or "",
         "career_work_format": profile.career_work_format or "",
         "career_portfolio_url": profile.career_portfolio_url or "",
+        "has_resume": has_resume,
+        "resume_filename": resume_filename,
+        "resume_url": f"/api/vacancies/resume/{user.id}" if has_resume else None,
         "skills": cand_skills,
         "matching_skills": matching_skills or [],
         "match_score": match_score,
@@ -2187,6 +2228,9 @@ async def notify_kanban_stage_change(
     db: AsyncSession,
     access: EmployerProfileAccess,
     new_status: str,
+    *,
+    notify_message: Optional[str] = None,
+    send_telegram: bool = True,
 ) -> Optional[Dict[str, Any]]:
     if (
         not access
@@ -2198,18 +2242,43 @@ async def notify_kanban_stage_change(
     match = await get_vacancy_match_by_id(db, access.vacancy_match_id)
     if not match or match.status != "active":
         return None
+
     label = STAGE_LABELS_RU.get(new_status, new_status)
+    clean_note = (notify_message or "").strip()[:300] or None
+    chat_text = f"📌 Этап отклика изменён: {label}"
+    if clean_note:
+        chat_text += f"\n💬 {clean_note}"
+
     msg = await create_vacancy_chat_message(
         db,
         match_id=access.vacancy_match_id,
         sender_side="system",
         sender_name="StudMatch",
-        text=f"📌 Этап отклика изменён: {label}",
+        text=chat_text,
         msg_type="system",
     )
     await db.commit()
     await db.refresh(msg)
-    return serialize_chat_message(msg)
+    serialized = serialize_chat_message(msg)
+
+    if send_telegram and match.candidate_user_id:
+        company_name = match.employer.company_name if match.employer else "Компания"
+        vac_title = match.vacancy.title if match.vacancy else "Вакансия"
+        note_html = f"\n\n💬 <i>{html.escape(clean_note)}</i>" if clean_note else ""
+        tg_text = (
+            f"📌 <b>Обновление по вашему отклику!</b>\n\n"
+            f"🏢 {html.escape(company_name)} — <b>{html.escape(vac_title)}</b>\n"
+            f"Новый этап: <b>{html.escape(label)}</b>{note_html}"
+        )
+        await _send_tg_safe(
+            match.candidate_user_id,
+            tg_text,
+            db=db,
+            startapp=f"vchat_{match.id}",
+            btn_text="💬 Открыть чат",
+        )
+
+    return serialized
 
 
 async def update_vacancy_match_stage(
@@ -2217,6 +2286,9 @@ async def update_vacancy_match_stage(
     match_id: uuid.UUID,
     employer_id: int,
     stage: str,
+    *,
+    notify_student: bool = False,
+    notify_message: Optional[str] = None,
 ) -> Dict[str, Any]:
     match = _assert_match_participant(
         await get_vacancy_match_by_id(db, match_id),
@@ -2238,8 +2310,14 @@ async def update_vacancy_match_stage(
     if acc is not None:
         prev_status = acc.status
         acc.status = clean_stage
-        if prev_status != clean_stage:
-            sys_msg = await notify_kanban_stage_change(db, acc, clean_stage)
+        if notify_student and prev_status != clean_stage:
+            sys_msg = await notify_kanban_stage_change(
+                db,
+                acc,
+                clean_stage,
+                notify_message=notify_message,
+                send_telegram=True,
+            )
         if sys_msg is None:
             await db.commit()
         await db.refresh(acc)
@@ -2248,7 +2326,312 @@ async def update_vacancy_match_stage(
         "match_id": match_id_str,
         "kanban_status": clean_stage,
         "access_id": access_id_str,
+        "notified": bool(sys_msg is not None),
+        "notified_student": bool(sys_msg is not None),
         "system_message": sys_msg,
+    }
+
+
+# ─────────────────────────────────────────────────────────────
+# Аналитика воронки найма по вакансиям (HR и Admin)
+# ─────────────────────────────────────────────────────────────
+def _compute_median_hours(durations_sec: List[float]) -> Optional[float]:
+    if not durations_sec:
+        return None
+    s = sorted(durations_sec)
+    n = len(s)
+    mid = n // 2
+    med_sec = s[mid] if n % 2 == 1 else (s[mid - 1] + s[mid]) / 2.0
+    return round(med_sec / 3600.0, 1)
+
+
+def _normalize_kanban_stage_bucket(status: Optional[str]) -> str:
+    st = str(status or "new").strip().lower()
+    if st in ("active", ""):
+        return "new"
+    if st == "suitable":
+        return "interview"
+    if st in ("new", "screening", "interview", "offer", "hired", "rejected", "archived"):
+        return st
+    return "new"
+
+
+async def get_employer_funnel_analytics(
+    db: AsyncSession,
+    employer_id: int,
+    *,
+    days: int = 30,
+    vacancy_id: Optional[uuid.UUID] = None,
+) -> Dict[str, Any]:
+    from datetime import timedelta
+    from statistics import median
+
+    clean_days = 30 if days not in (7, 30, 90) else days
+    now_utc = datetime.now(timezone.utc)
+    cutoff = now_utc - timedelta(days=clean_days)
+
+    vacancies = await list_employer_vacancies(db, employer_id)
+    if vacancy_id is not None:
+        vacancies = [v for v in vacancies if v.id == vacancy_id]
+    vac_ids = [v.id for v in vacancies]
+
+    stage_keys = ("new", "screening", "interview", "offer", "hired", "rejected", "archived")
+    empty_stages = {k: 0 for k in stage_keys}
+
+    if not vac_ids:
+        return {
+            "days": clean_days,
+            "vacancy_id": str(vacancy_id) if vacancy_id else None,
+            "summary": {
+                "vacancies_total": 0,
+                "active_vacancies": 0,
+                "candidate_likes": 0,
+                "candidate_skips": 0,
+                "hr_likes": 0,
+                "hr_skips": 0,
+                "matches_count": 0,
+                "tg_unlocked_count": 0,
+                "match_rate_pct": 0.0,
+                "interview_rate_pct": 0.0,
+                "offer_rate_pct": 0.0,
+                "hire_rate_pct": 0.0,
+                "median_match_hours": None,
+                "stages": dict(empty_stages),
+            },
+            "per_vacancy": [],
+            "daily_series": [],
+        }
+
+    swipes_res = await db.execute(
+        select(VacancySwipe).where(
+            VacancySwipe.vacancy_id.in_(vac_ids),
+            VacancySwipe.created_at >= cutoff,
+        )
+    )
+    swipes = list(swipes_res.scalars().all())
+
+    matches_res = await db.execute(
+        select(VacancyMatch).where(
+            VacancyMatch.vacancy_id.in_(vac_ids),
+            VacancyMatch.created_at >= cutoff,
+        )
+    )
+    matches = list(matches_res.scalars().all())
+
+    access_res = await db.execute(
+        select(EmployerProfileAccess).where(
+            EmployerProfileAccess.employer_id == employer_id,
+            EmployerProfileAccess.vacancy_id.in_(vac_ids),
+            EmployerProfileAccess.source == "vacancy_match",
+        )
+    )
+    accesses = list(access_res.scalars().all())
+    access_by_match = {a.vacancy_match_id: a for a in accesses if a.vacancy_match_id}
+
+    # Индекс первого лайка по паре для расчёта времени до мэтча
+    first_swipe_time: Dict[Tuple[uuid.UUID, int], datetime] = {}
+    for sw in swipes:
+        if sw.action != "like" or not sw.created_at:
+            continue
+        pair = (sw.vacancy_id, sw.candidate_user_id)
+        dt = _to_utc_aware(sw.created_at)
+        if dt and (pair not in first_swipe_time or dt < first_swipe_time[pair]):
+            first_swipe_time[pair] = dt
+
+    per_vac_map: Dict[uuid.UUID, Dict[str, Any]] = {}
+    for v in vacancies:
+        per_vac_map[v.id] = {
+            "vacancy_id": str(v.id),
+            "title": v.title,
+            "status": v.status,
+            "direction": v.direction,
+            "work_format": v.work_format,
+            "candidate_likes": 0,
+            "candidate_skips": 0,
+            "hr_likes": 0,
+            "hr_skips": 0,
+            "matches_count": 0,
+            "tg_unlocked_count": 0,
+            "stages": dict(empty_stages),
+        }
+
+    summary_stages = dict(empty_stages)
+    cand_likes = cand_skips = hr_likes = hr_skips = 0
+    daily_buckets: Dict[str, Dict[str, int]] = {}
+    for offset in range(clean_days - 1, -1, -1):
+        d_str = (now_utc + timedelta(hours=3) - timedelta(days=offset)).strftime("%Y-%m-%d")
+        daily_buckets[d_str] = {"date": d_str, "candidate_likes": 0, "hr_likes": 0, "matches": 0}
+
+    for sw in swipes:
+        bucket = per_vac_map.get(sw.vacancy_id)
+        d_str = _msk_today_str(sw.created_at) if sw.created_at else None
+        if sw.actor_side == "candidate":
+            if sw.action == "like":
+                cand_likes += 1
+                if bucket:
+                    bucket["candidate_likes"] += 1
+                if d_str and d_str in daily_buckets:
+                    daily_buckets[d_str]["candidate_likes"] += 1
+            elif sw.action == "skip":
+                cand_skips += 1
+                if bucket:
+                    bucket["candidate_skips"] += 1
+        elif sw.actor_side == "hr":
+            if sw.action == "like":
+                hr_likes += 1
+                if bucket:
+                    bucket["hr_likes"] += 1
+                if d_str and d_str in daily_buckets:
+                    daily_buckets[d_str]["hr_likes"] += 1
+            elif sw.action == "skip":
+                hr_skips += 1
+                if bucket:
+                    bucket["hr_skips"] += 1
+
+    match_durations: List[float] = []
+    tg_unlocked_total = 0
+
+    for m in matches:
+        bucket = per_vac_map.get(m.vacancy_id)
+        if bucket:
+            bucket["matches_count"] += 1
+        d_str = _msk_today_str(m.created_at) if m.created_at else None
+        if d_str and d_str in daily_buckets:
+            daily_buckets[d_str]["matches"] += 1
+
+        if m.is_tg_unlocked:
+            tg_unlocked_total += 1
+            if bucket:
+                bucket["tg_unlocked_count"] += 1
+
+        acc = access_by_match.get(m.id)
+        st_bucket = _normalize_kanban_stage_bucket(acc.status if acc else "new")
+        summary_stages[st_bucket] += 1
+        if bucket:
+            bucket["stages"][st_bucket] += 1
+
+        first_dt = first_swipe_time.get((m.vacancy_id, m.candidate_user_id))
+        match_dt = _to_utc_aware(m.created_at)
+        if first_dt and match_dt and match_dt >= first_dt:
+            match_durations.append((match_dt - first_dt).total_seconds())
+
+    matches_total = len(matches)
+    outbound_base = max(cand_likes, hr_likes, 1) if (cand_likes or hr_likes) else 0
+    match_rate = round((matches_total / outbound_base) * 100.0, 1) if outbound_base else 0.0
+
+    reached_interview = (
+        summary_stages["interview"] + summary_stages["offer"] + summary_stages["hired"]
+    )
+    reached_offer = summary_stages["offer"] + summary_stages["hired"]
+    hired_count = summary_stages["hired"]
+
+    per_vacancy_list: List[Dict[str, Any]] = []
+    for row in per_vac_map.values():
+        v_base = max(row["candidate_likes"], row["hr_likes"])
+        row["match_rate_pct"] = (
+            round((row["matches_count"] / v_base) * 100.0, 1) if v_base > 0 else 0.0
+        )
+        v_matches = row["matches_count"]
+        v_st = row["stages"]
+        row["interview_count"] = v_st["interview"] + v_st["offer"] + v_st["hired"]
+        row["offer_count"] = v_st["offer"] + v_st["hired"]
+        row["hired_count"] = v_st["hired"]
+        row["hire_rate_pct"] = (
+            round((v_st["hired"] / v_matches) * 100.0, 1) if v_matches > 0 else 0.0
+        )
+        per_vacancy_list.append(row)
+
+    per_vacancy_list.sort(
+        key=lambda r: (r["matches_count"], r["candidate_likes"] + r["hr_likes"]),
+        reverse=True,
+    )
+
+    return {
+        "days": clean_days,
+        "vacancy_id": str(vacancy_id) if vacancy_id else None,
+        "summary": {
+            "vacancies_total": len(vacancies),
+            "active_vacancies": sum(1 for v in vacancies if v.status == "active"),
+            "candidate_likes": cand_likes,
+            "candidate_skips": cand_skips,
+            "hr_likes": hr_likes,
+            "hr_skips": hr_skips,
+            "matches_count": matches_total,
+            "tg_unlocked_count": tg_unlocked_total,
+            "match_rate_pct": match_rate,
+            "interview_rate_pct": (
+                round((reached_interview / matches_total) * 100.0, 1) if matches_total > 0 else 0.0
+            ),
+            "offer_rate_pct": (
+                round((reached_offer / matches_total) * 100.0, 1) if matches_total > 0 else 0.0
+            ),
+            "hire_rate_pct": (
+                round((hired_count / matches_total) * 100.0, 1) if matches_total > 0 else 0.0
+            ),
+            "median_match_hours": _compute_median_hours(match_durations),
+            "stages": summary_stages,
+        },
+        "per_vacancy": per_vacancy_list,
+        "daily_series": list(daily_buckets.values()),
+    }
+
+
+async def get_admin_hr_funnel_analytics(
+    db: AsyncSession, *, days: int = 30
+) -> Dict[str, Any]:
+    from datetime import timedelta
+
+    clean_days = 30 if days not in (7, 30, 90) else days
+    cutoff = datetime.now(timezone.utc) - timedelta(days=clean_days)
+
+    swipes_res = await db.execute(
+        select(VacancySwipe).where(VacancySwipe.created_at >= cutoff)
+    )
+    swipes = list(swipes_res.scalars().all())
+
+    matches_res = await db.execute(
+        select(VacancyMatch).where(VacancyMatch.created_at >= cutoff)
+    )
+    matches = list(matches_res.scalars().all())
+
+    match_ids = [m.id for m in matches]
+    access_by_match: Dict[uuid.UUID, EmployerProfileAccess] = {}
+    if match_ids:
+        acc_res = await db.execute(
+            select(EmployerProfileAccess).where(
+                EmployerProfileAccess.vacancy_match_id.in_(match_ids)
+            )
+        )
+        for a in acc_res.scalars().all():
+            if a.vacancy_match_id:
+                access_by_match[a.vacancy_match_id] = a
+
+    cand_likes = sum(1 for s in swipes if s.actor_side == "candidate" and s.action == "like")
+    hr_likes = sum(1 for s in swipes if s.actor_side == "hr" and s.action == "like")
+    matches_count = len(matches)
+    tg_unlocked = sum(1 for m in matches if m.is_tg_unlocked)
+
+    stages = {k: 0 for k in ("new", "screening", "interview", "offer", "hired", "rejected", "archived")}
+    for m in matches:
+        acc = access_by_match.get(m.id)
+        stages[_normalize_kanban_stage_bucket(acc.status if acc else "new")] += 1
+
+    base_likes = max(cand_likes, hr_likes)
+    interviews = stages["interview"] + stages["offer"] + stages["hired"]
+    offers = stages["offer"] + stages["hired"]
+
+    return {
+        "days": clean_days,
+        "candidate_likes": cand_likes,
+        "hr_likes": hr_likes,
+        "matches_count": matches_count,
+        "tg_unlocked_count": tg_unlocked,
+        "interviews_count": interviews,
+        "offers_count": offers,
+        "hired_count": stages["hired"],
+        "match_rate_pct": round((matches_count / base_likes) * 100.0, 1) if base_likes > 0 else 0.0,
+        "hire_rate_pct": round((stages["hired"] / matches_count) * 100.0, 1) if matches_count > 0 else 0.0,
+        "stages": stages,
     }
 
 

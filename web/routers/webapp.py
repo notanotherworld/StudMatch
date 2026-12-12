@@ -1955,6 +1955,9 @@ async def webapp_profile(
             "career_work_format": p.career_work_format if p else "",
             "career_portfolio_url": p.career_portfolio_url if p else "",
             "career_is_complete": p.career_is_complete if p else False,
+            "has_career_resume": bool(p and p.career_resume_url),
+            "career_resume_filename": p.career_resume_filename if (p and p.career_resume_url) else None,
+            "career_resume_url": f"/api/vacancies/resume/{student.id}" if (p and p.career_resume_url) else None,
             "project_role": p.project_role if p else "",
             "project_skills": p.project_skills if p else "",
             "project_bio": p.project_bio if p else "",
@@ -2544,8 +2547,112 @@ async def webapp_update_career_profile(
             "career_avatar_file_id": p.career_avatar_file_id,
             "career_avatar_url": resolve_photo_url(p.career_avatar_file_id) if p.career_avatar_file_id else None,
             "career_is_complete": p.career_is_complete,
+            "has_career_resume": bool(p.career_resume_url),
+            "career_resume_filename": p.career_resume_filename if p.career_resume_url else None,
+            "career_resume_url": f"/api/vacancies/resume/{student.id}" if p.career_resume_url else None,
         },
     }
+
+
+PRIVATE_RESUME_DIR = os.path.abspath("uploads/resumes")
+
+
+@router.post("/api/webapp/profile/career/resume")
+async def webapp_upload_career_resume(
+    file: UploadFile = File(...),
+    student: User = Depends(get_current_student),
+    db: AsyncSession = Depends(get_db),
+):
+    """Загрузка PDF-резюме студента (до 10 МБ, проверка magic bytes %PDF-, MinIO + приватный fallback)."""
+    await check_webapp_rate_limit(student.id, "upload_resume", limit=5, window_seconds=60.0)
+
+    raw_name = (file.filename or "resume.pdf").strip()
+    base_name = os.path.basename(raw_name) or "resume.pdf"
+    ext = base_name.rsplit(".", 1)[-1].lower() if "." in base_name else ""
+    if ext != "pdf":
+        raise HTTPException(status_code=400, detail="Допускаются только файлы формата PDF (.pdf)")
+
+    max_resume_bytes = 10 * 1024 * 1024
+    chunks = []
+    total_size = 0
+    while True:
+        chunk = await file.read(64 * 1024)
+        if not chunk:
+            break
+        total_size += len(chunk)
+        if total_size > max_resume_bytes:
+            raise HTTPException(status_code=400, detail="Максимальный размер PDF-резюме — 10 МБ")
+        chunks.append(chunk)
+
+    if total_size == 0:
+        raise HTTPException(status_code=400, detail="Файл резюме пуст")
+
+    file_bytes = b"".join(chunks)
+    if file_bytes[:5] != b"%PDF-":
+        raise HTTPException(status_code=400, detail="Содержимое файла не является корректным PDF")
+
+    stored_ref: Optional[str] = None
+    try:
+        from bot.utils.minio_client import upload_document
+
+        stored_ref = await upload_document(file_bytes, base_name, student.id)
+    except Exception as exc:
+        logger.warning(f"MinIO resume upload fallback to private local storage: {exc}")
+        os.makedirs(PRIVATE_RESUME_DIR, exist_ok=True)
+        fname = f"{student.id}_{uuid.uuid4().hex[:8]}.pdf"
+        local_path = os.path.join(PRIVATE_RESUME_DIR, fname)
+        async with aiofiles.open(local_path, "wb") as f_out:
+            await f_out.write(file_bytes)
+        stored_ref = f"local_resume:{fname}"
+
+    p = await get_or_create_profile(db, student.id)
+    old_ref = p.career_resume_url
+    p.career_resume_url = stored_ref
+    p.career_resume_filename = base_name[:255]
+    p.career_resume_uploaded_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(p)
+
+    # Удаляем старый локальный файл при перезаписи (best-effort)
+    if old_ref and old_ref.startswith("local_resume:"):
+        old_fname = os.path.basename(old_ref.split("local_resume:", 1)[1])
+        old_path = os.path.abspath(os.path.join(PRIVATE_RESUME_DIR, old_fname))
+        if old_path.startswith(PRIVATE_RESUME_DIR + os.sep) and os.path.exists(old_path):
+            try:
+                os.remove(old_path)
+            except Exception:
+                pass
+
+    return {
+        "status": "ok",
+        "has_career_resume": True,
+        "career_resume_filename": p.career_resume_filename,
+        "career_resume_url": f"/api/vacancies/resume/{student.id}",
+    }
+
+
+@router.delete("/api/webapp/profile/career/resume")
+async def webapp_delete_career_resume(
+    student: User = Depends(get_current_student),
+    db: AsyncSession = Depends(get_db),
+):
+    """Удаление загруженного PDF-резюме студента."""
+    p = await get_profile(db, student.id)
+    if p:
+        old_ref = p.career_resume_url
+        p.career_resume_url = None
+        p.career_resume_filename = None
+        p.career_resume_uploaded_at = None
+        await db.commit()
+        if old_ref and old_ref.startswith("local_resume:"):
+            old_fname = os.path.basename(old_ref.split("local_resume:", 1)[1])
+            old_path = os.path.abspath(os.path.join(PRIVATE_RESUME_DIR, old_fname))
+            if old_path.startswith(PRIVATE_RESUME_DIR + os.sep) and os.path.exists(old_path):
+                try:
+                    os.remove(old_path)
+                except Exception:
+                    pass
+    return {"status": "ok", "has_career_resume": False}
 
 
 @router.get("/api/webapp/career/feed")

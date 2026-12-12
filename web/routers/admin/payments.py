@@ -14,7 +14,7 @@ import io, csv, json, os, logging, ipaddress, functools, asyncio
 from bot.config import settings
 from web.dependencies import get_db, get_current_admin, check_csrf
 from web.utils.csv_export import sanitize_csv_row
-from database.models import Payment, PaymentStatus, PaymentProduct, User, DataExportRequest, ExportStatus
+from database.models import Payment, PaymentStatus, PaymentProduct, User, DataExportRequest, ExportStatus, EmployerPayment
 
 logger = logging.getLogger(__name__)
 
@@ -127,28 +127,62 @@ async def payments_page(
             "revenue": float(row[2] or 0),
         })
 
-    # Выручка за 30 дней (для мини-графика)
+    # Выручка за 30 дней (портативно для PostgreSQL и SQLite)
     month_ago = datetime.now(timezone.utc) - timedelta(days=30)
-    daily_result = await db.execute(
-        select(
-            func.date_trunc("day", Payment.created_at).label("day"),
-            func.sum(Payment.amount_rub).label("revenue"),
-        )
-        .where(Payment.status == PaymentStatus.succeeded, Payment.created_at >= month_ago)
-        .group_by("day")
-        .order_by("day")
-    )
     daily_revenue = []
-    for row in daily_result.all():
-        raw_day = row[0]
-        if hasattr(raw_day, "strftime"):
-            day_label = raw_day.strftime("%d.%m")
-        elif isinstance(raw_day, str) and len(raw_day) >= 10:
-            parts = raw_day[:10].split("-")
-            day_label = f"{parts[2]}.{parts[1]}" if len(parts) == 3 else raw_day[:10]
-        else:
-            day_label = str(raw_day or "—")
-        daily_revenue.append({"day": day_label, "revenue": float(row[1] or 0)})
+    dialect_name = db.bind.dialect.name if db.bind is not None else "postgresql"
+    if dialect_name == "postgresql":
+        daily_result = await db.execute(
+            select(
+                func.date_trunc("day", Payment.created_at).label("day"),
+                func.sum(Payment.amount_rub).label("revenue"),
+            )
+            .where(Payment.status == PaymentStatus.succeeded, Payment.created_at >= month_ago)
+            .group_by("day")
+            .order_by("day")
+        )
+        for row in daily_result.all():
+            raw_day = row[0]
+            if hasattr(raw_day, "strftime"):
+                day_label = raw_day.strftime("%d.%m")
+            elif isinstance(raw_day, str) and len(raw_day) >= 10:
+                parts = raw_day[:10].split("-")
+                day_label = f"{parts[2]}.{parts[1]}" if len(parts) == 3 else raw_day[:10]
+            else:
+                day_label = str(raw_day or "—")
+            daily_revenue.append({"day": day_label, "revenue": float(row[1] or 0)})
+    else:
+        day_rows = await db.execute(
+            select(Payment.created_at, Payment.amount_rub).where(
+                Payment.status == PaymentStatus.succeeded,
+                Payment.created_at >= month_ago,
+            )
+        )
+        day_buckets: dict[str, float] = {}
+        for created_at, amount_rub in day_rows.all():
+            if created_at:
+                key = created_at.strftime("%Y-%m-%d")
+                day_buckets[key] = day_buckets.get(key, 0.0) + float(amount_rub or 0)
+        for key in sorted(day_buckets.keys()):
+            parts = key.split("-")
+            daily_revenue.append({"day": f"{parts[2]}.{parts[1]}", "revenue": day_buckets[key]})
+
+    hr_res = await db.execute(
+        select(EmployerPayment)
+        .options(selectinload(EmployerPayment.employer))
+        .order_by(EmployerPayment.created_at.desc())
+        .limit(30)
+    )
+    hr_payments = list(hr_res.scalars().all())
+    hr_stats_row = (
+        await db.execute(
+            select(func.count(EmployerPayment.id), func.sum(EmployerPayment.amount_rub)).where(
+                EmployerPayment.status == "succeeded"
+            )
+        )
+    ).first()
+    hr_payments_count = int((hr_stats_row[0] if hr_stats_row else 0) or 0)
+    hr_payments_revenue = float((hr_stats_row[1] if hr_stats_row else 0) or 0)
 
     # Запросы на выгрузку данных (фича #10)
     export_result = await db.execute(
@@ -176,8 +210,51 @@ async def payments_page(
             "current_status": status,
             "page": page,
             "export_requests": export_requests,
+            "hr_payments": hr_payments,
+            "hr_payments_count": hr_payments_count,
+            "hr_payments_revenue": hr_payments_revenue,
             "csrf_token": token_str,
         },
+    )
+
+
+@router.get("/payments/hr/export/csv")
+async def export_hr_payments_csv(
+    admin=Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Экспорт B2B платежей работодателей в CSV с UTF-8 BOM."""
+    res = await db.execute(
+        select(EmployerPayment)
+        .options(selectinload(EmployerPayment.employer))
+        .order_by(EmployerPayment.created_at.desc())
+    )
+    rows = res.scalars().all()
+
+    buf = io.StringIO()
+    buf.write("\ufeff")
+    writer = csv.writer(buf, delimiter=";")
+    writer.writerow(["ID", "ID ЮKassa", "Компания", "Тариф", "Сумма ₽", "Статус", "Создан", "Оплачен"])
+    for p in rows:
+        p_st = p.status.value if hasattr(p.status, "value") else str(p.status)
+        writer.writerow(
+            sanitize_csv_row(
+                [
+                    p.id,
+                    p.yookassa_payment_id or "",
+                    p.employer.company_name if p.employer else f"#{p.employer_id}",
+                    p.tariff_code,
+                    f"{float(p.amount_rub or 0):.2f}",
+                    p_st,
+                    p.created_at.strftime("%Y-%m-%d %H:%M") if p.created_at else "",
+                    p.paid_at.strftime("%Y-%m-%d %H:%M") if p.paid_at else "",
+                ]
+            )
+        )
+    return Response(
+        content=buf.getvalue().encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": "attachment; filename=studmatch_hr_payments.csv"},
     )
 
 
@@ -423,8 +500,12 @@ async def yookassa_webhook(request: Request, db: AsyncSession = Depends(get_db))
             return JSONResponse({"status": "error", "detail": "Payment gateway not configured"}, status_code=503)
 
         from database.crud import process_payment_refund
+        from services.hr_billing import refund_hr_payment
         reason = "refund" if "refund" in event else "canceled"
         refunded_payment = await process_payment_refund(db, yk_id, reason=reason)
+        refunded_hr_payment = None
+        if not refunded_payment:
+            refunded_hr_payment = await refund_hr_payment(db, yk_id, reason=reason)
 
         if refunded_payment:
             logger.info(f"[PAYMENTS] Payment {yk_id} processed for {event} (user={refunded_payment.user_id})")
@@ -444,8 +525,29 @@ async def yookassa_webhook(request: Request, db: AsyncSession = Depends(get_db))
                     )
                 except Exception as notify_err:
                     logger.warning(f"Failed to notify admin about refund: {notify_err}")
+        elif refunded_hr_payment:
+            logger.info(
+                f"[PAYMENTS] HR payment {yk_id} processed for {event} (employer={refunded_hr_payment.employer_id})"
+            )
+            if settings.SUPERADMIN_ID:
+                from bot.utils.multi_bot import send_message_to_user
+                try:
+                    await send_message_to_user(
+                        settings.SUPERADMIN_ID,
+                        f"⚠️ <b>Возврат B2B-платежа HR</b> ({event})\n\n"
+                        f"ID платежа: <code>{refunded_hr_payment.id}</code>\n"
+                        f"ЮKassa ID: <code>{yk_id}</code>\n"
+                        f"Работодатель ID: <code>{refunded_hr_payment.employer_id}</code>\n"
+                        f"Тариф: {refunded_hr_payment.tariff_title}\n"
+                        f"Сумма: {refunded_hr_payment.amount_rub} ₽\n"
+                        f"Статус: <b>{refunded_hr_payment.status.value}</b>.\n"
+                        f"Квоты и тариф автоматически откачены.",
+                        db=db,
+                    )
+                except Exception as notify_err:
+                    logger.warning(f"Failed to notify admin about HR refund: {notify_err}")
 
-        return {"status": "ok", "event": event, "processed": bool(refunded_payment)}
+        return {"status": "ok", "event": event, "processed": bool(refunded_payment or refunded_hr_payment)}
 
     if event != "payment.succeeded":
         # Другие события ЮKassa просто квитируем HTTP 200
@@ -455,10 +557,18 @@ async def yookassa_webhook(request: Request, db: AsyncSession = Depends(get_db))
     if not yk_id:
         return JSONResponse({"status": "error", "detail": "Missing payment id"}, status_code=400)
 
-    # C4: Предварительно проверяем наличие платежа в БД и соответствие суммы
+    # C4: Предварительно проверяем наличие платежа в БД (студент или HR B2B) и соответствие суммы
     res_p = await db.execute(select(Payment).where(Payment.yookassa_payment_id == yk_id))
     payment_record = res_p.scalar_one_or_none()
+    hr_payment_record = None
     if not payment_record:
+        res_hr = await db.execute(
+            select(EmployerPayment).where(EmployerPayment.yookassa_payment_id == yk_id)
+        )
+        hr_payment_record = res_hr.scalar_one_or_none()
+
+    target_record = payment_record or hr_payment_record
+    if not target_record:
         logger.warning(f"[SECURITY] YooKassa webhook received for unknown payment yk_id={yk_id}")
         return JSONResponse({"status": "not_found", "detail": "Payment not found"}, status_code=404)
 
@@ -481,10 +591,10 @@ async def yookassa_webhook(request: Request, db: AsyncSession = Depends(get_db))
             # C4: Проверка суммы и валюты из верифицированного платежа ЮKassa
             yk_amount = float(getattr(getattr(verified, "amount", None), "value", 0))
             yk_currency = str(getattr(getattr(verified, "amount", None), "currency", "RUB")).upper()
-            if yk_currency != "RUB" or abs(yk_amount - float(payment_record.amount_rub)) > 0.01:
+            if yk_currency != "RUB" or abs(yk_amount - float(target_record.amount_rub)) > 0.01:
                 logger.warning(
                     f"[SECURITY] YooKassa webhook rejected for yk_id={yk_id}: "
-                    f"Amount/currency mismatch. YooKassa={yk_amount} {yk_currency}, expected={payment_record.amount_rub} RUB"
+                    f"Amount/currency mismatch. YooKassa={yk_amount} {yk_currency}, expected={target_record.amount_rub} RUB"
                 )
                 return JSONResponse({"status": "rejected", "detail": "Payment amount mismatch"}, status_code=400)
         except Exception as e:
@@ -496,10 +606,10 @@ async def yookassa_webhook(request: Request, db: AsyncSession = Depends(get_db))
         body_amount = float(obj.get("amount", {}).get("value", 0)) if obj.get("amount") else None
         body_currency = str(obj.get("amount", {}).get("currency", "RUB")).upper() if obj.get("amount") else "RUB"
         if body_amount is not None and body_amount > 0:
-            if body_currency != "RUB" or abs(body_amount - float(payment_record.amount_rub)) > 0.01:
+            if body_currency != "RUB" or abs(body_amount - float(target_record.amount_rub)) > 0.01:
                 logger.warning(
                     f"[SECURITY] YooKassa webhook rejected in dev/test for yk_id={yk_id}: "
-                    f"Amount mismatch. Body={body_amount} {body_currency}, expected={payment_record.amount_rub} RUB"
+                    f"Amount mismatch. Body={body_amount} {body_currency}, expected={target_record.amount_rub} RUB"
                 )
                 return JSONResponse({"status": "rejected", "detail": "Payment amount mismatch"}, status_code=400)
     else:
@@ -507,6 +617,11 @@ async def yookassa_webhook(request: Request, db: AsyncSession = Depends(get_db))
         return JSONResponse({"status": "error", "detail": "Payment gateway not configured"}, status_code=503)
 
     # 3. Идемпотентное подтверждение в БД и начисление бонусов/тарифов
+    if hr_payment_record is not None:
+        from services.hr_billing import confirm_hr_payment
+        await confirm_hr_payment(db, yk_id)
+        return {"status": "ok", "kind": "hr_b2b"}
+
     from database.crud import confirm_payment
     payment = await confirm_payment(db, yk_id)
     if payment:

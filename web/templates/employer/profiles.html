@@ -343,6 +343,14 @@
   <!-- ══════════════════════════════════════════════ -->
   <!-- РЕЖИМ 1: ИНТЕРАКТИВНАЯ КАНБАН-ДОСКА            -->
   <!-- ══════════════════════════════════════════════ -->
+  <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;background:var(--surface2);border:1px solid var(--border);border-radius:var(--radius-md);padding:10px 14px;margin-bottom:16px;">
+    <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;font-weight:600;color:var(--text);">
+      <input type="checkbox" id="kanbanNotifyToggle" style="width:16px;height:16px;accent-color:var(--primary);">
+      <span>🔔 Уведомлять студента в чат и Telegram при переносе этапа</span>
+    </label>
+    <span style="font-size:12px;color:var(--text-muted);">По умолчанию выкл. — внутренняя тихая сортировка</span>
+  </div>
+
   <div class="kanban-board">
     <!-- 1. Новые -->
     <div class="kanban-col" data-stage="new">
@@ -643,14 +651,16 @@
 
   async function updateCandidateStage(accessId, stage) {
     try {
+      const notifyStudent = Boolean(document.getElementById('kanbanNotifyToggle')?.checked);
       const res = await fetch(`/employer/profiles/${encodeURIComponent(accessId)}/status`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: stage }),
+        body: JSON.stringify({ status: stage, notify_student: notifyStudent }),
       });
       const data = await res.json();
       if (data.success) {
-        showToast(`✅ Этап кандидата обновлен: <strong>${escapeHtml(stage)}</strong>`);
+        const suffix = data.notified_student ? ' (студент уведомлён)' : '';
+        showToast(`✅ Этап кандидата обновлен: <strong>${escapeHtml(stage)}</strong>${suffix}`);
       } else {
         showToast(`⚠️ Ошибка: ${escapeHtml(data.error || 'Не удалось обновить')}`);
       }
@@ -701,6 +711,10 @@
         ? `<div style="font-size:12px;color:var(--text-muted);text-align:center;padding:8px 10px;background:var(--surface2);border-radius:var(--radius-sm);border:1px solid var(--border);">🔒 Контакты Telegram и Email откроются после взаимного согласия в чате</div>`
         : '';
 
+      const resumeHtml = (data.has_resume && data.resume_url)
+        ? `<a href="${escapeHtml(data.resume_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary" style="width:100%;">📄 Резюме PDF${data.resume_filename ? ` (${escapeHtml(data.resume_filename)})` : ''}</a>`
+        : '';
+
       content.innerHTML = `
         <div style="text-align:center;margin-bottom:20px;">
           <div style="width:72px;height:72px;border-radius:20px;background:var(--accent-gradient);color:#fff;font-weight:800;font-size:28px;display:flex;align-items:center;justify-content:center;margin:0 auto 12px;box-shadow:var(--shadow-md);">
@@ -747,6 +761,7 @@
 
         <div style="display:flex;flex-direction:column;gap:8px;margin-top:24px;">
           ${validTg ? `<a href="https://t.me/${validTg}" target="_blank" rel="noopener noreferrer" class="btn btn-primary" style="width:100%;">💬 Написать в Telegram (@${validTg})</a>` : lockedHintHtml}
+          ${resumeHtml}
           ${chatLinkHtml}
           <a href="/employer/profiles/${safeAccessId}" class="btn btn-outline" style="width:100%;">📄 Открыть полный профиль кандидата</a>
         </div>

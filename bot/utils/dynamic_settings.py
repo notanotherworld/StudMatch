@@ -223,3 +223,94 @@ async def get_dynamic_pricing() -> dict:
     pricing.setdefault("price_superlike_5", 69)
     pricing.setdefault("price_superlike_10", 119)
     return pricing
+
+
+DEFAULT_HR_TARIFFS = [
+    {
+        "code": "hr_free",
+        "name": "Free",
+        "tariff_name": "free",
+        "tariff_type": "free",
+        "emoji": "🌱",
+        "price": 0,
+        "duration_days": 0,
+        "max_active_vacancies": 3,
+        "daily_likes_limit": 30,
+        "bonus_likes": 0,
+        "description": "Базовый бесплатный доступ: до 3 активных вакансий и 30 лайков в день",
+        "is_active": True,
+        "is_default": True,
+    },
+    {
+        "code": "hr_pro_30d",
+        "name": "HR Pro (30 дней)",
+        "tariff_name": "pro",
+        "tariff_type": "subscription",
+        "emoji": "🚀",
+        "price": 4990,
+        "duration_days": 30,
+        "max_active_vacancies": 10,
+        "daily_likes_limit": 100,
+        "bonus_likes": 0,
+        "description": "До 10 активных вакансий и 100 исходящих лайков в день на 30 дней",
+        "is_active": True,
+        "is_default": True,
+    },
+    {
+        "code": "hr_business_30d",
+        "name": "HR Business (30 дней)",
+        "tariff_name": "business",
+        "tariff_type": "subscription",
+        "emoji": "👑",
+        "price": 12990,
+        "duration_days": 30,
+        "max_active_vacancies": 30,
+        "daily_likes_limit": 300,
+        "bonus_likes": 0,
+        "description": "Максимум для активного найма: до 30 вакансий и 300 лайков в день на 30 дней",
+        "is_active": True,
+        "is_default": True,
+    },
+    {
+        "code": "hr_likes_boost_50",
+        "name": "+50 лайков на сегодня",
+        "tariff_name": "likes_boost",
+        "tariff_type": "likes_boost",
+        "emoji": "⚡",
+        "price": 990,
+        "duration_days": 1,
+        "max_active_vacancies": 0,
+        "daily_likes_limit": 0,
+        "bonus_likes": 50,
+        "description": "Разовое увеличение дневного лимита лайков на +50 до конца суток (00:00 МСК)",
+        "is_active": True,
+        "is_default": True,
+    },
+]
+
+
+async def get_hr_tariffs_catalog() -> list[dict]:
+    """Возвращает каталог B2B-тарифов для HR (редактируется в /admin/tariffs)."""
+    raw = await get_system_setting("hr_tariffs_catalog", "")
+    catalog = []
+    if raw:
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                catalog = [dict(item) for item in parsed if isinstance(item, dict) and item.get("code")]
+        except Exception:
+            catalog = []
+
+    if not catalog:
+        return [dict(t) for t in DEFAULT_HR_TARIFFS]
+
+    existing_codes = {item.get("code") for item in catalog}
+    for default_item in DEFAULT_HR_TARIFFS:
+        if default_item["code"] not in existing_codes:
+            catalog.append(dict(default_item))
+    return catalog
+
+
+async def save_hr_tariffs_catalog(catalog: list[dict]) -> None:
+    """Сохраняет каталог B2B-тарифов для HR в SystemSetting и Redis."""
+    await set_system_setting("hr_tariffs_catalog", json.dumps(catalog, ensure_ascii=False))

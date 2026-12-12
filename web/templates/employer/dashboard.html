@@ -385,15 +385,33 @@
       <h2 style="font-size:18px;font-weight:800;letter-spacing:-0.3px;">📊 Воронка отбора и найма студентов</h2>
       <p style="color:var(--text-secondary);font-size:13px;margin-top:2px;">Текущее распределение соискателей по стадиям воронки</p>
     </div>
-    <div style="display:flex;gap:10px;">
+    <div style="display:flex;gap:10px;flex-wrap:wrap;">
+      <a href="/employer/analytics" class="btn btn-primary btn-sm">
+        📈 Полная аналитика (30 дн.)
+      </a>
+      <a href="/employer/billing" class="btn btn-outline btn-sm">
+        💳 Тарифы и буст
+      </a>
       <a href="/employer/profiles?view=kanban" class="btn btn-secondary btn-sm">
-        📋 Открыть Канбан-доску
+        📋 Канбан-доска
       </a>
       <a href="/employer/profiles/export/csv" class="btn btn-outline btn-sm">
         📥 Экспорт CSV
       </a>
     </div>
   </div>
+
+  {% if funnel_analytics %}
+  {% set fs = funnel_analytics.summary %}
+  <div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
+    <span class="badge badge-new">Конверсия мэтч/лайк: {{ fs.match_rate_pct }}%</span>
+    <span class="badge badge-screening">Скрининг+: {{ fs.stages.screening + fs.stages.interview + fs.stages.offer + fs.stages.hired }}</span>
+    <span class="badge badge-interview">Оффер/Найм: {{ fs.stages.offer + fs.stages.hired }} ({{ fs.offer_rate_pct }}%)</span>
+    <span class="badge" style="background:var(--surface2);color:var(--text);">
+      Медиана до мэтча: {% if fs.median_match_hours is not none %}{{ fs.median_match_hours }} ч{% else %}—{% endif %}
+    </span>
+  </div>
+  {% endif %}
 
   <div class="funnel-steps">
     <!-- Шаг 1: Новые -->

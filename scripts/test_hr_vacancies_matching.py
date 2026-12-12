@@ -698,7 +698,7 @@ def test_t1_f1_01_alembic_034_metadata_and_ddl():
         assert tbl in src, f"Missing table {tbl} in 034 migration"
 
     all_ddl = "\n".join(MIGRATION_STATEMENTS) + "\n" + ALEMBIC_SYNC_STATEMENT
-    assert "034_hr_vacancies_matching" in ALEMBIC_SYNC_STATEMENT
+    assert any(rev in ALEMBIC_SYNC_STATEMENT for rev in ("034_hr_vacancies_matching", "035_hr_growth_monetization_v2"))
     assert "vacancy_id IS NULL" in all_ddl and "vacancy_id IS NOT NULL" in all_ddl
 
 
@@ -3092,7 +3092,7 @@ async def test_t2_f1_06_alembic_034_cli_upgrade_pre034_sqlite(tmp_path: Path):
         settings.DATABASE_URL = f"sqlite+aiosqlite:///{db_file.as_posix()}"
         cfg = Config(os.path.join(ROOT_DIR, "alembic.ini"))
         cfg.set_main_option("script_location", os.path.join(ROOT_DIR, "alembic"))
-        await asyncio.to_thread(command.upgrade, cfg, "head")
+        await asyncio.to_thread(command.upgrade, cfg, "034_hr_vacancies_matching")
     finally:
         settings.DATABASE_URL = old_db_url
         sys.path[:] = orig_sys_path

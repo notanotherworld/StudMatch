@@ -400,6 +400,9 @@ async def profile_detail_json(
         "goal": prof.career_goal or prof.goal or "Цели не указаны",
         "work_format": prof.career_work_format or "Любой формат",
         "portfolio_url": prof.career_portfolio_url or "",
+        "has_resume": bool(prof.career_resume_url),
+        "resume_filename": prof.career_resume_filename or ("resume.pdf" if prof.career_resume_url else None),
+        "resume_url": f"/api/vacancies/resume/{user.id}" if prof.career_resume_url else None,
         "tg_username": user.tg_username if (contacts_unlocked and user and user.tg_username) else None,
         "email": None if (hide_email or not contacts_unlocked) else (user.email if user else None),
         "email_verified": user.email_verified if user else False,
@@ -497,20 +500,30 @@ async def _notify_stage_change_best_effort(
     db: AsyncSession,
     acc: Optional[EmployerProfileAccess],
     new_status: Optional[str],
-) -> None:
+    *,
+    notify_message: Optional[str] = None,
+) -> bool:
     if not acc or not new_status:
-        return
+        return False
     if getattr(acc, "source", None) != "vacancy_match" or not getattr(acc, "vacancy_match_id", None):
-        return
+        return False
     try:
-        sys_msg = await notify_kanban_stage_change(db, acc, new_status)
+        sys_msg = await notify_kanban_stage_change(
+            db,
+            acc,
+            new_status,
+            notify_message=notify_message,
+            send_telegram=True,
+        )
         if sys_msg:
             await vacancy_chat_manager.broadcast_to_match(
                 str(acc.vacancy_match_id),
                 {"type": "new_message", "message": sys_msg, **sys_msg},
             )
+            return True
     except Exception as exc:
         logger.debug(f"Kanban stage chat notification failed: {exc}")
+    return False
 
 
 @router.post("/profiles/{access_id}/status", dependencies=[Depends(check_csrf)])
@@ -553,6 +566,13 @@ async def set_candidate_status(
             hr_recommendation = _validate_hr_recommendation(body.get("hr_recommendation"))
             hr_tags = _validate_hr_tags(body.get("hr_tags"))
             hr_comment = _validate_hr_comment(body.get("hr_comment"))
+            notify_student = bool(body.get("notify_student", False))
+            raw_notify_msg = body.get("notify_message")
+            notify_message = (
+                str(raw_notify_msg).strip()[:300]
+                if isinstance(raw_notify_msg, str) and str(raw_notify_msg).strip()
+                else None
+            )
 
             acc = await update_employer_candidate_status(
                 db, access_uuid, employer.id,
@@ -567,9 +587,19 @@ async def set_candidate_status(
                     status_code=404,
                     content={"success": False, "error": "Запись кандидата не найдена или нет доступа"},
                 )
-            if status is not None:
-                await _notify_stage_change_best_effort(db, acc, status)
-            return {"success": True, "status": status if status is not None else acc.status}
+            notified = False
+            if status is not None and notify_student:
+                notified = await _notify_stage_change_best_effort(
+                    db,
+                    acc,
+                    status,
+                    notify_message=notify_message,
+                )
+            return {
+                "success": True,
+                "status": status if status is not None else acc.status,
+                "notified_student": notified,
+            }
         except Exception as e:
             return JSONResponse(
                 status_code=400,
@@ -579,9 +609,13 @@ async def set_candidate_status(
         form = await request.form()
         status = form.get("status")
         next_url = form.get("next_url")
+        notify_student = str(form.get("notify_student", "")).strip().lower() in ("1", "true", "on", "yes")
+        raw_msg = str(form.get("notify_message") or "").strip()[:300]
+        notify_message = raw_msg or None
         if status in VALID_EMPLOYER_PROFILE_STATUSES:
             acc = await update_employer_candidate_status(db, access_uuid, employer.id, new_status=status)
-            await _notify_stage_change_best_effort(db, acc, status)
+            if notify_student:
+                await _notify_stage_change_best_effort(db, acc, status, notify_message=notify_message)
 
         if next_url and next_url.startswith("/employer"):
             return RedirectResponse(next_url, status_code=302)

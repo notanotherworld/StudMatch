@@ -30,6 +30,41 @@
 </div>
 {% endif %}
 
+{% if hr_funnel %}
+<div class="card" style="margin-bottom:20px;">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
+    <div>
+      <h2 style="font-size:16px;font-weight:700;">📈 Платформенная воронка HR ({{ funnel_days }} дн.)</h2>
+      <div style="font-size:12px;color:var(--muted);">Конверсия лайков в мэтчи и распределение по этапам Канбан</div>
+    </div>
+    <div style="display:flex;gap:6px;">
+      {% for d in [7, 30, 90] %}
+      <a href="/admin/vacancies?status={{ current_status }}&report_status={{ current_report_status }}&days={{ d }}{% if q %}&q={{ q|urlencode }}{% endif %}"
+         class="btn btn-sm {% if funnel_days == d %}btn-primary{% else %}btn-ghost{% endif %}">{{ d }} дн.</a>
+      {% endfor %}
+    </div>
+  </div>
+  <div class="grid grid-4" style="margin-bottom:6px;">
+    <div style="background:var(--surface2);padding:12px;border-radius:10px;">
+      <div style="font-size:11px;color:var(--muted);">Отклики / Лайки HR</div>
+      <div style="font-size:20px;font-weight:800;" class="mono">{{ hr_funnel.candidate_likes }} / {{ hr_funnel.hr_likes }}</div>
+    </div>
+    <div style="background:var(--surface2);padding:12px;border-radius:10px;">
+      <div style="font-size:11px;color:var(--muted);">Мэтчи (конверсия)</div>
+      <div style="font-size:20px;font-weight:800;color:var(--accent2);" class="mono">{{ hr_funnel.matches_count }} ({{ hr_funnel.match_rate_pct }}%)</div>
+    </div>
+    <div style="background:var(--surface2);padding:12px;border-radius:10px;">
+      <div style="font-size:11px;color:var(--muted);">Интервью / Офферы</div>
+      <div style="font-size:20px;font-weight:800;color:var(--accent2);" class="mono">{{ hr_funnel.interviews_count }} / {{ hr_funnel.offers_count }}</div>
+    </div>
+    <div style="background:var(--surface2);padding:12px;border-radius:10px;">
+      <div style="font-size:11px;color:var(--muted);">Нанято (найм от мэтчей)</div>
+      <div style="font-size:20px;font-weight:800;color:var(--success);" class="mono">{{ hr_funnel.hired_count }} ({{ hr_funnel.hire_rate_pct }}%)</div>
+    </div>
+  </div>
+</div>
+{% endif %}
+
 <!-- Фильтры и поиск -->
 <div class="card" style="margin-bottom:20px;">
   <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">

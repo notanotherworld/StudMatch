@@ -849,7 +849,11 @@ def hr_vacancies_list_keyboard(vacancies: List[Dict[str, Any]]) -> InlineKeyboar
 hr_vacancies_select_keyboard = hr_vacancies_list_keyboard
 
 
-def hr_candidate_swipe_keyboard(vacancy_id: Any, candidate_user_id: int) -> InlineKeyboardMarkup:
+def hr_candidate_swipe_keyboard(
+    vacancy_id: Any,
+    candidate_user_id: int,
+    has_resume: bool = False,
+) -> InlineKeyboardMarkup:
     """
     Inline-клавиатура карточки кандидата для HR.
     Все кнопки с callback_data строго начинаются с 'hrswipe:' или 'hrvac:' и <= 64 байт.
@@ -859,13 +863,18 @@ def hr_candidate_swipe_keyboard(vacancy_id: Any, candidate_user_id: int) -> Inli
     builder.button(text="❤️ Пригласить", callback_data=f"hrswipe:like:{v_hex}:{candidate_user_id}")
     builder.button(text="👎 Пропуск", callback_data=f"hrswipe:skip:{v_hex}:{candidate_user_id}")
     builder.button(text="💌 С приглашением", callback_data=f"hrswipe:letter:{v_hex}:{candidate_user_id}")
+    if has_resume:
+        builder.button(text="📄 Резюме PDF", callback_data=f"hrswipe:resume:{v_hex}:{candidate_user_id}")
     builder.button(text="🔍 Фильтры", callback_data=f"hrvac:flt:{v_hex}")
     builder.button(text="🔄 Сменить вакансию", callback_data="hrvac:list")
     builder.button(
         text="📱 В Mini App",
         web_app=WebAppInfo(url=f"{settings.webapp_url}?startapp=hr_vac_{v_str}"),
     )
-    builder.adjust(2, 2, 2)
+    if has_resume:
+        builder.adjust(2, 2, 2, 1)
+    else:
+        builder.adjust(2, 2, 2)
     return builder.as_markup()
 
 

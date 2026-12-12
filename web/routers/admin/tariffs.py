@@ -13,10 +13,13 @@ import re
 from web.dependencies import get_db, get_current_admin, require_superadmin, check_csrf, generate_csrf_token
 from database.models import Payment, PaymentStatus
 from bot.utils.dynamic_settings import (
+    get_hr_tariffs_catalog,
     get_payment_products_catalog,
+    save_hr_tariffs_catalog,
     save_payment_products_catalog,
     set_system_setting,
 )
+from services.hr_billing import get_hr_tariff_sales_stats
 from web.utils.audit import log_admin_action
 
 router = APIRouter()
@@ -58,6 +61,17 @@ async def tariffs_page(
         item["sales_count"] = meta_sales["count"]
         item["sales_revenue"] = meta_sales["revenue"]
 
+    hr_catalog = await get_hr_tariffs_catalog()
+    hr_sales = await get_hr_tariff_sales_stats(db)
+    hr_total_count = 0
+    hr_total_revenue = 0.0
+    for ht in hr_catalog:
+        hs = hr_sales.get(ht.get("code", ""), {"count": 0, "revenue": 0.0})
+        ht["sales_count"] = hs["count"]
+        ht["sales_revenue"] = hs["revenue"]
+        hr_total_count += int(hs["count"])
+        hr_total_revenue += float(hs["revenue"])
+
     token_str = generate_csrf_token(request.cookies.get("admin_token", ""))
 
     return templates.TemplateResponse(
@@ -68,6 +82,9 @@ async def tariffs_page(
             "catalog": catalog,
             "total_sales_count": total_sales_count,
             "total_sales_revenue": total_sales_revenue,
+            "hr_catalog": hr_catalog,
+            "hr_total_count": hr_total_count,
+            "hr_total_revenue": hr_total_revenue,
             "csrf_token": token_str,
             "error_msg": error,
             "success_msg": success,
@@ -266,3 +283,70 @@ async def delete_tariff(
         details=f"Удален тариф '{product_id}'",
     )
     return RedirectResponse("/admin/tariffs?success=Тариф+успешно+удалён", status_code=302)
+
+
+@router.post("/tariffs/hr/save", dependencies=[Depends(check_csrf)])
+async def save_hr_tariff(
+    code: str = Form(...),
+    name: str = Form(...),
+    price_rub: int = Form(...),
+    duration_days: int = Form(default=30),
+    max_active_vacancies: int = Form(default=3),
+    daily_likes_limit: int = Form(default=30),
+    bonus_likes: int = Form(default=0),
+    description: str = Form(default=""),
+    admin=Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+):
+    clean_code = code.strip()
+    catalog = await get_hr_tariffs_catalog()
+    updated = False
+    for item in catalog:
+        if item.get("code") == clean_code:
+            item["name"] = name.strip()[:100] or item.get("name", clean_code)
+            item["price"] = max(0, int(price_rub))
+            item["duration_days"] = max(0, int(duration_days))
+            item["max_active_vacancies"] = max(0, int(max_active_vacancies))
+            item["daily_likes_limit"] = max(0, int(daily_likes_limit))
+            item["bonus_likes"] = max(0, int(bonus_likes))
+            item["description"] = description.strip()[:300]
+            updated = True
+            break
+
+    if not updated:
+        return RedirectResponse("/admin/tariffs?error=HR-тариф+не+найден", status_code=302)
+
+    await save_hr_tariffs_catalog(catalog)
+    await log_admin_action(
+        db=db,
+        admin=admin,
+        action="save_hr_tariff",
+        target_type="hr_tariff",
+        target_id=clean_code,
+        details=f"Обновлён HR-тариф '{clean_code}' ({price_rub} ₽)",
+    )
+    return RedirectResponse("/admin/tariffs?success=HR-тариф+обновлён", status_code=302)
+
+
+@router.post("/tariffs/hr/{code}/toggle", dependencies=[Depends(check_csrf)])
+async def toggle_hr_tariff(
+    code: str,
+    admin=Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+):
+    clean_code = code.strip()
+    catalog = await get_hr_tariffs_catalog()
+    for item in catalog:
+        if item.get("code") == clean_code:
+            item["is_active"] = not bool(item.get("is_active", True))
+            break
+    await save_hr_tariffs_catalog(catalog)
+    await log_admin_action(
+        db=db,
+        admin=admin,
+        action="toggle_hr_tariff",
+        target_type="hr_tariff",
+        target_id=clean_code,
+        details=f"Переключен статус HR-тарифа '{clean_code}'",
+    )
+    return RedirectResponse("/admin/tariffs?success=Статус+HR-тарифа+обновлён", status_code=302)

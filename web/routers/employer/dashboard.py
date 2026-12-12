@@ -18,6 +18,7 @@ from database.vacancy_crud import (
     list_employer_vacancies,
 )
 from services.vacancy_matching import (
+    get_employer_funnel_analytics,
     get_employer_vacancy_quota_status,
     get_hr_daily_likes_status,
 )
@@ -101,6 +102,7 @@ async def employer_dashboard(
         .limit(4)
     )
     recent_requests = list(recent_requests_res.scalars().all())
+    funnel_analytics = await get_employer_funnel_analytics(db, employer.id, days=30)
 
     return templates.TemplateResponse(
         "employer/dashboard.html",
@@ -119,5 +121,6 @@ async def employer_dashboard(
             "total_responses": total_responses,
             "total_matches": total_matches,
             "unread_chats_count": unread_chats_count,
+            "funnel_analytics": funnel_analytics,
         },
     )
