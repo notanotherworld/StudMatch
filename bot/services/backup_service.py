@@ -3,7 +3,7 @@
 
 Покрывает:
 - Дамп PostgreSQL (pg_dump -> gzip) с проверкой целостности архива.
-- Архивацию загрузок (web/static/uploads/, исключая cache/) и бакетов MinIO S3 (tar.gz).
+- Архивацию загрузок (web/static/uploads/, исключая cache/), приватных PDF (uploads/resumes/) и бакетов MinIO S3 (tar.gz).
 - Опциональное симметричное шифрование (AES-256-CBC + PBKDF2 через OpenSSL).
 - Выгрузку во внешнее S3-хранилище (Yandex Object Storage, Selectel, B2, R2 и др.) и/или
   в закрытый Telegram-канал (с автоматическим разбиением файлов > 48 МБ).
@@ -199,15 +199,33 @@ def dump_postgres(dest_path: Path, pg_cfg: dict) -> Path:
         raise
 
 
+def _private_resumes_dir(uploads: Path, override: Optional[Path]) -> Optional[Path]:
+    """В стандартной раскладке обе директории отсчитываются от одного корня проекта."""
+    public = uploads.absolute()
+    standard = public.parts[-3:] == ("web", "static", "uploads")
+    if override is None:
+        if not standard:
+            return None  # Для нестандартных путей не подмешиваем файлы текущего проекта.
+        override = public.parents[2] / "uploads" / "resumes"
+    private = Path(override)
+    static = public.parent if standard else public
+    if private.is_symlink() or private.resolve().is_relative_to(static.resolve()):
+        raise ValueError("Каталог резюме должен быть отдельным от публичной статики")
+    return private
+
+
 def create_media_archive(
     dest_path: Path,
     uploads_dir: Path,
     include_minio: bool = True,
     minio_client: Any = None,
+    *, resumes_dir: Optional[Path] = None,
 ) -> dict:
-    """Архивирует web/static/uploads (без cache/) и объекты MinIO в tar.gz."""
+    """Архивирует публичные uploads, приватные резюме и MinIO раздельно."""
     dest_path = Path(dest_path)
     uploads_dir = Path(uploads_dir)
+    private = _private_resumes_dir(uploads_dir, resumes_dir)
+    resumes_count = 0
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = dest_path.with_name(dest_path.name + ".tmp")
     if tmp_path.exists():
@@ -230,6 +248,13 @@ def create_media_archive(
                         rel = fpath.relative_to(uploads_dir).as_posix()
                         tar.add(str(fpath), arcname=f"uploads/{rel}", recursive=False)
                         uploads_count += 1
+
+            if private is not None and private.exists():
+                for pdf in sorted(private.iterdir()):
+                    if pdf.suffix.lower() != ".pdf" or pdf.is_symlink() or not pdf.is_file():
+                        continue
+                    tar.add(str(pdf), arcname=f"resumes/{pdf.name}", recursive=False)
+                    resumes_count += 1
 
             if include_minio:
                 try:
@@ -295,6 +320,7 @@ def create_media_archive(
         return {
             "path": dest_path,
             "uploads_count": uploads_count,
+            "resumes_count": resumes_count,
             "minio_objects_count": minio_objects_count,
             "minio_error": minio_error,
         }
@@ -329,13 +355,16 @@ def restore_media_archive(
     uploads_dir: Path,
     encryption_key: str = "",
     minio_client: Any = None,
+    *, resumes_dir: Optional[Path] = None,
 ) -> dict:
-    """Восстанавливает uploads/ и объекты MinIO из .tar.gz или .tar.gz.enc."""
+    """Восстанавливает uploads/, приватные резюме и MinIO из .tar.gz или .tar.gz.enc."""
     archive_path = Path(archive_path)
     uploads_dir = Path(uploads_dir)
     if not archive_path.is_file():
         raise FileNotFoundError(f"Архив медиа не найден: {archive_path}")
 
+    private = _private_resumes_dir(uploads_dir, resumes_dir)
+    resumes_restored = 0
     uploads_restored = 0
     minio_restored = 0
     decrypted_tmp: Optional[Path] = None
@@ -356,6 +385,11 @@ def restore_media_archive(
             validated: List[tuple[tarfile.TarInfo, Path]] = []
             for m in members:
                 rel_path = _validate_tar_member(m)
+                if m.isreg() and rel_path.parts[0] == "resumes":
+                    if private is None:
+                        raise ValueError("Для восстановления приватных PDF укажите resumes_dir")
+                    if len(rel_path.parts) != 2 or rel_path.suffix.lower() != ".pdf":
+                        raise ValueError(f"Неверная запись резюме: {m.name}")
                 validated.append((m, rel_path))
 
             uploads_root = uploads_dir.resolve()
@@ -382,6 +416,25 @@ def restore_media_archive(
                     with extracted, open(target, "wb") as out_f:
                         shutil.copyfileobj(extracted, out_f)
                     uploads_restored += 1
+
+                elif parts[0] == "resumes" and private is not None:
+                    private.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    target = private / rel_path.name
+                    if target.is_symlink() or target.resolve().parent != private.resolve():
+                        raise ValueError(f"Некорректный путь резюме: {member.name}")
+                    extracted = tar.extractfile(member)
+                    if extracted is None:
+                        raise ValueError(f"Не удалось извлечь резюме: {member.name}")
+                    # Записываем с приватными правами и заменяем файл лишь после полной записи.
+                    with extracted, tempfile.NamedTemporaryFile(dir=private, delete=False) as out_f:
+                        temp_pdf = Path(out_f.name)
+                        try:
+                            shutil.copyfileobj(extracted, out_f)
+                            out_f.close()
+                            os.replace(temp_pdf, target)
+                        finally:
+                            temp_pdf.unlink(missing_ok=True)
+                    resumes_restored += 1
 
                 elif len(parts) >= 3 and parts[0] == "minio":
                     bucket = parts[1]
@@ -412,6 +465,7 @@ def restore_media_archive(
 
         return {
             "uploads_restored": uploads_restored,
+            **({"resumes_restored": resumes_restored} if resumes_restored else {}),
             "minio_restored": minio_restored,
         }
     finally:
@@ -793,6 +847,7 @@ async def run_backup_cycle(
     minio_client: Any = None,
     s3_client: Any = None,
     tg_session: Optional[aiohttp.ClientSession] = None,
+    *, resumes_dir: Optional[Path] = None,
 ) -> dict:
     """Выполняет полный цикл: PostgreSQL + Media/MinIO + шифрование + S3/TG + манифест + ротация."""
     start_mono = time.monotonic()
@@ -833,6 +888,7 @@ async def run_backup_cycle(
     media_size = 0
     media_sha = ""
     uploads_count = 0
+    resumes_count = 0
     minio_objects_count = 0
     media_error: Optional[str] = None
 
@@ -866,7 +922,9 @@ async def run_backup_cycle(
                 uploads_path,
                 True,
                 minio_client,
+                resumes_dir=resumes_dir,
             )
+            resumes_count = int(media_res.get("resumes_count", 0))
             uploads_count = int(media_res.get("uploads_count", 0))
             minio_objects_count = int(media_res.get("minio_objects_count", 0))
             if media_res.get("minio_error"):
@@ -886,10 +944,11 @@ async def run_backup_cycle(
             media_size = media_artifact.stat().st_size
             media_sha = await asyncio.to_thread(sha256_file, media_artifact)
             logger.info(
-                "📦 Архив медиа готов: %s (%s, uploads=%d, minio=%d)",
+                "📦 Архив медиа готов: %s (%s, uploads=%d, resumes=%d, minio=%d)",
                 media_artifact.name,
                 _format_bytes(media_size),
                 uploads_count,
+                resumes_count,
                 minio_objects_count,
             )
         except Exception as exc:
@@ -957,7 +1016,7 @@ async def run_backup_cycle(
                     media_caption = (
                         f"🖼 <b>StudMatch Media &amp; MinIO Backup</b>\n"
                         f"Дата: <code>{now_msk.strftime('%d.%m.%Y %H:%M MSK')}</code>\n"
-                        f"Файлы: uploads={uploads_count}, MinIO={minio_objects_count}\n"
+                        f"Файлы: uploads={uploads_count}, resumes={resumes_count}, MinIO={minio_objects_count}\n"
                         f"Размер: <code>{_format_bytes(media_size)}</code>"
                     )
                     uploaded_media = await upload_to_telegram(
@@ -1019,6 +1078,7 @@ async def run_backup_cycle(
             "size_bytes": media_size,
             "sha256": media_sha,
             "uploads_count": uploads_count,
+            "resumes_count": resumes_count,
             "minio_objects_count": minio_objects_count,
             "error": media_error,
         },
@@ -1196,7 +1256,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     group.add_argument("--daemon", action="store_true", help="Запустить демон ежедневных бэкапов")
     group.add_argument("--list-s3", action="store_true", help="Показать список бэкапов во внешнем S3")
     group.add_argument("--download-s3", nargs="+", metavar=("KEY", "DEST_DIR"), help="Скачать бэкап из S3")
-    group.add_argument("--restore-media", metavar="ARCHIVE_PATH", help="Восстановить uploads/ и MinIO из архива")
+    group.add_argument("--restore-media", metavar="ARCHIVE_PATH", help="Восстановить uploads/, резюме и MinIO из архива")
 
     args = parser.parse_args(argv)
 
@@ -1238,7 +1298,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         stats = restore_media_archive(archive, Path("web/static/uploads"))
         print(
             f"✅ Медиа восстановлено: uploads={stats['uploads_restored']}, "
-            f"minio={stats['minio_restored']}"
+            f"resumes={stats.get('resumes_restored', 0)}, minio={stats['minio_restored']}"
         )
         return 0
 

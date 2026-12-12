@@ -50,8 +50,8 @@
       <div style="font-size:20px;font-weight:800;" class="mono">{{ hr_funnel.candidate_likes }} / {{ hr_funnel.hr_likes }}</div>
     </div>
     <div style="background:var(--surface2);padding:12px;border-radius:10px;">
-      <div style="font-size:11px;color:var(--muted);">Мэтчи (конверсия)</div>
-      <div style="font-size:20px;font-weight:800;color:var(--accent2);" class="mono">{{ hr_funnel.matches_count }} ({{ hr_funnel.match_rate_pct }}%)</div>
+      <div style="font-size:11px;color:var(--muted);">Мэтчи / конверсия новых пар</div>
+      <div style="font-size:20px;font-weight:800;color:var(--accent2);" class="mono">{{ hr_funnel.matches_count }} / {% if hr_funnel.first_like_pairs %}{{ hr_funnel.match_rate_pct }}%{% else %}—{% endif %}</div>
     </div>
     <div style="background:var(--surface2);padding:12px;border-radius:10px;">
       <div style="font-size:11px;color:var(--muted);">Интервью / Офферы</div>

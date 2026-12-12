@@ -71,7 +71,7 @@
   <div class="kpi-mini">
     <div class="kpi-mini-lbl">Мэтчи</div>
     <div class="kpi-mini-val" style="color:var(--success);">{{ s.matches_count }}</div>
-    <div style="font-size:11px;color:var(--text-muted);margin-top:4px;">Match Rate: {{ s.match_rate_pct }}%</div>
+    <div style="font-size:11px;color:var(--text-muted);margin-top:4px;">{% if s.first_like_pairs %}Новые пары: {{ s.converted_pairs }} из {{ s.first_like_pairs }} ({{ s.match_rate_pct }}%){% else %}Нет новых пар{% endif %}</div>
   </div>
   <div class="kpi-mini">
     <div class="kpi-mini-lbl">Интервью / Офферы / Найм</div>
@@ -84,6 +84,11 @@
     <div style="font-size:11px;color:var(--text-muted);margin-top:4px;">Раскрыто TG: {{ s.tg_unlocked_count }}</div>
   </div>
 </div>
+
+<p style="font-size:13px;color:var(--text-muted);margin:0 0 16px;">
+  Конверсия — доля пар «кандидат — вакансия», у которых первый лайк был в выбранные дни и состоялся мэтч.
+  Число мэтчей включает также ответы на более ранние лайки. Время до мэтча считаем с первого лайка. Дни — по Москве.
+</p>
 
 <!-- Визуальная воронка -->
 <div class="card" style="margin-bottom:24px;">
@@ -120,7 +125,7 @@
           <th style="padding:10px 8px;">Отклики</th>
           <th style="padding:10px 8px;">Лайки HR</th>
           <th style="padding:10px 8px;">Мэтчи</th>
-          <th style="padding:10px 8px;">Match %</th>
+          <th style="padding:10px 8px;">Конверсия новых пар</th>
           <th style="padding:10px 8px;">TG</th>
           <th style="padding:10px 8px;">Интервью+</th>
           <th style="padding:10px 8px;">Оффер+</th>
@@ -135,7 +140,7 @@
           <td style="padding:10px 8px;">{{ row.candidate_likes }}</td>
           <td style="padding:10px 8px;">{{ row.hr_likes }}</td>
           <td style="padding:10px 8px;font-weight:800;color:var(--success);">{{ row.matches_count }}</td>
-          <td style="padding:10px 8px;">{{ row.match_rate_pct }}%</td>
+          <td style="padding:10px 8px;">{% if row.first_like_pairs %}{{ row.match_rate_pct }}% ({{ row.converted_pairs }}/{{ row.first_like_pairs }}){% else %}—{% endif %}</td>
           <td style="padding:10px 8px;">{{ row.tg_unlocked_count }}</td>
           <td style="padding:10px 8px;">{{ row.interview_count }}</td>
           <td style="padding:10px 8px;">{{ row.offer_count }}</td>

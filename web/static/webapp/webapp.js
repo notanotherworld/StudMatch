@@ -14939,8 +14939,8 @@
           <div class="hr-funnel-mini-lbl">Мэтчи</div>
         </div>
         <div class="hr-funnel-mini-stat">
-          <div class="hr-funnel-mini-val">${Number(s.match_rate_pct || 0)}%</div>
-          <div class="hr-funnel-mini-lbl">Конверсия</div>
+          <div class="hr-funnel-mini-val">${s.first_like_pairs === 0 ? "—" : Number(s.match_rate_pct || 0) + "%"}</div>
+          <div class="hr-funnel-mini-lbl">Конверсия новых пар</div>
         </div>
         <div class="hr-funnel-mini-stat">
           <div class="hr-funnel-mini-val">${offerHired}</div>

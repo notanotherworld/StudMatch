@@ -10,12 +10,13 @@ import logging
 import time
 import uuid
 import weakref
+from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 import bcrypt
-from sqlalchemy import inspect as sa_inspect, select
+from sqlalchemy import and_, func, inspect as sa_inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.config import settings
@@ -44,6 +45,8 @@ from database.models import (
 from database.vacancy_crud import (
     approve_vacancy_match_telegram,
     as_str_list,
+    candidate_skill_ids,
+    candidate_skill_names,
     consume_invite_token_atomic,
     count_employer_active_slots,
     count_hr_daily_likes,
@@ -54,6 +57,7 @@ from database.vacancy_crud import (
     create_vacancy_report_atomic,
     create_vacancy_row,
     deactivate_recruiter_link,
+    dedupe_skills as _dedupe_skills,
     delete_vacancy_row,
     get_active_recruiters_for_employer,
     get_active_recruiters_for_user,
@@ -288,23 +292,6 @@ def _normalize_work_format_token(val: Optional[str]) -> Optional[str]:
     return low
 
 
-def _dedupe_skills(skills: List[str], limit: int = 25) -> List[str]:
-    seen = set()
-    out: List[str] = []
-    for item in skills:
-        clean = str(item).strip()
-        if not clean:
-            continue
-        low = clean.lower()
-        if low in seen:
-            continue
-        seen.add(low)
-        out.append(clean[:60])
-        if len(out) >= limit:
-            break
-    return out
-
-
 async def _send_tg_safe(
     user_id: int,
     text: str,
@@ -519,8 +506,6 @@ async def unlink_recruiter(
 # Квоты и тарифы
 # ─────────────────────────────────────────────────────────────
 def _msk_today_str(now_utc: Optional[datetime] = None) -> str:
-    from datetime import timedelta
-
     now = now_utc or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
@@ -1040,13 +1025,8 @@ async def moderate_vacancy(
 async def extract_candidate_skills(
     db: AsyncSession, profiles: List[Profile]
 ) -> Dict[int, List[str]]:
-    tag_ids = set()
-    for p in profiles:
-        for tid in (p.career_skills or []):
-            try:
-                tag_ids.add(int(tid))
-            except Exception:
-                pass
+    profile_tags = {p.user_id: candidate_skill_ids(p.career_skills) for p in profiles}
+    tag_ids = {tid for ids in profile_tags.values() for tid in ids}
 
     tag_map: Dict[int, str] = {}
     if tag_ids:
@@ -1054,16 +1034,10 @@ async def extract_candidate_skills(
         for tag in res.scalars().all():
             tag_map[tag.id] = tag.name
 
-    out: Dict[int, List[str]] = {}
-    for p in profiles:
-        raw_skills: List[str] = []
-        for tid in (p.career_skills or []):
-            if tid in tag_map:
-                raw_skills.append(tag_map[tid])
-        if p.career_custom_skills:
-            raw_skills.extend(as_str_list(p.career_custom_skills))
-        out[p.user_id] = _dedupe_skills(raw_skills, limit=30)
-    return out
+    return {
+        p.user_id: candidate_skill_names(profile_tags[p.user_id], p.career_custom_skills, tag_map)
+        for p in profiles
+    }
 
 
 def compute_skill_and_profile_score(
@@ -1394,6 +1368,10 @@ async def get_candidates_feed_for_vacancy(
     if vacancy.status != "active":
         raise ValidationError("Вакансия сейчас неактивна и недоступна для подбора кандидатов")
 
+    wf_filter = _normalize_work_format_token(work_format) if work_format else None
+    skills_tokens = [
+        t.strip().lower() for t in (skills_q or "").replace(";", ",").split(",") if t.strip()
+    ]
     users, incoming_map = await list_candidates_for_vacancy_feed(
         db,
         vacancy_id=vacancy_id,
@@ -1402,15 +1380,11 @@ async def get_candidates_feed_for_vacancy(
         max_year=max_year,
         only_verified=only_verified,
         min_rating=min_rating,
+        work_formats=WORK_FORMAT_ALIASES.get(wf_filter, {wf_filter}) if wf_filter else None,
+        skills_tokens=skills_tokens,
     )
-
     profiles = [u.profile for u in users if u.profile is not None]
     skills_map = await extract_candidate_skills(db, profiles)
-
-    wf_filter = _normalize_work_format_token(work_format) if work_format else None
-    skills_tokens = [
-        t.strip().lower() for t in (skills_q or "").replace(";", ",").split(",") if t.strip()
-    ]
 
     ranked_tier1: List[Tuple[float, Dict[str, Any]]] = []
     ranked_tier2: List[Tuple[float, float, Dict[str, Any]]] = []
@@ -1420,23 +1394,7 @@ async def get_candidates_feed_for_vacancy(
         if not prof:
             continue
         priv = u.privacy
-        if wf_filter:
-            cand_wf = _normalize_work_format_token(prof.career_work_format)
-            if cand_wf != wf_filter:
-                continue
-
         cand_skills = skills_map.get(u.id, [])
-        if skills_tokens:
-            hay = " ".join(
-                [
-                    " ".join(cand_skills),
-                    prof.career_goal or "",
-                    prof.major or "",
-                ]
-            ).lower()
-            if not any(tok in hay for tok in skills_tokens):
-                continue
-
         hide_course = bool(priv and priv.hide_course)
         pct, sort_score, matched = compute_skill_and_profile_score(
             vacancy, prof, u, cand_skills, hide_course=hide_course
@@ -2356,6 +2314,69 @@ def _normalize_kanban_stage_bucket(status: Optional[str]) -> str:
     return "new"
 
 
+@dataclass
+class _FunnelEvents:
+    swipes: List[VacancySwipe]
+    matches: List[VacancyMatch]
+    first_likes: Dict[Tuple[uuid.UUID, int], datetime]
+    new_pairs: Counter[uuid.UUID]
+    converted: Counter[uuid.UUID]
+
+    def conversion(self, vacancy_id: Optional[uuid.UUID] = None) -> Dict[str, Any]:
+        total = self.new_pairs[vacancy_id] if vacancy_id is not None else sum(self.new_pairs.values())
+        hits = self.converted[vacancy_id] if vacancy_id is not None else sum(self.converted.values())
+        return {
+            "first_like_pairs": total,
+            "converted_pairs": hits,
+            "match_rate_pct": round(100.0 * hits / total, 1) if total else 0.0,
+        }
+
+
+async def _funnel_events(
+    db: AsyncSession, days: int, now_utc: datetime, vacancy_ids: Optional[List[uuid.UUID]] = None,
+) -> _FunnelEvents:
+    """События за календарные дни МСК и конверсия пар с первым лайком за эти дни."""
+    msk = timezone(timedelta(hours=3))
+    today = now_utc.astimezone(msk).replace(hour=0, minute=0, second=0, microsecond=0)
+    cutoff = (today - timedelta(days=days - 1)).astimezone(timezone.utc)
+    swipe_query = select(VacancySwipe).where(VacancySwipe.created_at.between(cutoff, now_utc))
+    match_query = select(VacancyMatch).where(VacancyMatch.created_at.between(cutoff, now_utc))
+    if vacancy_ids is not None:
+        swipe_query = swipe_query.where(VacancySwipe.vacancy_id.in_(vacancy_ids))
+        match_query = match_query.where(VacancyMatch.vacancy_id.in_(vacancy_ids))
+    swipes = list((await db.scalars(swipe_query)).all())
+    matches = list((await db.scalars(match_query)).all())
+
+    # Первый лайк ищем за всю историю, но только для пар с активностью в окне.
+    # UNION устраняет дубли, включая два лайка и мэтч одной и той же пары.
+    pairs = swipe_query.where(VacancySwipe.action == "like").with_only_columns(
+        VacancySwipe.vacancy_id, VacancySwipe.candidate_user_id,
+    ).union(match_query.with_only_columns(
+        VacancyMatch.vacancy_id, VacancyMatch.candidate_user_id,
+    )).subquery()
+    first_rows = await db.execute(
+        select(VacancySwipe.vacancy_id, VacancySwipe.candidate_user_id, func.min(VacancySwipe.created_at))
+        .join(pairs, and_(
+            VacancySwipe.vacancy_id == pairs.c.vacancy_id,
+            VacancySwipe.candidate_user_id == pairs.c.candidate_user_id,
+        ))
+        .where(VacancySwipe.action == "like", VacancySwipe.created_at <= now_utc)
+        .group_by(VacancySwipe.vacancy_id, VacancySwipe.candidate_user_id)
+    )
+    matched = {(m.vacancy_id, m.candidate_user_id) for m in matches}
+    events = _FunnelEvents(swipes, matches, {}, Counter(), Counter())
+    for vid, uid, first_at in first_rows:
+        first = _to_utc_aware(first_at)
+        if first is None:
+            continue
+        events.first_likes[vid, uid] = first
+        if first >= cutoff:
+            events.new_pairs[vid] += 1
+            if (vid, uid) in matched:
+                events.converted[vid] += 1
+    return events
+
+
 async def get_employer_funnel_analytics(
     db: AsyncSession,
     employer_id: int,
@@ -2363,12 +2384,8 @@ async def get_employer_funnel_analytics(
     days: int = 30,
     vacancy_id: Optional[uuid.UUID] = None,
 ) -> Dict[str, Any]:
-    from datetime import timedelta
-    from statistics import median
-
     clean_days = 30 if days not in (7, 30, 90) else days
     now_utc = datetime.now(timezone.utc)
-    cutoff = now_utc - timedelta(days=clean_days)
 
     vacancies = await list_employer_vacancies(db, employer_id)
     if vacancy_id is not None:
@@ -2391,6 +2408,8 @@ async def get_employer_funnel_analytics(
                 "hr_skips": 0,
                 "matches_count": 0,
                 "tg_unlocked_count": 0,
+                "first_like_pairs": 0,
+                "converted_pairs": 0,
                 "match_rate_pct": 0.0,
                 "interview_rate_pct": 0.0,
                 "offer_rate_pct": 0.0,
@@ -2402,21 +2421,8 @@ async def get_employer_funnel_analytics(
             "daily_series": [],
         }
 
-    swipes_res = await db.execute(
-        select(VacancySwipe).where(
-            VacancySwipe.vacancy_id.in_(vac_ids),
-            VacancySwipe.created_at >= cutoff,
-        )
-    )
-    swipes = list(swipes_res.scalars().all())
-
-    matches_res = await db.execute(
-        select(VacancyMatch).where(
-            VacancyMatch.vacancy_id.in_(vac_ids),
-            VacancyMatch.created_at >= cutoff,
-        )
-    )
-    matches = list(matches_res.scalars().all())
+    events = await _funnel_events(db, clean_days, now_utc, vac_ids)
+    swipes, matches = events.swipes, events.matches
 
     access_res = await db.execute(
         select(EmployerProfileAccess).where(
@@ -2427,16 +2433,6 @@ async def get_employer_funnel_analytics(
     )
     accesses = list(access_res.scalars().all())
     access_by_match = {a.vacancy_match_id: a for a in accesses if a.vacancy_match_id}
-
-    # Индекс первого лайка по паре для расчёта времени до мэтча
-    first_swipe_time: Dict[Tuple[uuid.UUID, int], datetime] = {}
-    for sw in swipes:
-        if sw.action != "like" or not sw.created_at:
-            continue
-        pair = (sw.vacancy_id, sw.candidate_user_id)
-        dt = _to_utc_aware(sw.created_at)
-        if dt and (pair not in first_swipe_time or dt < first_swipe_time[pair]):
-            first_swipe_time[pair] = dt
 
     per_vac_map: Dict[uuid.UUID, Dict[str, Any]] = {}
     for v in vacancies:
@@ -2510,14 +2506,12 @@ async def get_employer_funnel_analytics(
         if bucket:
             bucket["stages"][st_bucket] += 1
 
-        first_dt = first_swipe_time.get((m.vacancy_id, m.candidate_user_id))
+        first_dt = events.first_likes.get((m.vacancy_id, m.candidate_user_id))
         match_dt = _to_utc_aware(m.created_at)
         if first_dt and match_dt and match_dt >= first_dt:
             match_durations.append((match_dt - first_dt).total_seconds())
 
     matches_total = len(matches)
-    outbound_base = max(cand_likes, hr_likes, 1) if (cand_likes or hr_likes) else 0
-    match_rate = round((matches_total / outbound_base) * 100.0, 1) if outbound_base else 0.0
 
     reached_interview = (
         summary_stages["interview"] + summary_stages["offer"] + summary_stages["hired"]
@@ -2526,11 +2520,8 @@ async def get_employer_funnel_analytics(
     hired_count = summary_stages["hired"]
 
     per_vacancy_list: List[Dict[str, Any]] = []
-    for row in per_vac_map.values():
-        v_base = max(row["candidate_likes"], row["hr_likes"])
-        row["match_rate_pct"] = (
-            round((row["matches_count"] / v_base) * 100.0, 1) if v_base > 0 else 0.0
-        )
+    for vid, row in per_vac_map.items():
+        row.update(events.conversion(vid))
         v_matches = row["matches_count"]
         v_st = row["stages"]
         row["interview_count"] = v_st["interview"] + v_st["offer"] + v_st["hired"]
@@ -2558,7 +2549,7 @@ async def get_employer_funnel_analytics(
             "hr_skips": hr_skips,
             "matches_count": matches_total,
             "tg_unlocked_count": tg_unlocked_total,
-            "match_rate_pct": match_rate,
+            **events.conversion(),
             "interview_rate_pct": (
                 round((reached_interview / matches_total) * 100.0, 1) if matches_total > 0 else 0.0
             ),
@@ -2579,20 +2570,9 @@ async def get_employer_funnel_analytics(
 async def get_admin_hr_funnel_analytics(
     db: AsyncSession, *, days: int = 30
 ) -> Dict[str, Any]:
-    from datetime import timedelta
-
     clean_days = 30 if days not in (7, 30, 90) else days
-    cutoff = datetime.now(timezone.utc) - timedelta(days=clean_days)
-
-    swipes_res = await db.execute(
-        select(VacancySwipe).where(VacancySwipe.created_at >= cutoff)
-    )
-    swipes = list(swipes_res.scalars().all())
-
-    matches_res = await db.execute(
-        select(VacancyMatch).where(VacancyMatch.created_at >= cutoff)
-    )
-    matches = list(matches_res.scalars().all())
+    events = await _funnel_events(db, clean_days, datetime.now(timezone.utc))
+    swipes, matches = events.swipes, events.matches
 
     match_ids = [m.id for m in matches]
     access_by_match: Dict[uuid.UUID, EmployerProfileAccess] = {}
@@ -2616,7 +2596,6 @@ async def get_admin_hr_funnel_analytics(
         acc = access_by_match.get(m.id)
         stages[_normalize_kanban_stage_bucket(acc.status if acc else "new")] += 1
 
-    base_likes = max(cand_likes, hr_likes)
     interviews = stages["interview"] + stages["offer"] + stages["hired"]
     offers = stages["offer"] + stages["hired"]
 
@@ -2629,7 +2608,7 @@ async def get_admin_hr_funnel_analytics(
         "interviews_count": interviews,
         "offers_count": offers,
         "hired_count": stages["hired"],
-        "match_rate_pct": round((matches_count / base_likes) * 100.0, 1) if base_likes > 0 else 0.0,
+        **events.conversion(),
         "hire_rate_pct": round((stages["hired"] / matches_count) * 100.0, 1) if matches_count > 0 else 0.0,
         "stages": stages,
     }

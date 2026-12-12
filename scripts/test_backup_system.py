@@ -362,6 +362,9 @@ async def test_run_backup_cycle_e2e_and_failure_alerting(tmp_path: Path):
     (uploads / "avatars").mkdir(parents=True)
     (uploads / "avatars" / "pic.png").write_bytes(b"png-data")
 
+    resumes = tmp_path / "private" / "resumes"
+    resumes.mkdir(parents=True)
+    (resumes / "123_cv.pdf").write_bytes(b"local-resume")
     fake_minio = _FakeMinioClient({"documents": {"u1/doc.pdf": b"pdf-data"}})
     mock_s3 = MagicMock()
     sizes: Dict[str, int] = {}
@@ -401,6 +404,7 @@ async def test_run_backup_cycle_e2e_and_failure_alerting(tmp_path: Path):
             uploads_dir=uploads,
             pg_cfg={"host": "postgres", "port": 5432, "user": "studmatch", "password": "pw", "database": "studmatch"},
             minio_client=fake_minio,
+            resumes_dir=resumes,
             s3_client=mock_s3,
             tg_session=tg_sess,
         )
@@ -408,6 +412,14 @@ async def test_run_backup_cycle_e2e_and_failure_alerting(tmp_path: Path):
     assert manifest["status"] == "ok"
     assert manifest["db"]["ok"] is True
     assert manifest["media"]["ok"] is True
+    assert manifest["media"]["resumes_count"] == 1
+    target = tmp_path / "restored_private"
+    restored = backup_service.restore_media_archive(
+        bdir / manifest["media"]["file"], tmp_path / "restored_public",
+        minio_client=_FakeMinioClient({}), resumes_dir=target,
+    )
+    assert restored["resumes_restored"] == 1
+    assert (target / "123_cv.pdf").read_bytes() == b"local-resume"
     assert manifest["s3"]["ok"] is True
     assert manifest["telegram"]["ok"] is True
     assert manifest["offsite_ok"] is True

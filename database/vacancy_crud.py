@@ -20,6 +20,7 @@ from database.models import (
     EmployerInviteToken,
     EmployerProfileAccess,
     EmployerRecruiter,
+    InterestTag,
     Profile,
     ReportStatus,
     User,
@@ -54,6 +55,35 @@ def as_str_list(val: Any) -> List[str]:
         return [part.strip() for part in raw.replace(";", ",").split(",") if part.strip()]
     text_val = str(val).strip()
     return [text_val] if text_val else []
+
+
+def dedupe_skills(skills: List[str], limit: int = 25) -> List[str]:
+    seen = set()
+    out: List[str] = []
+    for item in skills:
+        clean = str(item).strip()
+        if not clean:
+            continue
+        low = clean.lower()
+        if low in seen:
+            continue
+        seen.add(low)
+        out.append(clean[:60])
+        if len(out) >= limit:
+            break
+    return out
+
+
+def candidate_skill_ids(value: Any) -> List[int]:
+    # PostgreSQL возвращает ARRAY, SQLite — текст JSON. Сохраняем порядок тегов.
+    return [int(tid) for tid in as_str_list(value) if tid.isdecimal()]
+
+
+def candidate_skill_names(ids: List[int], custom: Optional[str], tag_map: Dict[int, str]) -> List[str]:
+    """Одинаковые порядок и состав навыков для поиска, скоринга и карточки."""
+    skills = [tag_map[tid] for tid in ids if tid in tag_map]
+    skills.extend(as_str_list(custom))
+    return dedupe_skills(skills, limit=30)
 
 
 def next_msk_reset_utc() -> datetime:
@@ -612,6 +642,9 @@ async def list_candidates_for_vacancy_feed(
     only_verified: bool = False,
     min_rating: Optional[float] = None,
     limit: int = 250,
+    *,
+    work_formats: Optional[set[str]] = None,
+    skills_tokens: Optional[List[str]] = None,
 ) -> Tuple[List[User], Dict[int, VacancySwipe]]:
     already_swiped = exists(
         select(VacancySwipe.id).where(
@@ -668,17 +701,53 @@ async def list_candidates_for_vacancy_feed(
     if min_rating is not None:
         conditions.append(Profile.rating_score >= min_rating)
 
-    users_res = await db.execute(
+    # Сначала фильтруем, затем ограничиваем пул для скоринга. Читаем только поля
+    # поиска порциями, не загружая полные анкеты для каждого пропущенного ряда.
+    order = (incoming_exists.desc(), Profile.rating_score.desc(), User.last_active_at.desc(), User.id)
+    eligible = (
         select(User)
         .join(Profile, Profile.user_id == User.id)
         .outerjoin(UserPrivacy, UserPrivacy.user_id == User.id)
-        .options(
+        .where(*conditions)
+        .order_by(*order)
+    )
+    if skills_tokens or work_formats:
+        tokens = skills_tokens or []
+        tag_map: Dict[int, str] = {}
+        if tokens:
+            tags = await db.execute(select(InterestTag.id, InterestTag.name))
+            tag_map = {tid: name for tid, name in tags}
+        matches = []
+        fields = eligible.with_only_columns(
+            User.id, Profile.career_work_format, Profile.career_skills,
+            Profile.career_custom_skills, Profile.career_goal, Profile.major,
+        )
+        rows = await db.stream(fields.execution_options(yield_per=250))
+        try:
+            async for uid, fmt, skills, custom, goal, major in rows:
+                if work_formats and (fmt or "").strip().lower() not in work_formats:
+                    continue
+                if tokens:
+                    # Поисковая фраза может охватывать несколько соседних навыков.
+                    names = candidate_skill_names(candidate_skill_ids(skills), custom, tag_map)
+                    haystack = " ".join([" ".join(names), goal or "", major or ""]).lower()
+                    if not any(token in haystack for token in tokens):
+                        continue
+                matches.append(uid)
+                if len(matches) >= limit:
+                    break
+        finally:
+            await rows.close()
+        if not matches:
+            return [], {}
+        eligible = eligible.where(User.id.in_(matches))
+
+    users_res = await db.execute(
+        eligible.options(
             selectinload(User.profile),
             selectinload(User.university),
             selectinload(User.privacy),
         )
-        .where(*conditions)
-        .order_by(incoming_exists.desc(), Profile.rating_score.desc(), User.last_active_at.desc())
         .limit(limit)
     )
     users = list(users_res.scalars().all())

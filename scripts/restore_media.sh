@@ -25,7 +25,7 @@ if [ ! -f "$ARCHIVE_FILE" ]; then
 fi
 
 echo "=================================================="
-echo "⚠️ WARNING: You are about to restore uploads/ and MinIO objects from:"
+echo "⚠️ WARNING: You are about to restore uploads/, private resumes and MinIO objects from:"
 echo "   $ARCHIVE_FILE"
 echo "Existing files with matching names will be overwritten!"
 echo "=================================================="
@@ -46,7 +46,7 @@ cleanup() {
 trap cleanup EXIT
 
 cd "$PROJECT_DIR"
-mkdir -p "$PROJECT_DIR/backups" "$PROJECT_DIR/web/static/uploads"
+mkdir -p "$PROJECT_DIR/backups" "$PROJECT_DIR/web/static/uploads" "$PROJECT_DIR/uploads/resumes"
 
 if [[ "$ARCHIVE_ABS" == "$PROJECT_DIR/"* ]]; then
     REL_PATH="${ARCHIVE_ABS#"$PROJECT_DIR/"}"

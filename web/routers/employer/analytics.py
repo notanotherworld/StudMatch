@@ -79,8 +79,9 @@ async def employer_analytics_export_csv(
     writer = csv.writer(output, delimiter=";")
     writer.writerow([
         "Вакансия", "Статус", "Направление", "Отклики студентов",
-        "Лайки HR", "Мэтчи", "Match Rate (%)", "Раскрыто TG",
+        "Лайки HR", "Мэтчи", "Конверсия новых пар (%)", "Раскрыто TG",
         "Интервью+", "Оффер+", "Нанято", "Отказы",
+        "Новые пары", "Мэтчи новых пар",
     ])
     for row in analytics["per_vacancy"]:
         st = row["stages"]
@@ -91,12 +92,14 @@ async def employer_analytics_export_csv(
             row["candidate_likes"],
             row["hr_likes"],
             row["matches_count"],
-            row["match_rate_pct"],
+            row["match_rate_pct"] if row["first_like_pairs"] else "",
             row["tg_unlocked_count"],
             row["interview_count"],
             row["offer_count"],
             row["hired_count"],
             st.get("rejected", 0),
+            row["first_like_pairs"],
+            row["converted_pairs"],
         ]))
 
     return Response(
