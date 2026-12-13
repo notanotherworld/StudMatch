@@ -7,7 +7,7 @@ from typing import Optional, List
 
 from sqlalchemy import (
     BigInteger, Boolean, DateTime, Enum, Float, ForeignKey,
-    Integer, Numeric, String, Text, ARRAY, func, UniqueConstraint, Index, text,
+    Integer, Numeric, String, Text, ARRAY, JSON, func, UniqueConstraint, Index, text,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -340,7 +340,9 @@ class Profile(Base):
     age: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)              # Возраст студента (16–35)
     year: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)             # 2 (1–6 курс)
     major: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)        # 3 (Институт/факультет)
-    interest_ids: Mapped[Optional[List[int]]] = mapped_column(ARRAY(Integer), nullable=True)  # 4
+    interest_ids: Mapped[Optional[List[int]]] = mapped_column(
+        ARRAY(Integer).with_variant(JSON(none_as_null=True), "sqlite"), nullable=True
+    )
     custom_interests: Mapped[Optional[str]] = mapped_column(Text, nullable=True)               # Кастомные интересы
     goal: Mapped[Optional[str]] = mapped_column(Text, nullable=True)                           # 5 (О себе / цель)
     # Пол и предпочтения (для Знакомств)
@@ -1299,7 +1301,6 @@ class EmployerPayment(Base):
 
     employer: Mapped["Employer"] = relationship(back_populates="payments_b2b")
     initiated_by_recruiter: Mapped[Optional["EmployerRecruiter"]] = relationship()
-
 
 
 

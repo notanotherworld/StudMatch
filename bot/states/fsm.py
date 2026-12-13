@@ -13,6 +13,7 @@ class AuthState(StatesGroup):
 
 class ProfileState(StatesGroup):
     waiting_name = State()        # Вопрос 1: Имя
+    waiting_signup_preferences = State()  # Быстрый старт: видимость и знакомства
     waiting_age = State()         # Вопрос 2: Возраст
     waiting_year = State()        # Вопрос 3: Курс
     waiting_major = State()       # Вопрос 4: Факультет

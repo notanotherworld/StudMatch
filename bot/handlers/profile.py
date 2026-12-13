@@ -1,5 +1,5 @@
 """
-Создание анкеты — 5 вопросов + фото (FSM).
+Первая анкета, полное редактирование и профили отдельных режимов.
 """
 import asyncio
 import html
@@ -13,9 +13,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from bot.config import settings
+from bot.services import signup
 from bot.states.fsm import ProfileState, CareerProfileState, ProjectProfileState, ProjectCreateState
 from bot.keyboards.swipe import (
-    age_keyboard, year_keyboard, interests_keyboard, main_menu_keyboard, mode_keyboard,
+    age_keyboard, year_keyboard, interests_keyboard, main_menu_keyboard,
     rudn_institutes_keyboard, RUDN_INSTITUTES, cancel_reply_keyboard,
     gender_keyboard, target_gender_keyboard,
     career_skills_keyboard, career_work_format_keyboard, CAREER_SKILLS_LIST,
@@ -33,8 +34,13 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 router = Router()
 
 
-async def start_profile_creation(message: Message, state: FSMContext) -> None:
-    """Начать заполнение анкеты знакомств с первого вопроса."""
+async def start_profile_creation(message: Message, state: FSMContext, *, sender=None, quick=True) -> None:
+    """Новичку — короткая форма, для редактирования остаётся полная."""
+    await state.clear()
+    if quick:
+        await signup.advance(message, state, ProfileState.waiting_name, quick_signup=True,
+                             suggestion=signup.suggested_name(sender or message.from_user))
+        return
     await state.set_state(ProfileState.waiting_name)
     await message.answer(
         "📋 <b>Создание анкеты «❤️ Знакомства»</b>\n\n"
@@ -96,6 +102,7 @@ async def cancel_profile_callback(callback: CallbackQuery, state: FSMContext, us
 
 @router.message(
     StateFilter(
+        ProfileState.waiting_signup_preferences,
         ProfileState.waiting_name,
         ProfileState.waiting_age,
         ProfileState.waiting_year,
@@ -189,6 +196,33 @@ async def cancel_or_route_menu_during_profile(message: Message, state: FSMContex
         await cmd_start(message, CommandObject(prefix="/", command="start", args=None), state, user, db)
 
 
+@router.callback_query(F.data == "signup:name", ProfileState.waiting_name)
+async def use_telegram_name(callback: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    name = signup.suggested_name(callback.from_user)
+    if not name or not data.get("quick_signup") or data.get("suggestion") != name:
+        await callback.answer("Напиши имя текстом.", show_alert=True)
+        return
+    await callback.answer()
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await signup.advance(callback.message, state, ProfileState.waiting_age, name=name)
+
+
+@router.callback_query(F.data.in_(set(signup.PREFERENCES)), ProfileState.waiting_signup_preferences)
+async def signup_preferences(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await signup.advance(callback.message, state, ProfileState.waiting_photo, choice=callback.data)
+
+
+@router.callback_query(F.data == "signup:back", ProfileState.waiting_photo)
+async def back_to_preferences(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    if (await state.get_data()).get("quick_signup"):
+        await callback.message.edit_reply_markup(reply_markup=None)
+        await signup.advance(callback.message, state, ProfileState.waiting_signup_preferences)
+
+
 # ─── Вопрос 1: Имя ────────────────────────────────────────────
 @router.message(ProfileState.waiting_name)
 async def process_name(message: Message, state: FSMContext, user: User, db: AsyncSession):
@@ -203,10 +237,12 @@ async def process_name(message: Message, state: FSMContext, user: User, db: Asyn
 
     await state.update_data(name=raw_name)
     await state.set_state(ProfileState.waiting_age)
+    if await signup.prompt(message, state):
+        return
     await message.answer(
         f"👋 Отлично, <b>{html.escape(raw_name)}</b>!\n\n"
         "<b>Шаг 2 из 8 — Твой возраст</b>\n"
-        "Сколько тебе лет? Напиши число (16–35) или выбери кнопку ниже:",
+        "Сколько тебе лет? Напиши число (18–60) или выбери кнопку ниже:",
         parse_mode="HTML",
         reply_markup=age_keyboard(),
     )
@@ -220,15 +256,17 @@ async def process_age_callback(callback: CallbackQuery, state: FSMContext):
         await callback.answer()
         await callback.message.answer("Напиши свой возраст числом (например: <code>19</code>):", parse_mode="HTML")
         return
-    try:
-        age = int(val)
-    except ValueError:
-        age = 18
+    if not val.isdecimal() or len(val) != 2 or not 18 <= int(val) <= 60:
+        await callback.answer("Укажи возраст от 18 до 60 лет.", show_alert=True)
+        return
+    age = int(val)
 
     await state.update_data(age=age)
     await callback.message.edit_reply_markup(reply_markup=None)
     await callback.answer()
     await state.set_state(ProfileState.waiting_year)
+    if await signup.prompt(callback.message, state):
+        return
     await callback.message.answer(
         f"✅ Возраст: <b>{age} лет</b> записан!\n\n"
         "<b>Шаг 3 из 8 — На каком ты курсе?</b>",
@@ -239,16 +277,15 @@ async def process_age_callback(callback: CallbackQuery, state: FSMContext):
 
 @router.message(ProfileState.waiting_age)
 async def process_age_message(message: Message, state: FSMContext):
-    if not message.text:
-        await message.answer("⚠️ Пожалуйста, введи корректный возраст числом от 16 до 35 (или выбери кнопку выше).")
-        return
-    text_val = message.text.strip()
-    if not text_val.isdigit() or not (15 <= int(text_val) <= 60):
-        await message.answer("Пожалуйста, введи корректный возраст числом от 16 до 35 (или выбери кнопку выше).")
+    text_val = (message.text or "").strip()
+    if not text_val.isdecimal() or len(text_val) != 2 or not 18 <= int(text_val) <= 60:
+        await message.answer("Укажи возраст от 18 до 60 лет.")
         return
     age = int(text_val)
     await state.update_data(age=age)
     await state.set_state(ProfileState.waiting_year)
+    if await signup.prompt(message, state):
+        return
     await message.answer(
         f"✅ Возраст: <b>{age} лет</b> записан!\n\n"
         "<b>Шаг 3 из 8 — На каком ты курсе?</b>",
@@ -260,11 +297,17 @@ async def process_age_message(message: Message, state: FSMContext):
 # ─── Вопрос 3: Курс ───────────────────────────────────────────
 @router.callback_query(F.data.startswith("year:"), ProfileState.waiting_year)
 async def process_year(callback: CallbackQuery, state: FSMContext):
-    year = int(callback.data.split(":")[1])
+    val = callback.data.split(":")[1]
+    if val not in {"1", "2", "3", "4", "5", "6"}:
+        await callback.answer("Выбери курс от 1 до 6.", show_alert=True)
+        return
+    year = int(val)
     await state.update_data(year=year)
     await callback.message.edit_reply_markup(reply_markup=None)
     await callback.answer()
     await state.set_state(ProfileState.waiting_major)
+    if await signup.prompt(callback.message, state):
+        return
     await callback.message.answer(
         f"✅ <b>{year} курс</b> записан!\n\n"
         "<b>Шаг 4 из 8 — Институт / Факультет</b>\n"
@@ -278,11 +321,16 @@ async def process_year(callback: CallbackQuery, state: FSMContext):
 @router.callback_query(F.data.startswith("major_idx:"), ProfileState.waiting_major)
 async def process_major_callback(callback: CallbackQuery, state: FSMContext, db: AsyncSession):
     idx = int(callback.data.split(":")[1])
-    major = RUDN_INSTITUTES[idx] if 0 <= idx < len(RUDN_INSTITUTES) else "РУДН"
-    await state.update_data(major=major, selected_interests=[])
+    if not 0 <= idx < len(RUDN_INSTITUTES):
+        await callback.answer("Выбери институт или введи название вручную.", show_alert=True)
+        return
+    major = RUDN_INSTITUTES[idx]
     await callback.message.edit_reply_markup(reply_markup=None)
     await callback.answer()
-
+    if (await state.get_data()).get("quick_signup"):
+        await signup.advance(callback.message, state, ProfileState.waiting_signup_preferences, major=major)
+        return
+    await state.update_data(major=major, selected_interests=[])
     result = await db.execute(select(InterestTag).order_by(InterestTag.id))
     tags = list(result.scalars().all())
 
@@ -307,6 +355,9 @@ async def process_major(message: Message, state: FSMContext, db: AsyncSession):
         await message.answer("Направление должно быть от 2 до 100 символов.")
         return
 
+    if (await state.get_data()).get("quick_signup"):
+        await signup.advance(message, state, ProfileState.waiting_signup_preferences, major=raw_major)
+        return
     await state.update_data(major=raw_major, selected_interests=[])
 
     # Загружаем теги
@@ -518,7 +569,21 @@ async def _save_media_and_complete(
 ):
     data = await state.get_data()
     prof = user.profile
-
+    if data.get("quick_signup"):
+        if not user.consent_given or not photos or (prof and prof.is_complete):
+            await message.answer("Не удалось подтвердить анкету. Вернись через /start.")
+            return
+        _, gender, target = signup.PREFERENCES[data["choice"]]
+        visible = data["choice"] != "signup:private"
+        await update_profile(
+            db, user.id, name=data["name"], age=data["age"], year=data["year"], major=data["major"],
+            gender=gender, target_gender=target, photos=photos, avatar_file_id=photos[0],
+            video_file_id=video_file_id, is_visible=visible, is_complete=True,
+        )
+        await state.clear()
+        notice = "Анкета видна в поиске." if visible else "Анкета скрыта из поиска. Включить показ можно в настройках."
+        await _show_new_profile_menu(message, user, db, notice)
+        return
     if data.get("editing_media_from_settings"):
         main_avatar = photos[0] if photos else (prof.avatar_file_id if prof else None)
         await update_profile(
@@ -569,7 +634,7 @@ async def _save_media_and_complete(
         photos=photos,
         video_file_id=video_file_id,
         is_complete=True,
-        is_visible=True,
+        is_visible=prof.is_visible if was_complete else True,
     )
 
     await state.clear()
@@ -584,6 +649,11 @@ async def _save_media_and_complete(
         await show_my_profile(message, user, db, view_mode="dating")
         return
 
+    await _show_new_profile_menu(message, user, db, "Анкета видна в поиске.")
+
+
+async def _show_new_profile_menu(message, user, db, notice):
+    from bot.handlers.start import show_sections, _is_user_hr
     verify_tip = ""
     from bot.config import settings
     if not user.email_verified and getattr(settings, "EMAIL_VERIFICATION_ENABLED", False):
@@ -592,17 +662,17 @@ async def _save_media_and_complete(
             "чтобы получить бейдж <b>[ 🎓 Верифицирован ]</b>, <b>+100 баллов</b> к рейтингу и <b>+3 ⭐️ Суперлайка</b>!</i>"
         )
 
-    await message.answer(
-        f"🎉 <b>Профиль сохранён!</b>{verify_tip}\n\n"
-        "Теперь выбери режим, в котором хочешь искать людей:",
-        parse_mode="HTML",
-        reply_markup=mode_keyboard(),
+    await show_sections(
+        message, f"🎉 <b>Анкета сохранена!</b> {notice}{verify_tip}", is_hr=await _is_user_hr(db, user.id),
     )
 
 
 @router.callback_query(F.data == "media:keep_existing", ProfileState.waiting_photo)
 async def process_media_keep_existing_callback(callback: CallbackQuery, state: FSMContext, user: User, db: AsyncSession):
     """Использовать уже сохраненные медиа (фото/видео) без повторной загрузки."""
+    if (await state.get_data()).get("quick_signup"):
+        await callback.answer("Пришли хотя бы одно фото.", show_alert=True)
+        return
     await callback.answer()
     await callback.message.edit_reply_markup(reply_markup=None)
     prof = user.profile
@@ -611,13 +681,18 @@ async def process_media_keep_existing_callback(callback: CallbackQuery, state: F
     await _save_media_and_complete(existing_photos, existing_video, callback.message, state, user, db)
 
 
+@router.callback_query(F.data.startswith("signup:save:"), ProfileState.waiting_photo)
 @router.callback_query(F.data == "media:done", ProfileState.waiting_photo)
 async def process_media_done_callback(callback: CallbackQuery, state: FSMContext, user: User, db: AsyncSession):
     data = await state.get_data()
+    expected = signup.confirmation(data["choice"]) if data.get("quick_signup") else "media:done"
+    if callback.data != expected:
+        await callback.answer("Выбор изменился. Нажми «Сохранить» в последнем сообщении.", show_alert=True)
+        return
     photos = list(data.get("photos", []))
     video_id = data.get("video_file_id")
 
-    if not photos and not (user.profile and user.profile.avatar_file_id):
+    if not photos and (data.get("quick_signup") or not (user.profile and user.profile.avatar_file_id)):
         await callback.answer("Пожалуйста, загрузи хотя бы 1 фото для анкеты!", show_alert=True)
         return
 
@@ -717,6 +792,11 @@ async def _process_media_upload_locked(
         notes.append("⚠️ <i>Видео превышает лимит 10 МБ и не было добавлено.</i>")
 
     notes_text = ("\n" + "\n".join(notes)) if notes else ""
+    if data.get("quick_signup"):
+        if notes:
+            await message.answer(notes_text, parse_mode="HTML")
+        await signup.prompt(message, state)
+        return
 
     await message.answer(
         f"✅ <b>Медиа получено!</b>\n\n"
@@ -1452,4 +1532,3 @@ async def process_project_delete(callback: CallbackQuery, user: User, db: AsyncS
         await callback.answer("Не удалось удалить проект.", show_alert=True)
 
     await _render_my_projects(callback.message, user, db)
-

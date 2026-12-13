@@ -33,13 +33,19 @@
     setTimeout(syncViewportHeight, 150);
   });
 
+  let signupReturnPending = false;
   document.addEventListener("visibilitychange", function () {
     if (document.visibilityState === "visible") {
       const activeId = tg?.initDataUnsafe?.user?.id;
       const savedId = localStorage.getItem("studmatch_tg_user_id");
       if (activeId && savedId && String(activeId) !== String(savedId)) {
         console.log("[StudMatch] Active user mismatch detected on visibility change. Switching user...");
+        signupReturnPending = false;
         authenticateUser();
+      } else if (signupReturnPending) {
+        signupReturnPending = false;
+        // Вкладка профиля могла остаться открытой, пока анкета заполнялась в чате.
+        if (state.activeTab === "profile") loadProfile();
       }
     }
   });
@@ -7559,6 +7565,10 @@
               </button>
             </div>
 
+            ${needsStudentSignup(u) ? `
+              <button type="button" class="btn-primary" id="completeSignupBtn" style="margin-bottom:18px;">
+                Заполнить анкету в боте →
+              </button>` : ""}
             <!-- Header: Name, Age, Subtitle & Edit Button -->
             <div class="profile-header-row">
               <div class="profile-header-avatar-col">
@@ -7807,6 +7817,7 @@
         </div>
       `;
 
+      container.querySelector("#completeSignupBtn")?.addEventListener("click", openSignupInBot);
       // Setup Hero Slider gestures
       const heroWrap = document.getElementById("myProfileHeroWrap");
       if (hasRealPhotos) {
@@ -8763,6 +8774,20 @@
   const onboardingSkipBtn = document.getElementById("onboardingSkipBtn");
   const onboardingCloseBtn = document.getElementById("onboardingCloseBtn");
 
+  function needsStudentSignup(user) {
+    return user?.is_complete === false && !user.hr_profiles?.length;
+  }
+
+  function openSignupInBot() {
+    const bot = (window.BOT_USERNAME || "").trim().replace(/^@/, "");
+    if (!/^[a-zA-Z0-9_]+$/.test(bot)) {
+      showAppToast("Чтобы продолжить, отправь /start в чате с ботом StudMatch.");
+      return;
+    }
+    signupReturnPending = true;
+    openTelegramContact(`${bot}?start=signup`);
+  }
+
   function setOnboardingSlide(idx) {
     currentOnboardingSlide = Math.max(0, Math.min(idx, totalOnboardingSlides - 1));
     const slides = document.querySelectorAll(".onboarding-slide");
@@ -8773,20 +8798,33 @@
     dots.forEach((d, i) => {
       d.classList.toggle("active", i === currentOnboardingSlide);
     });
+    const last = currentOnboardingSlide === totalOnboardingSlides - 1;
+    const signup = needsStudentSignup(state.currentUser);
     if (onboardingNextBtn) {
-      if (currentOnboardingSlide === totalOnboardingSlides - 1) {
-        onboardingNextBtn.innerHTML = "🎁 Забрать 2 месяца и начать!";
-      } else {
-        onboardingNextBtn.innerHTML = "Далее →";
-      }
+      const finish = state.currentUser?.is_complete ? "Открыть профиль" : "Перейти в приложение";
+      onboardingNextBtn.textContent = last ? (signup ? "Заполнить анкету в боте" : finish) : "Далее →";
+    }
+    if (onboardingCloseBtn) {
+      onboardingCloseBtn.textContent = signup && !last ? "Сразу к анкете →" : "Перейти в приложение";
+      onboardingCloseBtn.hidden = last && !signup && !state.currentUser?.is_complete;
     }
   }
+
+  const profileTitle = document.getElementById("onboardingProfileTitle");
+  const profileDesc = document.getElementById("onboardingProfileDesc");
+  const defaultProfileTitle = profileTitle?.textContent;
+  const defaultProfileDesc = profileDesc?.textContent;
 
   function openOnboarding(force = false) {
     if (!onboardingScreen) return;
     if (!force && localStorage.getItem("studmatch_onboarded") === "1") {
       return;
     }
+    const signup = needsStudentSignup(state.currentUser);
+    if (profileTitle) profileTitle.textContent = signup ? "Одна анкета для старта" : defaultProfileTitle;
+    if (profileDesc) profileDesc.textContent = signup
+      ? "В боте шесть шагов. Хватит одного фото. Интересы добавишь позже, а анкету можно скрыть из поиска."
+      : defaultProfileDesc;
     setOnboardingSlide(0);
     onboardingScreen.classList.add("active");
     triggerHaptic("light");
@@ -8803,9 +8841,11 @@
     triggerHaptic("light");
     if (currentOnboardingSlide < totalOnboardingSlides - 1) {
       setOnboardingSlide(currentOnboardingSlide + 1);
-    } else {
-      closeOnboarding();
+      return;
     }
+    closeOnboarding();
+    if (needsStudentSignup(state.currentUser)) openSignupInBot();
+    else if (state.currentUser?.is_complete) switchTab("profile");
   });
 
   onboardingSkipBtn?.addEventListener("click", () => {
@@ -8814,6 +8854,9 @@
 
   onboardingCloseBtn?.addEventListener("click", () => {
     closeOnboarding();
+    if (currentOnboardingSlide < totalOnboardingSlides - 1 && needsStudentSignup(state.currentUser)) {
+      openSignupInBot();
+    }
   });
 
   // Touch swipe gestures for onboarding

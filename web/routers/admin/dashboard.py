@@ -14,6 +14,20 @@ router = APIRouter()
 templates = Jinja2Templates(directory="web/templates")
 
 
+async def signup_stats(db: AsyncSession, since: datetime) -> dict:
+    """Текущее состояние анкет одной группы новых пользователей, без тестовых аккаунтов."""
+    total, consented, complete = (await db.execute(
+        select(
+            func.count(User.id),
+            func.count(User.id).filter(User.consent_given.is_(True)),
+            func.count(User.id).filter(User.consent_given.is_(True), Profile.is_complete.is_(True)),
+        ).select_from(User).outerjoin(Profile, Profile.user_id == User.id)
+        .where(User.created_at >= since, User.is_fake.is_not(True))
+    )).one()
+    return {"total": total, "consented": consented, "complete": complete,
+            "pct": round(100 * complete / total, 1) if total else None}
+
+
 @router.get("/dashboard", response_class=HTMLResponse)
 async def dashboard(
     request: Request,
@@ -52,6 +66,7 @@ async def dashboard(
     ) or 0
 
     stats = {
+        "signup": await signup_stats(db, now - timedelta(days=7)),
         "total_users": total_users or 0,
         "verified_users": verified_users or 0,
         "new_today": new_today or 0,

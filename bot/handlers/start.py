@@ -1,7 +1,7 @@
 """
 Хэндлер /start:
 1. Показ соглашения о персональных данных
-2. После согласия — переход к email-верификации
+2. Первая анкета или меню разделов
 """
 import html
 from aiogram import Router, F
@@ -12,8 +12,9 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from typing import Optional
-from bot.states.fsm import ConsentState, AuthState
-from bot.keyboards.swipe import consent_keyboard, main_menu_keyboard, hr_invite_linked_keyboard
+from bot.states.fsm import ConsentState
+from bot.services import signup
+from bot.keyboards.swipe import consent_keyboard, main_menu_keyboard, hr_invite_linked_keyboard, feature_keyboard
 from database.crud import set_user_consent, get_user, add_superlikes
 from database.models import User
 from web.utils.legal import get_legal_urls
@@ -101,14 +102,9 @@ async def _process_hr_invite_link(
 
 WELCOME_TEXT = """👋 <b>Добро пожаловать в StudMatch!</b>
 
-Здесь ты найдёшь:
-🎯 <b>Соратников</b> для кейс-чемпионатов и хакатонов
-🤝 <b>Друзей</b> по интересам и учёбе
-❤️ <b>Любовь</b> (да, здесь такое тоже случается)
+Здесь можно познакомиться со студентами, найти команду для проекта или выбрать стажировку.
 
-Набирай баллы в Зале славы, поднимайся в топ и становись заметным для лучших компаний. Или просто покажи миру свою индивидуальность!
-
-Всё начинается с одной анкеты. Заполни её — это займёт буквально пару минут! ✨"""
+Для старта нужна одна анкета. Заполни её за 6 шагов: хватит одного фото, а интересы и рассказ о себе можно добавить позже. Показывать ли тебя в поиске, решаешь ты."""
 
 CONSENT_TEXT = (
     "📋 <b>Согласие на обработку персональных данных (152-ФЗ РФ)</b>\n\n"
@@ -132,6 +128,8 @@ from aiogram.filters import CommandObject, CommandStart
 
 @router.message(CommandStart())
 async def cmd_start(message: Message, command: CommandObject, state: FSMContext, user: User, db: AsyncSession):
+    if (not command.args or command.args == "signup") and await _resume_signup(message, state, user):
+        return
     await state.clear()
 
     # Обработка реферальной ссылки (start=ref_123456)
@@ -176,15 +174,11 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext,
             await send_buy_menu(message, user)
             return
 
-    # Сообщение #1 — Приветственное вступление
-    await message.answer(WELCOME_TEXT, parse_mode="HTML")
-
-    # Уже дал согласие?
     if user.consent_given:
-        await _after_consent(message, state, user, db)
+        await _after_consent(message, state, user, db, sender=message.from_user)
         return
 
-    # Сообщение #2 — Соглашение с кнопкой "Принимаю"
+    await message.answer(WELCOME_TEXT, parse_mode="HTML")
     if hr_token:
         await state.update_data(pending_hr_token=hr_token)
     await state.set_state(ConsentState.waiting_consent)
@@ -241,7 +235,7 @@ async def consent_accepted(callback: CallbackQuery, state: FSMContext, user: Use
         if linked:
             return
 
-    await _after_consent(callback.message, state, user, db)
+    await _after_consent(callback.message, state, user, db, sender=callback.from_user)
 
 
 @router.callback_query(F.data == "consent:decline", ConsentState.waiting_consent)
@@ -259,6 +253,8 @@ async def consent_declined(callback: CallbackQuery, state: FSMContext):
 async def update_announcement_open(callback: CallbackQuery, user: User, db: AsyncSession, state: FSMContext):
     """Обработка кнопки «🚀 Открыть СтудМэч» из рассылки об обновлении."""
     await callback.answer()
+    if await _resume_signup(callback.message, state, user):
+        return
     if state:
         await state.clear()
     if not user.consent_given:
@@ -270,10 +266,16 @@ async def update_announcement_open(callback: CallbackQuery, user: User, db: Asyn
             disable_web_page_preview=True,
         )
         return
-    await _after_consent(callback.message, state, user, db)
+    await _after_consent(callback.message, state, user, db, sender=callback.from_user)
 
 
-async def _after_consent(message: Message, state: FSMContext, user: User, db: AsyncSession):
+async def _resume_signup(message, state, user):
+    if state and user.consent_given and not (user.profile and user.profile.is_complete):
+        return await signup.prompt(message, state)
+    return False
+
+
+async def _after_consent(message: Message, state: FSMContext, user: User, db: AsyncSession, sender=None):
     """Логика после согласия: мгновенный переход к созданию анкеты или главное меню."""
     is_hr = await _is_user_hr(db, user.id)
     if not user.profile or not user.profile.is_complete:
@@ -291,71 +293,53 @@ async def _after_consent(message: Message, state: FSMContext, user: User, db: As
             )
             return
         from bot.handlers.profile import start_profile_creation
-        await start_profile_creation(message, state)
+        await start_profile_creation(message, state, sender=sender)
     else:
-        # Обновляем кнопку меню для этого пользователя
-        try:
-            from aiogram.types import MenuButtonWebApp, WebAppInfo
-            from bot.config import settings
-            await message.bot.set_chat_menu_button(
-                chat_id=message.chat.id,
-                menu_button=MenuButtonWebApp(
-                    text="🚀 StudMatch App",
-                    web_app=WebAppInfo(url=settings.webapp_url),
-                )
-            )
-        except Exception:
-            pass
+        name = html.escape(user.profile.name or "Студент")
+        await show_sections(message, f"👋 С возвращением, <b>{name}</b>!", is_hr=is_hr)
 
-        from bot.keyboards.swipe import webapp_inline_keyboard
-        safe_name = html.escape(user.profile.name or "Студент")
-        await message.answer(
-            f"👋 С возвращением, <b>{safe_name}</b>!\n\n"
-            "📱 Доступно мобильное приложение StudMatch со свайпами и мэтчами!\n"
-            "Нажми на кнопку ниже или в меню, чтобы открыть:",
-            parse_mode="HTML",
-            reply_markup=webapp_inline_keyboard(),
+
+async def show_sections(message: Message, title: str, *, is_hr: bool = False):
+    """Одинаковое меню сразу после сохранения и при возвращении."""
+    from aiogram.types import MenuButtonWebApp, WebAppInfo
+    from bot.config import settings
+
+    try:
+        await message.bot.set_chat_menu_button(
+            chat_id=message.chat.id,
+            menu_button=MenuButtonWebApp(text="🚀 StudMatch App", web_app=WebAppInfo(url=settings.webapp_url)),
         )
-        await message.answer(
-            "📋 Или выбери действие в меню:",
-            parse_mode="HTML",
-            reply_markup=main_menu_keyboard(is_hr=is_hr),
-        )
+    except Exception:
+        pass  # Встроенная кнопка приложения остаётся доступной в сообщении ниже.
+    await message.answer(title, parse_mode="HTML", reply_markup=main_menu_keyboard(is_hr=is_hr))
+    await message.answer(
+        "<b>🧭 Все разделы</b>\n\n"
+        "Выбери режим и нажми «Смотреть анкеты». Для карьеры и проектов можно дополнить профиль навыками.\n"
+        "Вакансии открываются сразу. Мэтчи, магазин, рейтинг и настройки — на клавиатуре бота.\n\n"
+        "В «Наградах» можно забрать зачёты за анкету. Вернуться сюда — /menu.",
+        parse_mode="HTML", reply_markup=feature_keyboard(),
+    )
 
 
 from aiogram.filters import StateFilter
 
+@router.message(StateFilter("*"), F.text == "🧭 Все разделы")
 @router.message(StateFilter("*"), Command("menu"))
 async def cmd_menu(message: Message, user: User, state: FSMContext = None, db: AsyncSession = None):
+    if await _resume_signup(message, state, user):
+        return
+    if state and not user.consent_given:
+        if await state.get_state() == ConsentState.waiting_consent.state:
+            await message.answer(CONSENT_TEXT, parse_mode="HTML", reply_markup=consent_keyboard(),
+                                 disable_web_page_preview=True)
+        else:
+            await cmd_start(message, CommandObject(prefix="/", command="start"), state, user, db)
+        return
     if state:
         await state.clear()
     is_hr = await _is_user_hr(db, user.id)
     if user.profile and user.profile.is_complete:
-        try:
-            from aiogram.types import MenuButtonWebApp, WebAppInfo
-            from bot.config import settings
-            await message.bot.set_chat_menu_button(
-                chat_id=message.chat.id,
-                menu_button=MenuButtonWebApp(
-                    text="🚀 StudMatch App",
-                    web_app=WebAppInfo(url=settings.webapp_url),
-                )
-            )
-        except Exception:
-            pass
-
-        from bot.keyboards.swipe import webapp_inline_keyboard
-        await message.answer(
-            "📱 <b>StudMatch WebApp:</b>\n"
-            "Нажми на кнопку, чтобы открыть приложение:",
-            parse_mode="HTML",
-            reply_markup=webapp_inline_keyboard(),
-        )
-        await message.answer(
-            "📋 <b>Главное меню:</b>",
-            parse_mode="HTML",
-            reply_markup=main_menu_keyboard(is_hr=is_hr),
-        )
+        await show_sections(message, "📋 <b>Главное меню</b>", is_hr=is_hr)
     elif is_hr:
         await message.answer(
             "👔 <b>Кабинет HR-рекрутера</b>\n\n"
@@ -368,8 +352,11 @@ async def cmd_menu(message: Message, user: User, state: FSMContext = None, db: A
             parse_mode="HTML",
             reply_markup=main_menu_keyboard(is_hr=True),
         )
+    elif state and user.consent_given:
+        from bot.handlers.profile import start_profile_creation
+        await start_profile_creation(message, state, sender=message.from_user)
     else:
-        await message.answer("❌ Сначала заполни анкету. Отправь /start")
+        await message.answer("Чтобы создать анкету, нажми /start.")
 
 
 @router.message(F.text.in_({"🚀 Открыть StudMatch App", "🚀 Открыть StudMatch", "📱 Открыть приложение", "/app", "/webapp"}))

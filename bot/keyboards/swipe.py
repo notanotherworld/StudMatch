@@ -43,7 +43,7 @@ def mode_keyboard() -> InlineKeyboardMarkup:
 def age_keyboard() -> InlineKeyboardMarkup:
     """Клавиатура быстрого выбора возраста студента."""
     builder = InlineKeyboardBuilder()
-    for a in [17, 18, 19, 20, 21, 22, 23, 24, 25]:
+    for a in range(18, 27):
         builder.button(text=str(a), callback_data=f"age:{a}")
     builder.button(text="✍️ Другой возраст", callback_data="age:custom")
     builder.button(text="❌ Отмена", callback_data="profile:cancel")
@@ -627,6 +627,22 @@ def webapp_inline_keyboard() -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
+def feature_keyboard() -> InlineKeyboardMarkup:
+    """Точки входа в существующие разделы, без выдачи ролей или подписок."""
+    builder = InlineKeyboardBuilder()
+    builder.button(text="🚀 Открыть StudMatch App", web_app=WebAppInfo(url=settings.webapp_url))
+    builder.button(text="❤️ Знакомства", callback_data="mode:dating")
+    builder.button(text="💼 Вакансии", callback_data="vswipe:next")
+    builder.button(text="🎯 Карьера", callback_data="mode:career")
+    builder.button(text="💡 Проекты", callback_data="mode:projects")
+    builder.button(text="🏅 Достижения", callback_data="settings:achievements")
+    builder.button(text="🎁 Награды", callback_data="quests:onboarding")
+    builder.button(text="🏷 Интересы", callback_data="settings:edit_interests")
+    builder.button(text="🔐 Приватность", callback_data="settings:privacy")
+    builder.adjust(1, 2)
+    return builder.as_markup()
+
+
 def main_menu_keyboard(is_hr: bool = False) -> ReplyKeyboardMarkup:
     builder = ReplyKeyboardBuilder()
     from bot.config import settings
@@ -642,6 +658,7 @@ def main_menu_keyboard(is_hr: bool = False) -> ReplyKeyboardMarkup:
     builder.button(text="🐾 Мой профиль")
     builder.button(text="⚙️ Настройки")
     builder.button(text="🪢 Пригласить друга (+50 🎓)")
+    builder.button(text="🧭 Все разделы")
     if is_hr:
         builder.adjust(1, 2, 1, 2, 2, 2)
     else:

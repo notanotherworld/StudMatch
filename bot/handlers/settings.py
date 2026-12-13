@@ -327,7 +327,7 @@ async def toggle_photo_callback(callback: CallbackQuery, user: User, db: AsyncSe
 async def edit_profile_prompt(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
     from bot.handlers.profile import start_profile_creation
-    await start_profile_creation(callback.message, state)
+    await start_profile_creation(callback.message, state, quick=False)
 
 
 @router.callback_query(F.data == "settings:edit_gender")
@@ -434,33 +434,11 @@ async def set_mode(callback: CallbackQuery, user: User, db: AsyncSession, state:
     await callback.answer(f"Режим изменён: {label}")
     await callback.message.edit_reply_markup(reply_markup=None)
 
-    if mode == ModeEnum.career and (not user.profile or not user.profile.career_is_complete):
-        from aiogram.utils.keyboard import InlineKeyboardBuilder
-        builder = InlineKeyboardBuilder()
-        builder.button(text="🚀 Заполнить анкету Карьеры", callback_data="settings:edit_career_profile")
-        builder.adjust(1)
-        await callback.message.answer(
-            f"✅ Режим изменён на <b>{label}</b>\n\n"
-            "⚠️ <b>Твоя профессиональная анкета ещё не заполнена!</b>\n"
-            "Укажи свои навыки, стек технологий и формат работы, чтобы тебя видели работодатели (HR) и студенты.",
-            parse_mode="HTML",
-            reply_markup=builder.as_markup(),
-        )
-        return
-
-    if mode == ModeEnum.projects and (not user.profile or not user.profile.project_is_complete):
-        from aiogram.utils.keyboard import InlineKeyboardBuilder
-        builder = InlineKeyboardBuilder()
-        builder.button(text="💡 Заполнить проектный профиль", callback_data="settings:edit_project_profile")
-        builder.button(text="➕ Создать свой проект", callback_data="projects:create")
-        builder.adjust(1)
-        await callback.message.answer(
-            f"✅ Режим изменён на <b>{label}</b>\n\n"
-            "⚠️ <b>Твой проектный профиль ещё не заполнен!</b>\n"
-            "Укажи свою роль и навыки для участия в стартапах или создай свой проект для поиска команды.",
-            parse_mode="HTML",
-            reply_markup=builder.as_markup(),
-        )
+    if (mode == ModeEnum.career and (not user.profile or not user.profile.career_is_complete)) or (
+        mode == ModeEnum.projects and (not user.profile or not user.profile.project_is_complete)
+    ):
+        from bot.handlers.browse import show_mode_preview
+        await show_mode_preview(callback.message, user, db, mode)
         return
 
     extra_text = ""

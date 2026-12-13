@@ -573,42 +573,57 @@ async def send_next_card(
     )
 
 
+async def show_mode_preview(message: Message, user: User, db: AsyncSession, mode: ModeEnum, offset: int = 0):
+    """До заполнения отдельного профиля показываем предложения, но не отправляем отклики."""
+    if not user.consent_given or not user.profile or not user.profile.is_complete:
+        await message.answer("Сначала заполни основную анкету. Продолжить — /start.")
+        return
+    kb = InlineKeyboardBuilder()
+    if mode == ModeEnum.projects:
+        projects = await get_projects_feed(db, viewer_user_id=user.id, offset=offset, limit=4)
+        parts = ["💡 <b>Проекты студентов</b>"]
+        for project in projects[:3]:
+            title = html.escape(project.title[:80])
+            pitch = html.escape((project.pitch or "")[:180])
+            parts.append(f"<b>{title}</b>\n{pitch}")
+        if not projects:
+            parts.append("Новых проектов пока нет. Можно создать свой.")
+        if len(projects) > 3:
+            kb.button(text="Ещё проекты →", callback_data=f"preview:projects:{offset + 3}")
+        parts.append("Чтобы присоединиться к команде, добавь роль и навыки.")
+        kb.button(text="💡 Заполнить проектный профиль", callback_data="settings:edit_project_profile")
+        kb.button(text="➕ Создать свой проект", callback_data="projects:create")
+    else:
+        parts = ["🎯 <b>Карьера</b>", "Вакансии и стажировки можно смотреть уже сейчас. "
+                 "Чтобы искать людей по навыкам, заполни карьерный профиль."]
+        kb.button(text="💼 Смотреть вакансии", callback_data="vswipe:next")
+        kb.button(text="🎯 Заполнить карьерный профиль", callback_data="settings:edit_career_profile")
+    kb.adjust(1)
+    await message.answer("\n\n".join(parts), parse_mode="HTML", reply_markup=kb.as_markup(),
+                         disable_web_page_preview=True)
+
+
+@router.callback_query(F.data.regexp(r"^preview:projects:[0-9]{1,7}$"))
+async def preview_projects(callback: CallbackQuery, user: User, db: AsyncSession):
+    await callback.answer()
+    offset = int(callback.data.rsplit(":", 1)[1])
+    await show_mode_preview(callback.message, user, db, ModeEnum.projects, offset)
+
+
 @router.message(StateFilter("*"), F.text.in_({"🔍 Смотреть анкеты", "Смотреть анкеты", "🏆 Свайп анкет", "🔥 Смотреть анкеты", "🔥 Свайп анкет"}))
 async def start_swiping(message: Message, user: User, db: AsyncSession, state: FSMContext = None):
     if state:
         await state.clear()
 
-    if user.mode == ModeEnum.projects:
-        if not user.profile or not user.profile.project_is_complete:
-            from aiogram.utils.keyboard import InlineKeyboardBuilder
-            b = InlineKeyboardBuilder()
-            b.button(text="💡 Заполнить проектный профиль", callback_data="settings:edit_project_profile")
-            b.button(text="➕ Создать проект", callback_data="projects:create")
-            b.adjust(1)
-            await message.answer(
-                "❌ <b>Твой профиль в режиме «💡 Проекты» ещё не заполнен!</b>\n\n"
-                "Укажи свою роль и стек или опубликуй свой стартап, чтобы начать поиск единомышленников.",
-                parse_mode="HTML",
-                reply_markup=b.as_markup(),
-            )
-            return
-    elif user.mode == ModeEnum.career:
-        if not user.profile or not user.profile.career_is_complete:
-            from aiogram.utils.keyboard import InlineKeyboardBuilder
-            b = InlineKeyboardBuilder()
-            b.button(text="🚀 Заполнить анкету Карьеры", callback_data="settings:edit_career_profile")
-            b.adjust(1)
-            await message.answer(
-                "❌ <b>Твой профессиональная анкета «🎯 Карьера» ещё не заполнена!</b>\n\n"
-                "Заполни свои навыки, стек и цели, чтобы начать карьерный нетворкинг и быть заметным для работодателей.",
-                parse_mode="HTML",
-                reply_markup=b.as_markup(),
-            )
-            return
-    else:
-        if not user.profile or not user.profile.is_complete:
-            await message.answer("❌ Сначала заполни анкету знакомств. Напиши /start")
-            return
+    if user.mode == ModeEnum.projects and (not user.profile or not user.profile.project_is_complete):
+        await show_mode_preview(message, user, db, ModeEnum.projects)
+        return
+    if user.mode == ModeEnum.career and (not user.profile or not user.profile.career_is_complete):
+        await show_mode_preview(message, user, db, ModeEnum.career)
+        return
+    if user.mode not in (ModeEnum.projects, ModeEnum.career) and (not user.profile or not user.profile.is_complete):
+        await message.answer("Сначала заполни анкету. Продолжить — /start.")
+        return
 
     await send_next_card(message.bot, message.chat.id, user, db)
 

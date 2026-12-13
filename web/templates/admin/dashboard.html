@@ -72,6 +72,23 @@
   </div>
 </div>
 
+{% if stats.signup is defined %}
+<section class="card" style="margin-bottom:24px;" aria-label="Заполнение анкет">
+  <div class="card-title">Регистрация · новые пользователи за последние 7 суток</div>
+  {% if stats.signup.total %}
+  <div style="display:flex;align-items:baseline;gap:12px 24px;flex-wrap:wrap;">
+    <strong class="card-value mono">{{ "%.1f"|format(stats.signup.pct) }}%</strong>
+    <span>Заполнили анкету: <b>{{ stats.signup.complete }} из {{ stats.signup.total }}</b></span>
+    <span>Приняли условия: <b>{{ stats.signup.consented }}</b></span>
+    <span>Приняли, но не завершили: <b>{{ stats.signup.consented - stats.signup.complete }}</b></span>
+  </div>
+  <div style="font-size:12px;color:var(--muted);margin-top:8px;">Доля новых аккаунтов с согласием и готовой анкетой на текущий момент. Скрытые анкеты учитываются, тестовые аккаунты — нет.</div>
+  {% else %}
+  <div>Нет новых пользователей за этот период.</div>
+  {% endif %}
+</section>
+{% endif %}
+
 <!-- Монетизация -->
 <div class="grid grid-2" style="margin-bottom:24px;">
   <div class="card">
