@@ -3086,6 +3086,60 @@
     </div>
   </div>
 
+  <dialog id="signupDialog" aria-labelledby="signupTitle">
+    <form id="signupForm" novalidate>
+      <header class="su-head">
+        <button id="signupBack" type="button" aria-label="Назад" hidden>
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 5l-7 7 7 7"/></svg>
+        </button>
+        <span id="signupStep">Шаг 1 из 2</span>
+        <button id="signupClose" type="button" aria-label="Закрыть анкету">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M6 18L18 6"/></svg>
+        </button>
+      </header>
+      <div class="su-progress" aria-hidden="true"><i></i><i></i></div>
+      <h2 id="signupTitle" tabindex="-1">Давай знакомиться</h2>
+      <fieldset id="signupBasics">
+        <p class="su-copy">Начнём с учёбы. Интересы и рассказ о себе можно добавить позже.</p>
+        <label>Имя<input id="signupName" name="name" autocomplete="given-name" placeholder="Как тебя зовут?" minlength="2" maxlength="50" required></label>
+        <div class="su-row">
+          <label>Возраст<input id="signupAge" name="age" type="number" inputmode="numeric" min="18" max="60" placeholder="18–60" required></label>
+          <label>Курс<select id="signupYear" name="year" required>
+            <option value="">Выбери</option>
+            {% for year in range(1, 7) %}<option value="{{ year }}">{{ year }} курс</option>{% endfor %}
+          </select></label>
+        </div>
+        <label>Факультет или направление<input id="signupMajor" name="major" placeholder="Например, биология" minlength="2" maxlength="100" required></label>
+      </fieldset>
+      <fieldset id="signupFinish" hidden>
+        <p class="su-copy" id="signupSummary"></p>
+        <label class="su-photo">
+          <span class="su-image">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 6h4l2-3h6l2 3h4v14H3z"/><circle cx="12" cy="13" r="4"/></svg>
+            <img id="signupPreview" alt="Главное фото" hidden>
+          </span>
+          <span><strong id="signupPhotoLabel">Добавить фото</strong><small>JPG, PNG или WebP до 10 МБ</small></span>
+          <input id="signupPhoto" type="file" accept="image/jpeg,image/png,image/webp" aria-label="Выбрать главное фото">
+        </label>
+        <label>Знакомства и видимость<select id="signupPreference" name="preference">
+          <option value="private">Пока без знакомств</option>
+          <option value="female:male">Я девушка · ищу парней</option>
+          <option value="female:female">Я девушка · ищу девушек</option>
+          <option value="female:all">Я девушка · показывать всех</option>
+          <option value="male:female">Я парень · ищу девушек</option>
+          <option value="male:male">Я парень · ищу парней</option>
+          <option value="male:all">Я парень · показывать всех</option>
+        </select></label>
+        <p class="su-note" id="signupVisibility" aria-live="polite"></p>
+        <label class="su-consent"><input type="checkbox" id="signupConsent" name="consent" value="true" required>
+          <span>Мне есть 18 лет. Принимаю <a href="/terms" data-legal-link="/terms">условия сервиса</a> и даю <a href="/consent" data-legal-link="/consent">согласие на обработку данных</a> согласно <a href="/privacy" data-legal-link="/privacy">политике конфиденциальности</a>.</span>
+        </label>
+      </fieldset>
+      <p id="signupError" role="alert"></p>
+      <button id="signupSubmit" type="submit">Далее →</button>
+    </form>
+  </dialog>
+
   <!-- Figma Onboarding Screen -->
   <div class="onboarding-overlay" id="onboardingScreen">
     <div class="onboarding-top-bar">

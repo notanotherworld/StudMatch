@@ -199,7 +199,9 @@ async def reward_achievement_approved(
         return False, 0
 
 
-async def reward_referral(db: AsyncSession, referrer_id: int, new_user_id: int) -> bool:
+async def reward_referral(
+    db: AsyncSession, referrer_id: int, new_user_id: int, *, auto_commit: bool = True,
+) -> bool:
     """
     Награда за приглашённого студента:
     Рефереру +50 🎓, приглашённому другу +30 🎓 (одной атомарной транзакцией).
@@ -237,8 +239,11 @@ async def reward_referral(db: AsyncSession, referrer_id: int, new_user_id: int) 
                 reference_id=f"referred_by_{referrer_id}",
                 auto_commit=False,
             )
-        await db.commit()
+        if auto_commit:
+            await db.commit()
         return True
     except IntegrityError:
+        if not auto_commit:
+            raise
         await db.rollback()
         return False

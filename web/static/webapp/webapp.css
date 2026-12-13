@@ -3759,6 +3759,59 @@ body {
 }
 
 /* ─── FIGMA ONBOARDING FULLSCREEN ────────────────────────────── */
+/* Первая анкета внутри Mini App. Изолируем стили от редактора готовой анкеты. */
+#signupDialog {
+  position: fixed; inset: 0; margin: auto; padding: 0; border: 0; border-radius: 26px;
+  width: min(440px, calc(100% - 24px)); max-width: none; max-height: calc(100% - var(--safe-top) - var(--safe-bottom) - 24px);
+  max-height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - 24px);
+  color: var(--text-main); background: var(--bg-card); overflow-y: auto; overscroll-behavior: contain;
+  box-shadow: 0 22px 80px #1c15452b; z-index: 9800;
+}
+#signupDialog::backdrop { background: rgba(25, 23, 49, .54); backdrop-filter: blur(7px); }
+#signupDialog:not([open]), #signupDialog [hidden] { display: none !important; }
+#signupForm { padding: 12px clamp(18px, 5vw, 26px) 22px; text-align: left; }
+#signupForm fieldset { display: grid; gap: 16px; border: 0; padding: 0; min-width: 0; margin: 0; }
+#signupForm .su-head { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; }
+#signupStep { font-weight: 700; font-size: 13px; color: #5946cd; }
+#signupDialog button { font: inherit; cursor: pointer; border: 0; }
+#signupDialog .su-head button { display: grid; place-items: center; width: 44px; height: 44px; color: var(--text-main); background: transparent; }
+#signupBack { margin-left: -13px; }
+#signupClose { margin-left: auto; margin-right: -12px; }
+#signupForm .su-progress { display: flex; gap: 6px; }
+#signupForm .su-progress i { height: 5px; flex: 1; background: #e8e7f6; border-radius: 5px; }
+#signupForm .su-progress i:first-child, #signupForm.final .su-progress i { background: #6c5ce7; }
+#signupTitle { font-size: clamp(23px, 6vw, 27px); line-height: 1.17; letter-spacing: -.65px; margin: 22px 0 7px; font-weight: 800; outline: none; }
+#signupForm .su-copy, #signupForm .su-note { font-size: 14px; color: #586477; line-height: 1.45; margin: 0 0 3px; overflow-wrap: anywhere; }
+#signupForm label { display: grid; gap: 7px; min-width: 0; font-size: 14px; font-weight: 650; color: var(--text-main); }
+#signupForm .su-row { display: grid; grid-template-columns: 1fr 1.2fr; gap: 12px; }
+#signupForm input:not([type=checkbox]):not([type=file]), #signupForm select {
+  width: 100%; min-width: 0; box-sizing: border-box; border: 1px solid #dfe3ef; border-radius: 13px;
+  padding: 0 12px; background: #f8f9fe; color: #18181b; font: inherit; font-size: 16px; font-weight: 500; height: 48px;
+}
+#signupForm :is(input, select, button):focus-visible, #signupForm .su-photo:focus-within { outline: 2px solid #6c5ce7; outline-offset: 2px; }
+#signupForm label.su-photo { position: relative; display: flex; align-items: center; gap: 12px; padding: 11px; border: 1px dashed #b3a8ef; border-radius: 18px; background: #f7f6ff; color: #5140bf; }
+#signupForm .su-image { flex: 0 0 70px; height: 76px; position: relative; display: grid; place-items: center; background: #eae6ff; border-radius: 12px; overflow: hidden; }
+#signupPreview { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+#signupForm small { display: block; color: #586477; font-size: 12px; font-weight: 500; line-height: 1.4; margin-top: 5px; }
+#signupPhoto { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+#signupForm .su-note { font-size: 13px; margin: -8px 0 0; }
+#signupForm .su-consent { display: flex; align-items: flex-start; font-size: 13px; line-height: 1.5; font-weight: 500; gap: 10px; }
+#signupConsent { flex: 0 0 21px; width: 21px; height: 21px; margin: 1px 0 0; accent-color: #6c5ce7; }
+#signupForm a { color: #5140bf; text-decoration: underline; text-underline-offset: 2px; }
+#signupError { color: #b42332; font-size: 14px; margin: 13px 0 0; line-height: 1.4; }
+#signupError:empty { display: none; }
+#signupForm #signupSubmit { width: 100%; min-height: 50px; padding: 12px; border-radius: 16px; background: #614fdb; color: white; font-size: 16px; font-weight: 700; margin-top: 20px; }
+#signupForm :disabled { opacity: .65; cursor: wait; }
+@media (max-height: 650px) {
+  #signupForm { padding: 4px 16px 14px; }
+  #signupTitle { margin: 10px 0 4px; font-size: 22px; }
+  #signupForm fieldset { gap: 10px; }
+  #signupForm .su-image { flex-basis: 54px; height: 54px; }
+  #signupForm .su-copy, #signupForm .su-note { font-size: 13px; margin: 0; }
+  #signupForm .su-consent { line-height: 1.35; }
+  #signupForm #signupSubmit { margin-top: 12px; min-height: 46px; font-size: 15px; }
+}
+
 .onboarding-overlay {
   position: fixed;
   top: 0;

@@ -322,6 +322,13 @@ async def webapp_page_alias(request: Request, db: AsyncSession = Depends(get_db)
 
 
 # ─── API: Авторизация через initData ─────────────────────────
+def _signup_photo_url(profile: Optional[Profile]) -> Optional[str]:
+    if not profile or profile.is_complete:
+        return None
+    pid = profile.photos[0] if profile.photos else profile.avatar_file_id
+    return resolve_photo_url(pid) if pid else None
+
+
 class WebAppAuthRequest(BaseModel):
     init_data: str
 
@@ -431,6 +438,10 @@ async def webapp_auth(
             "equipped_frame_title": get_frame_title(user.equipped_frame),
             "mode": user.mode.value if user.mode else "dating",
             "has_profile": profile is not None and bool(profile.name),
+            "age": profile.age if profile else None,
+            "year": profile.year if profile else None,
+            "major": profile.major if profile else "",
+            "signup_photo_url": _signup_photo_url(profile),
             "is_complete": bool(profile and profile.is_complete),
             "career_is_complete": bool(profile.career_is_complete) if profile else False,
             "hr_profiles": hr_profiles,
@@ -1940,6 +1951,7 @@ async def webapp_profile(
             "superlike_balance": student.superlike_balance,
             "mode": student.mode.value if student.mode else "dating",
             "is_complete": bool(p and p.is_complete),
+            "signup_photo_url": _signup_photo_url(p),
             "name": p.name if p else "",
             "age": p.age if p else None,
             "year": p.year if p else None,
@@ -2196,6 +2208,80 @@ async def _edit_gallery(db: AsyncSession, user_id: int):
         profile.photos = photos
         profile.avatar_file_id = photos[0] if photos else None
         await db.commit()
+
+
+@router.post("/api/webapp/signup")
+async def webapp_signup(
+    name: str = Form(...), age: int = Form(..., ge=18, le=60),
+    year: int = Form(..., ge=1, le=6), major: str = Form(...),
+    preference: str = Form(...), consent: bool = Form(...),
+    photo: Optional[UploadFile] = File(None),
+    student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db),
+):
+    """Первая анкета: согласие, фотография и видимость сохраняются вместе, без чата."""
+    from bot.services.signup import PREFERENCES
+    from web.utils import uploads
+
+    name, major = name.strip(), major.strip()
+    choice = PREFERENCES.get(f"signup:{preference}")
+    if not consent:
+        raise HTTPException(400, "Подтверди совершеннолетие и согласие на обработку данных.")
+    if not 2 <= len(name) <= 50 or name == "Студент":
+        raise HTTPException(400, "Укажи своё имя длиной от 2 до 50 символов.")
+    if not 2 <= len(major) <= 100 or not choice:
+        raise HTTPException(400, "Проверь направление учёбы и настройки знакомств.")
+    _, gender, target = choice
+    visible = preference != "private"
+    uid = student.id
+    lock = _gallery_locks.setdefault(uid, asyncio.Lock())
+    async with lock:
+        # У нового аккаунта строки профиля ещё нет. Блокируем и сам аккаунт.
+        owner = await db.scalar(select(User).where(User.id == uid).with_for_update()
+                                .execution_options(populate_existing=True))
+        if not owner or not owner.is_active:
+            raise HTTPException(403, "Аккаунт недоступен.")
+        profile = await db.scalar(select(Profile).where(Profile.user_id == uid).with_for_update()
+                                  .execution_options(populate_existing=True))
+        if profile and profile.is_complete:
+            raise HTTPException(409, "Анкета уже заполнена. Обнови профиль.")
+        if profile is None:
+            profile = Profile(user_id=uid)
+        gallery = [pid for pid in (profile.photos or [profile.avatar_file_id]) if pid]
+        if not gallery and not photo:
+            raise HTTPException(400, "Добавь фотографию для анкеты.")
+        if photo and len(gallery) >= 6:
+            raise HTTPException(400, "В галерее уже шесть фото. Оставь текущее фото или удали лишнее в профиле.")
+        uploaded = None
+        try:
+            if photo:
+                uploaded = await uploads.save_avatar_upload(photo)
+                if not uploaded:
+                    raise HTTPException(400, "Не удалось сохранить фото. Выбери JPG, PNG или WebP до 10 МБ.")
+                gallery.insert(0, uploaded)
+            profile.name, profile.age, profile.year, profile.major = name, age, year, major
+            profile.gender, profile.target_gender = gender, target
+            profile.photos, profile.avatar_file_id = gallery, gallery[0]
+            profile.is_visible, profile.is_complete = visible, True
+            db.add(profile)
+            if not owner.consent_given:
+                owner.consent_given = True
+                owner.consent_at = datetime.now(timezone.utc)
+            if owner.referrer_id and not owner.referral_rewarded:
+                from bot.services.economy_service import reward_referral
+                from database.crud import add_superlikes
+                owner.referral_rewarded = True
+                await add_superlikes(db, owner.referrer_id, 3, auto_commit=False)
+                await reward_referral(db, owner.referrer_id, uid, auto_commit=False)
+            await db.commit()
+        except Exception:
+            await db.rollback()
+            if uploaded:
+                try:
+                    os.remove(os.path.join(uploads.UPLOAD_DIR, os.path.basename(uploaded)))
+                except OSError:
+                    logger.warning("Не удалось удалить несохранённое фото анкеты", exc_info=True)
+            raise
+    return {"status": "ok", "is_complete": True, "is_visible": visible}
 
 
 @router.post("/api/webapp/profile/photos")

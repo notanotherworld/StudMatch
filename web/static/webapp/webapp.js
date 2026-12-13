@@ -33,19 +33,14 @@
     setTimeout(syncViewportHeight, 150);
   });
 
-  let signupReturnPending = false;
   document.addEventListener("visibilitychange", function () {
     if (document.visibilityState === "visible") {
       const activeId = tg?.initDataUnsafe?.user?.id;
       const savedId = localStorage.getItem("studmatch_tg_user_id");
       if (activeId && savedId && String(activeId) !== String(savedId)) {
         console.log("[StudMatch] Active user mismatch detected on visibility change. Switching user...");
-        signupReturnPending = false;
+        if (document.getElementById("signupDialog")?.open) closeSignup();
         authenticateUser();
-      } else if (signupReturnPending) {
-        signupReturnPending = false;
-        // Вкладка профиля могла остаться открытой, пока анкета заполнялась в чате.
-        if (state.activeTab === "profile") loadProfile();
       }
     }
   });
@@ -2460,6 +2455,10 @@
   // ⌨️ Desktop Keyboard Navigation & Top Modal Management (P1)
   // ==========================================
   function closeTopActiveModal() {
+    if (document.getElementById("signupDialog")?.open) {
+      signupGoBack();
+      return true;
+    }
     // 0. Maintenance Modal
     if (isElementVisible(maintenanceModal)) {
       closeMaintenanceModal();
@@ -2627,6 +2626,7 @@
   }
 
   function hasAnyVisibleModal() {
+    if (document.getElementById("signupDialog")?.open) return true;
     const ids = [
       "maintenanceModal", "streakIgniteOverlay", "fortuneWinModal", "streakHubModal",
       "spendConfirmModal", "fortuneWheelModal", "sendGiftModal", "superlikeModal",
@@ -4596,6 +4596,10 @@
   let cachedInterestTags = null;
 
   function openProfileEditModal(initialTab = null) {
+    if (needsStudentSignup(state.currentUser) && (!initialTab || initialTab === "dating")) {
+      openSignup();
+      return;
+    }
     triggerHaptic("medium");
     const modal = document.getElementById("profileEditModal");
     if (!modal) {
@@ -7567,7 +7571,7 @@
 
             ${needsStudentSignup(u) ? `
               <button type="button" class="btn-primary" id="completeSignupBtn" style="margin-bottom:18px;">
-                Заполнить анкету в боте →
+                Заполнить анкету →
               </button>` : ""}
             <!-- Header: Name, Age, Subtitle & Edit Button -->
             <div class="profile-header-row">
@@ -7817,7 +7821,7 @@
         </div>
       `;
 
-      container.querySelector("#completeSignupBtn")?.addEventListener("click", openSignupInBot);
+      container.querySelector("#completeSignupBtn")?.addEventListener("click", openSignup);
       // Setup Hero Slider gestures
       const heroWrap = document.getElementById("myProfileHeroWrap");
       if (hasRealPhotos) {
@@ -7987,6 +7991,13 @@
       const fileInput = document.getElementById("profilePhotoFileInput");
       if (fileInput && !fileInput.dataset.wired) {
         fileInput.dataset.wired = "true";
+        fileInput.addEventListener("click", (event) => {
+          // До создания анкеты у галереи ещё нет записи, к которой можно прикрепить фото.
+          if (needsStudentSignup(state.currentUser) && !state.currentUser.signup_photo_url) {
+            event.preventDefault();
+            openSignup();
+          }
+        });
         fileInput.addEventListener("change", async (e) => {
           const files = Array.from(e.target.files || []);
           e.target.value = "";
@@ -8778,15 +8789,173 @@
     return user?.is_complete === false && !user.hr_profiles?.length;
   }
 
-  function openSignupInBot() {
-    const bot = (window.BOT_USERNAME || "").trim().replace(/^@/, "");
-    if (!/^[a-zA-Z0-9_]+$/.test(bot)) {
-      showAppToast("Чтобы продолжить, отправь /start в чате с ботом StudMatch.");
+  const signupDialog = document.getElementById("signupDialog");
+  const signupForm = document.getElementById("signupForm");
+  const signup = {
+    basics: document.getElementById("signupBasics"), finish: document.getElementById("signupFinish"),
+    name: document.getElementById("signupName"), age: document.getElementById("signupAge"),
+    year: document.getElementById("signupYear"), major: document.getElementById("signupMajor"),
+    preference: document.getElementById("signupPreference"), consent: document.getElementById("signupConsent"),
+    photo: document.getElementById("signupPhoto"), preview: document.getElementById("signupPreview"),
+    error: document.getElementById("signupError"), submit: document.getElementById("signupSubmit"),
+    back: document.getElementById("signupBack"), close: document.getElementById("signupClose"),
+    userId: null, savedPhoto: "", previewUrl: "", busy: false,
+  };
+
+  function updateSignupVisibility() {
+    const hidden = signup.preference.value === "private";
+    document.getElementById("signupVisibility").textContent = hidden
+      ? "Анкета будет скрыта из поиска. Включить показ можно позже."
+      : "После сохранения другие студенты увидят анкету и фото в поиске.";
+    signup.submit.textContent = hidden ? "Сохранить без показа в поиске" : "Сохранить и показать в поиске";
+  }
+
+  function signupPage(final) {
+    signup.error.textContent = "";
+    signup.basics.hidden = final;
+    signup.finish.hidden = !final;
+    signup.back.hidden = !final;
+    signupForm.classList.toggle("final", final);
+    document.getElementById("signupStep").textContent = final ? "Шаг 2 из 2" : "Шаг 1 из 2";
+    const title = document.getElementById("signupTitle");
+    title.textContent = final ? "Фото и видимость" : "Давай знакомиться";
+    if (final) {
+      document.getElementById("signupSummary").textContent =
+        `${signup.name.value.trim()}, ${signup.age.value} · ${signup.year.value} курс · ${signup.major.value.trim()}`;
+      updateSignupVisibility();
+    } else {
+      signup.submit.textContent = "Далее →";
+    }
+    signupDialog.scrollTop = 0;
+    title.focus({ preventScroll: true });
+  }
+
+  function clearSignupPreview() {
+    if (signup.previewUrl) URL.revokeObjectURL(signup.previewUrl);
+    signup.previewUrl = "";
+    signup.preview.hidden = true;
+    signup.preview.removeAttribute("src");
+  }
+
+  function showSignupPhoto(url) {
+    document.getElementById("signupPhotoLabel").textContent = url ? "Заменить фото" : "Добавить фото";
+    if (url) {
+      signup.preview.src = url;
+      signup.preview.hidden = false;
+    }
+  }
+
+  function closeSignup() {
+    if (!signupDialog?.open) return;
+    signupDialog.close();
+    clearSignupPreview();
+    signupForm.reset();
+    signup.userId = null;
+    if (tg?.BackButton) {
+      tg.BackButton.offClick(signupGoBack);
+      tg.BackButton.hide();
+    }
+  }
+
+  function signupGoBack() {
+    if (signup.busy) return;
+    if (signup.finish.hidden) closeSignup();
+    else signupPage(false);
+  }
+
+  function openSignup() {
+    const u = state.currentUser;
+    if (!needsStudentSignup(u) || signup.busy || signupDialog.open) return;
+    signupForm.reset();
+    signup.userId = u.id;
+    signup.savedPhoto = u.signup_photo_url || "";
+    signup.name.value = u.name && u.name !== "Студент" ? u.name : (tg?.initDataUnsafe?.user?.first_name || "");
+    signup.age.value = u.age || "";
+    signup.year.value = u.year || "";
+    signup.major.value = u.major || "";
+    showSignupPhoto(signup.savedPhoto);
+    signupDialog.showModal();
+    signupPage(false);
+    if (tg?.BackButton) {
+      tg.BackButton.show();
+      tg.BackButton.onClick(signupGoBack);
+    }
+  }
+
+  function signupError(text) {
+    signup.error.textContent = text;
+    signup.error.scrollIntoView({ block: "nearest" });
+    triggerHaptic("error");
+  }
+
+  signup.photo.addEventListener("change", () => {
+    clearSignupPreview();
+    signup.error.textContent = "";
+    const file = signup.photo.files[0];
+    if (file && (!file.size || file.size > 10 * 1024 * 1024 || !["image/jpeg", "image/png", "image/webp"].includes(file.type))) {
+      signup.photo.value = "";
+      signupError("Выбери фото JPG, PNG или WebP до 10 МБ.");
+    } else if (file) {
+      signup.previewUrl = URL.createObjectURL(file);
+    }
+    showSignupPhoto(signup.previewUrl || signup.savedPhoto);
+  });
+  signup.preference.addEventListener("change", updateSignupVisibility);
+  signup.close.addEventListener("click", closeSignup);
+  signup.back.addEventListener("click", signupGoBack);
+  signupDialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    signupGoBack();
+  });
+
+  signupForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (signup.busy || !signupDialog.open) return;
+    if (signup.finish.hidden) {
+      if (signup.name.value.trim().length < 2 || signup.name.value.trim() === "Студент") return signupError("Укажи своё имя, минимум два символа.");
+      if (!signup.age.validity.valid) return signupError("Укажи возраст от 18 до 60 лет.");
+      if (!signup.year.value) return signupError("Выбери курс.");
+      if (signup.major.value.trim().length < 2) return signupError("Укажи факультет или направление.");
+      signupPage(true);
       return;
     }
-    signupReturnPending = true;
-    openTelegramContact(`${bot}?start=signup`);
-  }
+    const file = signup.photo.files[0];
+    if (!file && !signup.savedPhoto) return signupError("Добавь одно фото для анкеты.");
+    if (!signup.consent.checked) return signupError("Подтверди совершеннолетие и согласие на обработку данных.");
+    const uid = signup.userId;
+    if (uid !== state.currentUser?.id) return closeSignup();
+    const data = new FormData(signupForm);
+    if (file) data.set("photo", file);
+    signup.busy = true;
+    signup.error.textContent = "";
+    signup.submit.disabled = signup.close.disabled = signup.back.disabled = signup.finish.disabled = true;
+    signup.submit.textContent = "Сохраняем…";
+    try {
+      const result = await apiFetch("/api/webapp/signup", { method: "POST", body: data, skipAuthRetry: true });
+      if (uid !== state.currentUser?.id || uid !== signup.userId) return;
+      if (result?.httpStatus === 409) {
+        closeSignup();
+        switchTab("profile", true);
+        showAppToast("Анкета уже заполнена. Обновляем профиль.");
+        return;
+      }
+      if (!result?._httpOk || result.status !== "ok" || result.is_complete !== true) {
+        signupError(typeof result?.detail === "string" ? result.detail : "Не удалось подтвердить сохранение анкеты. Проверь данные и повтори.");
+        return;
+      }
+      state.currentUser.is_complete = true;
+      closeSignup();
+      switchTab("profile", true);
+      triggerHaptic("success");
+      showAppToast(result.is_visible ? "Анкета сохранена и видна в поиске" : "Анкета сохранена и скрыта из поиска");
+    } catch (error) {
+      if (uid === signup.userId) signupError("Не удалось подтвердить сохранение. Проверь соединение и повтори.");
+    } finally {
+      signup.busy = false;
+      signup.submit.disabled = signup.close.disabled = signup.back.disabled = signup.finish.disabled = false;
+      updateSignupVisibility();
+    }
+  });
 
   function setOnboardingSlide(idx) {
     currentOnboardingSlide = Math.max(0, Math.min(idx, totalOnboardingSlides - 1));
@@ -8802,7 +8971,7 @@
     const signup = needsStudentSignup(state.currentUser);
     if (onboardingNextBtn) {
       const finish = state.currentUser?.is_complete ? "Открыть профиль" : "Перейти в приложение";
-      onboardingNextBtn.textContent = last ? (signup ? "Заполнить анкету в боте" : finish) : "Далее →";
+      onboardingNextBtn.textContent = last ? (signup ? "Заполнить анкету" : finish) : "Далее →";
     }
     if (onboardingCloseBtn) {
       onboardingCloseBtn.textContent = signup && !last ? "Сразу к анкете →" : "Перейти в приложение";
@@ -8823,7 +8992,7 @@
     const signup = needsStudentSignup(state.currentUser);
     if (profileTitle) profileTitle.textContent = signup ? "Одна анкета для старта" : defaultProfileTitle;
     if (profileDesc) profileDesc.textContent = signup
-      ? "В боте шесть шагов. Хватит одного фото. Интересы добавишь позже, а анкету можно скрыть из поиска."
+      ? "Два шага прямо здесь. Хватит одного фото. Интересы добавишь позже, а анкету можно скрыть из поиска."
       : defaultProfileDesc;
     setOnboardingSlide(0);
     onboardingScreen.classList.add("active");
@@ -8844,7 +9013,7 @@
       return;
     }
     closeOnboarding();
-    if (needsStudentSignup(state.currentUser)) openSignupInBot();
+    if (needsStudentSignup(state.currentUser)) openSignup();
     else if (state.currentUser?.is_complete) switchTab("profile");
   });
 
@@ -8855,7 +9024,7 @@
   onboardingCloseBtn?.addEventListener("click", () => {
     closeOnboarding();
     if (currentOnboardingSlide < totalOnboardingSlides - 1 && needsStudentSignup(state.currentUser)) {
-      openSignupInBot();
+      openSignup();
     }
   });
 
