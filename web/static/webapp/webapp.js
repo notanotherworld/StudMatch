@@ -2529,8 +2529,7 @@
     // 5.7 Rating Info Modal
     const ratingM = document.getElementById("ratingInfoModal");
     if (isElementVisible(ratingM)) {
-      ratingM.classList.remove("active");
-      ratingM.style.display = "";
+      document.getElementById("closeRatingInfoBtn")?.click();
       return true;
     }
 
@@ -10473,91 +10472,120 @@
         if (ratingModal) ratingModal.style.display = "flex";
       });
     }
-    if (closeRatingBtn) {
-      closeRatingBtn.addEventListener("click", () => {
-        triggerHaptic("light");
-        if (ratingModal) ratingModal.style.display = "none";
-      });
+
+    const pick = document.getElementById("openBotAchievementsBtn");
+    const form = document.getElementById("diplomaForm");
+    const file = document.getElementById("diplomaFile");
+    const submit = document.getElementById("submitDiplomaBtn");
+    const chat = document.getElementById("openAchievementChat");
+    const status = document.getElementById("diplomaStatus");
+    if (!ratingModal || !form || !pick || !file || !submit || !chat || !status) return;
+    const info = ratingModal.querySelector(".modal-body");
+    const heading = ratingModal.querySelector(".modal-title");
+    const originalTitle = heading.textContent;
+    const filename = document.getElementById("diplomaFilename");
+    const replace = document.getElementById("replaceDiplomaBtn");
+    let busy = false;
+
+    function showEditor(active) {
+      info.style.display = active ? "none" : "";
+      heading.textContent = active ? "Добавить достижение" : originalTitle;
+      form.style.display = active ? "block" : "none";
+      submit.style.display = active ? "" : "none";
+      pick.style.display = chat.style.display = active ? "none" : "";
     }
-    if (ratingModal) {
-      ratingModal.addEventListener("click", (e) => {
-        if (e.target === ratingModal) {
-          ratingModal.style.display = "none";
+    function setBusy(value) {
+      busy = value;
+      for (const control of [...form.elements, pick, chat, submit, closeRatingBtn]) {
+        if (control) control.disabled = value;
+      }
+    }
+    function resetDiploma() {
+      form.reset();
+      filename.textContent = status.textContent = "";
+      showEditor(false);
+    }
+    function closeRating() {
+      if (busy) return;
+      resetDiploma();
+      ratingModal.style.display = "none";
+    }
+    closeRatingBtn?.addEventListener("click", closeRating);
+    ratingModal.addEventListener("click", (e) => {
+      if (e.target === ratingModal) closeRating();
+    });
+    pick.onclick = replace.onclick = () => {
+      if (!busy) file.click();
+    };
+    file.addEventListener("change", () => {
+      const doc = file.files[0];
+      if (!doc) {
+        filename.textContent = "";
+        return;
+      }
+      status.textContent = "";
+      if (!doc.size || doc.size > 15 * 1024 * 1024) {
+        file.value = "";
+        filename.textContent = "";
+        status.textContent = "Выберите непустой файл до 15 МБ.";
+        return;
+      }
+      filename.textContent = doc.name;
+      showEditor(true);
+    });
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (busy) return;
+      if (!file.files.length) {
+        status.textContent = "Выберите фото или PDF.";
+        return;
+      }
+      if (form.elements.namedItem("title").value.trim().length < 5) {
+        status.textContent = "Введите название от 5 до 300 символов.";
+        return;
+      }
+      const body = new FormData(form);
+      setBusy(true);
+      status.textContent = "Загружаем документ…";
+      try {
+        const result = await apiFetch("/api/webapp/achievements/upload", { method: "POST", body });
+        if (!result?._httpOk || result.status !== "pending" || !result.id) {
+          status.textContent = typeof result?.detail === "string" ? result.detail : "Не удалось отправить документ. Попробуйте ещё раз.";
+          return;
         }
-      });
-    }
+        resetDiploma();
+        status.textContent = "Диплом отправлен на проверку.";
+        triggerHaptic("success");
+      } catch {
+        status.textContent = "Не удалось подтвердить отправку. Проверьте «Мои достижения» в боте.";
+      } finally {
+        setBusy(false);
+      }
+    });
 
-    const achBtn = document.getElementById("openBotAchievementsBtn");
-    if (achBtn) {
-      achBtn.addEventListener("click", async (e) => {
-        e.preventDefault();
-        triggerHaptic("medium");
-
-        const originalHtml = achBtn.innerHTML;
-        achBtn.disabled = true;
-        achBtn.innerHTML = `<span>⏳ Отправляем боту...</span>`;
-
-        const botUsername = window.BOT_USERNAME || "edudating_bot";
-        const fallbackLink = `https://t.me/${botUsername}?start=achievements`;
-
-        try {
-          const resp = await apiFetch("/api/webapp/achievements/request-bot-upload", {
-            method: "POST",
-          });
-
-          if (resp && resp.status === "ok") {
-            triggerHaptic("success");
-            achBtn.innerHTML = `<span>✅ Готово! Бот ждёт в чате</span>`;
-            setTimeout(() => {
-              if (tg && tg.close) {
-                try {
-                  tg.close();
-                } catch (closeErr) {
-                  console.warn("Could not close Telegram WebApp:", closeErr);
-                }
-              }
-            }, 500);
-            return;
-          }
-
-          if (resp && resp.status === "need_profile") {
-            triggerHaptic("warning");
-            const msg = resp.message || "Сначала заполни анкету в боте!";
-            if (tg && tg.showAlert) {
-              tg.showAlert(msg);
-            } else {
-              alert(msg);
-            }
-            achBtn.disabled = false;
-            achBtn.innerHTML = originalHtml;
-            return;
-          }
-
-          throw new Error(resp?.message || "Server error");
-        } catch (err) {
-          console.warn("Server trigger failed, falling back to openTelegramLink:", err);
-          if (tg && tg.openTelegramLink) {
-            tg.openTelegramLink(fallbackLink);
-          } else {
-            window.open(fallbackLink, "_blank");
-          }
-          setTimeout(() => {
-            if (tg && tg.close) {
-              try {
-                tg.close();
-              } catch (closeErr) {
-                console.warn("Could not close Telegram WebApp:", closeErr);
-              }
-            }
-          }, 500);
-        } finally {
-          setTimeout(() => {
-            achBtn.disabled = false;
-            achBtn.innerHTML = originalHtml;
-          }, 3000);
+    // Отдельный путь: приглашение в чат не означает отправку документа.
+    chat.addEventListener("click", async () => {
+      if (busy) return;
+      setBusy(true);
+      status.textContent = "Открываем диалог…";
+      try {
+        const resp = await apiFetch("/api/webapp/achievements/request-bot-upload", { method: "POST" });
+        if (resp?.status === "need_profile") {
+          status.textContent = resp.message;
+          return;
         }
-      });
-    }
+        if (resp?.status !== "ok") throw new Error();
+        status.textContent = "В чате выберите тип достижения, введите название и прикрепите документ.";
+        if (tg?.close) tg.close();
+      } catch {
+        status.textContent = "Продолжите в чате с ботом. Документ ещё не отправлен.";
+        const link = `https://t.me/${window.BOT_USERNAME || "edudating_bot"}?start=achievements`;
+        if (tg?.openTelegramLink) tg.openTelegramLink(link);
+        else window.open(link, "_blank", "noopener");
+      } finally {
+        setBusy(false);
+      }
+    });
   }
 
   // ─── Economy, Shop & Quests Modal (Stitch Design Implementation) ─

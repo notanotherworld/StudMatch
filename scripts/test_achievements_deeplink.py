@@ -106,7 +106,8 @@ def test_webapp_html_and_js_contain_button_handlers():
         html_content = f.read()
 
     assert 'id="openBotAchievementsBtn"' in html_content
-    assert 'Отправить диплом боту' in html_content
+    assert 'id="diplomaFile"' in html_content
+    assert 'id="submitDiplomaBtn"' in html_content
     assert 'webapp.js?v=' in html_content
     # Persistent nav checks
     assert 'id="bottomNavWrap"' in html_content
@@ -119,6 +120,7 @@ def test_webapp_html_and_js_contain_button_handlers():
         js_content = f.read()
 
     assert 'openBotAchievementsBtn' in js_content
+    assert '/api/webapp/achievements/upload' in js_content
     assert 'request-bot-upload' in js_content
     assert 'start=achievements' in js_content
     assert 'openTelegramLink' in js_content
@@ -135,20 +137,16 @@ async def test_api_request_bot_achievement_upload_success():
     user.profile = Profile(id=10, user_id=111, name="Студент", is_complete=True)
     db = AsyncMock()
 
-    mock_bot_instance = AsyncMock()
-    mock_bot_instance.send_message = AsyncMock()
-    mock_bot_instance.session = AsyncMock()
-    mock_bot_instance.session.close = AsyncMock()
-
-    with patch("aiogram.Bot", return_value=mock_bot_instance):
+    with patch("bot.utils.multi_bot.send_message_to_user", new_callable=AsyncMock) as send:
         res = await request_bot_achievement_upload(student=user, db=db)
         assert res["status"] == "ok"
-        mock_bot_instance.send_message.assert_awaited_once()
-        call_kwargs = mock_bot_instance.send_message.call_args[1]
-        assert call_kwargs["chat_id"] == 111
-        assert "Добавление достижения" in call_kwargs["text"]
-        assert call_kwargs["reply_markup"] is not None
-        mock_bot_instance.session.close.assert_awaited_once()
+        send.assert_awaited_once()
+        assert send.await_args is not None
+        assert send.await_args.args[0] == 111
+        assert "Добавление достижения" in send.await_args.args[1]
+        assert send.await_args.kwargs["reply_markup"] is not None
+        send.return_value = None
+        assert (await request_bot_achievement_upload(student=user, db=db))["status"] == "error"
 
 
 @pytest.mark.asyncio

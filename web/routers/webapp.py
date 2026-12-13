@@ -3877,6 +3877,69 @@ async def webapp_get_hall_of_fame(
     }
 
 
+def _diploma_extension(data: bytes) -> Optional[str]:
+    if data.startswith(b"%PDF-") and b"%%EOF" in data[-1024:]:
+        return "pdf"
+    try:
+        with Image.open(io.BytesIO(data), formats=("JPEG", "PNG")) as image:
+            if image.width * image.height > 32_000_000:
+                return None
+            image.load()
+            return "jpg" if image.format == "JPEG" else "png"
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        return None
+
+
+@router.post("/api/webapp/achievements/upload")
+async def upload_achievement(
+    document: UploadFile = File(...),
+    title: str = Form(...),
+    ach_type: str = Form(...),
+    student: User = Depends(get_current_student),
+    db: AsyncSession = Depends(get_db),
+):
+    """Принимает документ в ту же очередь проверки, что и Telegram-бот."""
+    from bot.utils.minio_client import upload_document
+    from database.crud import ACHIEVEMENT_SCORES
+    from database.models import Achievement, AchievementType, VerifiedStatus
+
+    if not student.profile or not student.profile.is_complete:
+        raise HTTPException(400, "Сначала заполни анкету в боте.")
+    title = title.strip()
+    if not 5 <= len(title) <= 300:
+        raise HTTPException(400, "Название должно содержать от 5 до 300 символов.")
+    if ach_type not in ACHIEVEMENT_SCORES:
+        raise HTTPException(400, "Выбери тип достижения.")
+    limit = 15 * 1024 * 1024
+    data = await document.read(limit + 1)
+    if len(data) > limit:
+        raise HTTPException(413, "Документ должен быть не больше 15 МБ.")
+    ext = await asyncio.to_thread(_diploma_extension, data)
+    if not ext:
+        raise HTTPException(400, "Выбери неповреждённое фото JPG, PNG или документ PDF.")
+    try:
+        path = await upload_document(data, f"diploma.{ext}", student.id)
+        if not path:
+            raise ValueError("Missing document path")
+    except Exception:
+        logger.exception("Не удалось загрузить документ достижения")
+        raise HTTPException(503, "Не удалось загрузить файл. Попробуй ещё раз.") from None
+    achievement = Achievement(
+        user_id=student.id, title=title, type=AchievementType(ach_type),
+        document_url=path, score=ACHIEVEMENT_SCORES[ach_type], verified=VerifiedStatus.pending,
+    )
+    try:
+        db.add(achievement)
+        await db.flush()
+        application_id = str(achievement.id)
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        logger.exception("Не удалось сохранить заявку на проверку достижения")
+        raise HTTPException(503, "Не удалось сохранить заявку. Попробуй ещё раз.") from None
+    return {"status": "pending", "id": application_id}
+
+
 @router.post("/api/webapp/achievements/request-bot-upload")
 async def request_bot_achievement_upload(
     student: User = Depends(get_current_student),

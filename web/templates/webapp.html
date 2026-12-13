@@ -2675,14 +2675,37 @@
             <span>🛡 Верификация достижений</span>
           </div>
           <p class="rating-verification-text">
-            Чтобы подтвердить диплом, сертификат или грамоту, отправьте фото документа боту в Telegram. Модераторы проверят его в течение 24 часов.
+            Выберите фото диплома, сертификата или грамоты либо PDF до 15 МБ. Укажите тип и название достижения. Проверка занимает 1–3 дня.
           </p>
         </div>
       </div>
+      <form class="modal-body" id="diplomaForm" style="display:none">
+        <input hidden type="file" id="diplomaFile" name="document" accept="image/jpeg,image/png,application/pdf,.jpg,.jpeg,.png,.pdf" />
+        <div class="rating-verification-box">
+          <div class="rating-verification-header" id="diplomaFilename" style="overflow-wrap:anywhere"></div>
+          <button type="button" class="btn-secondary" id="replaceDiplomaBtn">Выбрать другой файл</button>
+        </div>
+        <label class="filter-label" for="diplomaType">Тип достижения</label>
+        <select class="filter-input full-width" required id="diplomaType" name="ach_type">
+          <option value="">Выберите тип</option>
+          <option value="case_participant">Участие в хакатоне или кейс-чемпионате</option>
+          <option value="place_1">Победа / 1-е место</option>
+          <option value="place_2">2-е место</option>
+          <option value="place_3">3-е место</option>
+          <option value="volunteer">Волонтёрство</option>
+          <option value="internship">Стажировка</option>
+          <option value="forum_attender">Посещение форума или конференции</option>
+          <option value="forum_speaker">Выступление на форуме или конференции</option>
+          <option value="diploma">Диплом с отличием</option>
+        </select>
+        <label class="filter-label" for="diplomaTitle" style="margin-top:14px">Название достижения</label>
+        <input class="filter-input full-width" id="diplomaTitle" name="title" required minlength="5" maxlength="300" placeholder="Например, олимпиада по физике" />
+      </form>
       <div class="modal-footer">
-        <button type="button" class="btn-primary" id="openBotAchievementsBtn" style="width:100%;display:flex;align-items:center;justify-content:center;gap:8px;">
-          <span>📨 Отправить диплом боту</span>
-        </button>
+        <div id="diplomaStatus" role="status" aria-live="polite" style="font-size:14px"></div>
+        <button type="button" class="btn-primary" id="openBotAchievementsBtn">Выбрать фото или PDF</button>
+        <button type="submit" form="diplomaForm" class="btn-primary" id="submitDiplomaBtn" style="display:none">Отправить на проверку</button>
+        <button type="button" class="btn-secondary" id="openAchievementChat">Продолжить в чате с ботом</button>
       </div>
     </div>
   </div>
