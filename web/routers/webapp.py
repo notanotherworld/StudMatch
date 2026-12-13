@@ -5,9 +5,12 @@
 import asyncio
 import hmac
 import hashlib
+import io
 import json
 import logging
 import re
+from contextlib import asynccontextmanager
+from weakref import WeakValueDictionary
 from datetime import datetime, timezone, timedelta
 from typing import Optional, List, Dict, Any, Set, Tuple, Union
 from urllib.parse import parse_qsl, quote
@@ -15,6 +18,7 @@ from urllib.parse import parse_qsl, quote
 import os
 import aiofiles
 import aiohttp
+from PIL import Image
 from fastapi import APIRouter, Request, Depends, HTTPException, Header, Response, Query, WebSocket, WebSocketDisconnect, File, UploadFile, Form
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse, Response, FileResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
@@ -2170,6 +2174,28 @@ class PhotoDeleteRequest(BaseModel):
     photo_url: Optional[str] = None
 
 
+_gallery_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
+
+
+@asynccontextmanager
+async def _edit_gallery(db: AsyncSession, user_id: int):
+    # Анкета в student загружена до ожидания блокировки и может быть устаревшей.
+    # FOR UPDATE сериализует воркеры PostgreSQL, локальная блокировка — запросы SQLite.
+    lock = _gallery_locks.setdefault(user_id, asyncio.Lock())
+    async with lock:
+        profile = await db.scalar(
+            select(Profile).where(Profile.user_id == user_id)
+            .with_for_update().execution_options(populate_existing=True)
+        )
+        if profile is None:
+            raise HTTPException(status_code=404, detail="Профиль не найден")
+        photos = [pid for pid in (profile.photos or [profile.avatar_file_id]) if pid]
+        yield photos
+        profile.photos = photos
+        profile.avatar_file_id = photos[0] if photos else None
+        await db.commit()
+
+
 @router.post("/api/webapp/profile/photos")
 async def webapp_upload_profile_photo(
     photo: UploadFile = File(...),
@@ -2177,31 +2203,18 @@ async def webapp_upload_profile_photo(
     db: AsyncSession = Depends(get_db),
 ):
     """Загрузка новой фотографии в галерею профиля студента (максимум 6 фото)."""
-    p = student.profile if "profile" in student.__dict__ else None
-    if p is None:
-        u_full = await get_user(db, student.id)
-        p = u_full.profile if u_full else None
-    if not p:
-        raise HTTPException(status_code=404, detail="Профиль не найден")
+    async with _edit_gallery(db, student.id) as current_photos:
+        if len(current_photos) >= 6:
+            raise HTTPException(status_code=400, detail="Достигнут лимит: максимум 6 фотографий в профиле")
 
-    current_photos = list(p.photos) if p.photos else ([p.avatar_file_id] if p.avatar_file_id else [])
-    current_photos = [x for x in current_photos if x]
-    if len(current_photos) >= 6:
-        raise HTTPException(status_code=400, detail="Достигнут лимит: максимум 6 фотографий в профиле")
+        from web.utils.uploads import save_avatar_upload
+        photo_url = await save_avatar_upload(photo)
+        if not photo_url:
+            raise HTTPException(status_code=400, detail="Неверный формат или размер файла (поддерживаются JPG, PNG, WEBP до 10MB)")
 
-    from web.utils.uploads import save_avatar_upload
-    photo_url = await save_avatar_upload(photo)
-    if not photo_url:
-        raise HTTPException(status_code=400, detail="Неверный формат или размер файла (поддерживаются JPG, PNG, WEBP до 10MB)")
+        current_photos.append(photo_url)
 
-    current_photos.append(photo_url)
-    p.photos = current_photos
-    if not p.avatar_file_id:
-        p.avatar_file_id = photo_url
-
-    await db.commit()
-
-    resolved_photos = [resolve_photo_url(pid) for pid in p.photos if resolve_photo_url(pid)]
+    resolved_photos = [url for pid in current_photos if (url := resolve_photo_url(pid))]
     return {
         "status": "ok",
         "photos": resolved_photos,
@@ -2216,43 +2229,25 @@ async def webapp_delete_profile_photo(
     db: AsyncSession = Depends(get_db),
 ):
     """Удаление фотографии из профиля студента."""
-    p = student.profile if "profile" in student.__dict__ else None
-    if p is None:
-        u_full = await get_user(db, student.id)
-        p = u_full.profile if u_full else None
-    if not p:
-        raise HTTPException(status_code=404, detail="Профиль не найден")
+    async with _edit_gallery(db, student.id) as current_photos:
+        removed = False
+        if payload.index is not None and 0 <= payload.index < len(current_photos):
+            del current_photos[payload.index]
+            removed = True
+        elif payload.photo_url:
+            target = payload.photo_url.strip()
+            new_list = []
+            for item in current_photos:
+                if not removed and (item == target or resolve_photo_url(item) == target or os.path.basename(item) == os.path.basename(target)):
+                    removed = True
+                    continue
+                new_list.append(item)
+            current_photos[:] = new_list
 
-    current_photos = list(p.photos) if p.photos else ([p.avatar_file_id] if p.avatar_file_id else [])
-    current_photos = [x for x in current_photos if x]
+        if not removed:
+            raise HTTPException(status_code=404, detail="Фотография не найдена")
 
-    removed = False
-    if payload.index is not None and 0 <= payload.index < len(current_photos):
-        del current_photos[payload.index]
-        removed = True
-    elif payload.photo_url:
-        target = payload.photo_url.strip()
-        new_list = []
-        for item in current_photos:
-            if not removed and (item == target or resolve_photo_url(item) == target or os.path.basename(item) == os.path.basename(target)):
-                removed = True
-                continue
-            new_list.append(item)
-        current_photos = new_list
-
-    if not removed:
-        raise HTTPException(status_code=404, detail="Фотография не найдена")
-
-    p.photos = current_photos
-    if current_photos:
-        p.avatar_file_id = current_photos[0]
-    else:
-        p.photos = []
-        p.avatar_file_id = None
-
-    await db.commit()
-
-    resolved_photos = [resolve_photo_url(pid) for pid in current_photos if resolve_photo_url(pid)]
+    resolved_photos = [url for pid in current_photos if (url := resolve_photo_url(pid))]
     return {
         "status": "ok",
         "photos": resolved_photos,
@@ -2270,29 +2265,15 @@ async def webapp_set_primary_photo(
     db: AsyncSession = Depends(get_db),
 ):
     """Сделать выбранную фотографию главной в профиле (переместить на 0 позицию)."""
-    p = student.profile if "profile" in student.__dict__ else None
-    if p is None:
-        u_full = await get_user(db, student.id)
-        p = u_full.profile if u_full else None
-    if not p:
-        raise HTTPException(status_code=404, detail="Профиль не найден")
+    async with _edit_gallery(db, student.id) as current_photos:
+        if not (0 <= payload.index < len(current_photos)):
+            raise HTTPException(status_code=400, detail="Неверный индекс фотографии")
 
-    current_photos = list(p.photos) if p.photos else ([p.avatar_file_id] if p.avatar_file_id else [])
-    current_photos = [x for x in current_photos if x]
+        # Перемещаем выбранную фотографию на 0 позицию
+        target_photo = current_photos.pop(payload.index)
+        current_photos.insert(0, target_photo)
 
-    if not (0 <= payload.index < len(current_photos)):
-        raise HTTPException(status_code=400, detail="Неверный индекс фотографии")
-
-    # Перемещаем выбранную фотографию на 0 позицию
-    target_photo = current_photos.pop(payload.index)
-    current_photos.insert(0, target_photo)
-
-    p.photos = current_photos
-    p.avatar_file_id = current_photos[0]
-
-    await db.commit()
-
-    resolved_photos = [resolve_photo_url(pid) for pid in current_photos if resolve_photo_url(pid)]
+    resolved_photos = [url for pid in current_photos if (url := resolve_photo_url(pid))]
     return {
         "status": "ok",
         "photos": resolved_photos,
@@ -4527,78 +4508,118 @@ async def webapp_photo_proxy(file_id: str, request: Request):
     file_hash = hashlib.md5(clean_file_id.encode("utf-8")).hexdigest()
     cached_file = os.path.join(PHOTO_CACHE_DIR, f"{file_hash}.jpg")
 
-    if os.path.exists(cached_file) and os.path.getsize(cached_file) > 0:
-        return FileResponse(
-            cached_file,
-            media_type="image/jpeg",
-            headers={"Cache-Control": "public, max-age=604800"},
-        )
+    # Обложка, миниатюра и просмотр одного фото могут запрашиваться одновременно.
+    lock = _photo_fetch_locks.setdefault(file_hash, asyncio.Lock())
+    async with lock:
+        cache_headers = {"Cache-Control": "public, max-age=604800"}
+        cached_type = await asyncio.to_thread(_gallery_image_type, cached_file)
+        if cached_type:
+            return FileResponse(cached_file, media_type=cached_type, headers=cache_headers)
 
-    # ── 4. Запрашиваем у Telegram Bot API с перебором всех ботов (основной + зеркала) ──
-    encoded_file_id = quote(clean_file_id, safe="")
-    tokens = settings.all_bot_tokens
-    if not tokens:
-        return RedirectResponse(DEFAULT_FALLBACK_AVATAR, status_code=307)
-
-    try:
+        encoded_file_id = quote(clean_file_id, safe="")
         async with aiohttp.ClientSession() as session:
-            tg_file_path = None
-            matched_token = None
-            for tok in tokens:
-                get_file_url = f"https://api.telegram.org/bot{tok}/getFile?file_id={encoded_file_id}"
-                try:
-                    async with session.get(get_file_url, timeout=aiohttp.ClientTimeout(total=5)) as resp:
-                        if resp.status != 200:
-                            continue
+            for token in settings.all_bot_tokens:
+                lookup = f"https://api.telegram.org/bot{token}/getFile?file_id={encoded_file_id}"
+                path = await _telegram_photo_get(session, lookup, download=False)
+                if not path:
+                    continue
+                url = f"https://api.telegram.org/file/bot{token}/{path}"
+                image = await _telegram_photo_get(session, url, download=True)
+                if not image:
+                    continue
+                content, media_type = image
+                await _cache_gallery_photo(cached_file, content)
+                return Response(content=content, media_type=media_type, headers=cache_headers)
+
+    # Редирект на маскота выглядит для <img> как успех и не даёт повторить загрузку.
+    return Response(status_code=503, headers={"Cache-Control": "no-store", "Retry-After": "1"})
+
+
+_photo_fetch_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+
+def _gallery_image_type(source: Union[str, bytes]) -> Optional[str]:
+    """Проверяем и новые ответы, и старый кэш: ненулевой файл может быть оборван."""
+    try:
+        with (open(source, "rb") if isinstance(source, str) else io.BytesIO(source)) as stream:
+            size = stream.seek(0, os.SEEK_END)
+            if not 0 < size <= _MAX_PHOTO_BYTES:
+                return None
+            stream.seek(0)
+            # В некоторых сборках Pillow отсутствует декодер AVIF.
+            if stream.read(12)[4:] in (b"ftypavif", b"ftypavis"):
+                return "image/avif"
+            stream.seek(0)
+            with Image.open(stream) as image:
+                mime = image.get_format_mimetype()
+                if mime not in _SAFE_IMAGE_TYPES:
+                    return None
+                if mime == "image/jpeg":
+                    # Pillow.verify() у JPEG не проверяет маркер конца изображения.
+                    stream.seek(-2, os.SEEK_END)
+                    if stream.read(2) != b"\xff\xd9":
+                        image.load()
+                else:
+                    image.verify()
+                return mime
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        return None
+
+
+async def _telegram_photo_get(session: aiohttp.ClientSession, url: str, *, download: bool):
+    """Повторяем только сбойный этап один раз. Не повторяем постоянные ошибки file_id."""
+    timeout = aiohttp.ClientTimeout(total=8 if download else 5)
+    for attempt in range(2):
+        delay = 0.25
+        try:
+            async with session.get(url, timeout=timeout) as resp:
+                if resp.status == 200:
+                    if not download:
                         data = await resp.json()
-                        if data.get("ok") and data.get("result", {}).get("file_path"):
-                            tg_file_path = data["result"]["file_path"]
-                            matched_token = tok
-                            break
-                except Exception as tok_err:
-                    logger.debug(f"Telegram getFile error for file_id={clean_file_id!r}: {tok_err}")
+                        return (data.get("result") or {}).get("file_path") if data.get("ok") else None
+                    if int(resp.headers.get("Content-Length", 0)) > _MAX_PHOTO_BYTES:
+                        return None
+                    content = await resp.read()
+                    if len(content) > _MAX_PHOTO_BYTES:
+                        return None
+                    if content:
+                        raw_ct = resp.headers.get("Content-Type", "image/jpeg").split(";")[0].strip().lower()
+                        if raw_ct != "application/octet-stream" and raw_ct not in _SAFE_IMAGE_TYPES:
+                            return None
+                        mime = await asyncio.to_thread(_gallery_image_type, content)
+                        if mime:
+                            return content, mime
+                elif resp.status == 429:
+                    retry = resp.headers.get("Retry-After")
+                    if not retry and not download:
+                        data = await resp.json()
+                        retry = (data.get("parameters") or {}).get("retry_after")
+                    delay = max(1, int(retry or 1))
+                    if delay > 2:
+                        return None
+                elif resp.status != 408 and resp.status < 500:
+                    return None
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, OSError) as exc:
+            logger.debug("Telegram photo %s: %s", "download" if download else "lookup", type(exc).__name__)
+        if not attempt:
+            await asyncio.sleep(delay)
+    return None
 
-            if not tg_file_path or not matched_token:
-                logger.warning(f"Telegram getFile failed on all bots for file_id={clean_file_id!r}")
-                return RedirectResponse(DEFAULT_FALLBACK_AVATAR, status_code=307)
 
-            # ── 5. Скачиваем файл через токен того же бота ──────────
-            download_url = f"https://api.telegram.org/file/bot{matched_token}/{tg_file_path}"
-            async with session.get(download_url, timeout=aiohttp.ClientTimeout(total=8)) as img_resp:
-                if img_resp.status != 200:
-                    logger.warning(f"Telegram download HTTP {img_resp.status}")
-                    return RedirectResponse(DEFAULT_FALLBACK_AVATAR, status_code=307)
-
-                # OOM-защита: отклоняем файлы > 10 MB
-                declared_size = int(img_resp.headers.get("Content-Length", 0))
-                if declared_size > _MAX_PHOTO_BYTES:
-                    logger.warning(f"[SECURITY] Telegram file too large ({declared_size} bytes), rejected")
-                    return RedirectResponse(DEFAULT_FALLBACK_AVATAR, status_code=307)
-
-                content = await img_resp.read()
-                if len(content) > _MAX_PHOTO_BYTES:
-                    logger.warning(f"[SECURITY] Telegram file body exceeded limit ({len(content)} bytes)")
-                    return RedirectResponse(DEFAULT_FALLBACK_AVATAR, status_code=307)
-
-                # Content-Type sniffing защита: только image/*, никогда text/html
-                raw_ct = img_resp.headers.get("Content-Type", "image/jpeg").split(";")[0].strip().lower()
-                safe_ct = raw_ct if raw_ct in _SAFE_IMAGE_TYPES else "image/jpeg"
-
-                # Сохраняем в дисковый кэш асинхронно (API-H3)
-                try:
-                    async with aiofiles.open(cached_file, "wb") as f:
-                        await f.write(content)
-                except Exception as save_err:
-                    logger.warning(f"Failed to write cache file {cached_file}: {save_err}")
-
-                return Response(
-                    content=content,
-                    media_type=safe_ct,
-                    headers={"Cache-Control": "public, max-age=604800"},
-                )
-    except Exception as e:
-        logger.warning(f"Error proxying telegram image file_id={clean_file_id!r}: {e}")
-        return RedirectResponse(DEFAULT_FALLBACK_AVATAR, status_code=307)
+async def _cache_gallery_photo(path: str, content: bytes) -> None:
+    # Другие процессы не должны читать недописанную фотографию.
+    temp = f"{path}.{uuid.uuid4().hex}.tmp"
+    try:
+        async with aiofiles.open(temp, "wb") as f:
+            await f.write(content)
+        os.replace(temp, path)
+    except OSError as exc:
+        logger.warning("Не удалось записать кэш фото: %s", type(exc).__name__)
+    finally:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
 
 
 # ═════════════════════════════════════════════════════════════════

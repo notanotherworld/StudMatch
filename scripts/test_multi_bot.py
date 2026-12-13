@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import io
 import json
 import os
 import sqlite3
@@ -17,6 +18,7 @@ from urllib.parse import urlencode
 
 import pytest
 import pytest_asyncio
+from PIL import Image
 from aiogram.exceptions import TelegramForbiddenError
 from aiogram.methods import SendMessage
 from sqlalchemy import select
@@ -252,7 +254,9 @@ async def test_webapp_photo_proxy_multi_bot_fallback_and_cache(tmp_path: Path):
     cache_dir = tmp_path / "photo_cache"
     cache_dir.mkdir(parents=True)
     file_id = "AgACAgIAAxkBAAIB22TestFileId1234567890"
-    jpeg_bytes = b"\xff\xd8\xff\xe0MOCKJPEGDATA"
+    buf = io.BytesIO()
+    Image.new("RGB", (12, 12), "blue").save(buf, format="JPEG")
+    jpeg_bytes = buf.getvalue()
 
     requested_urls: list[str] = []
 

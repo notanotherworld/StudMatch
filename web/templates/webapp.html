@@ -563,7 +563,7 @@
 
       <!-- TAB 4: Profile -->
       <section class="app-screen" id="screen-profile">
-        <input type="file" id="profilePhotoFileInput" accept="image/jpeg,image/png,image/webp" style="display:none;" />
+        <input type="file" id="profilePhotoFileInput" multiple accept="image/jpeg,image/png,image/webp" style="display:none;" />
         <div id="profileContainer" class="profile-page-container">
           <!-- Injected dynamically by JS -->
         </div>
@@ -782,7 +782,7 @@
         </button>
       </div>
       <div class="fullscreen-gallery-main" id="fullscreenGalleryMain">
-        <img src="" id="fullscreenGalleryImg" class="fullscreen-main-img" alt="Photo" />
+        <img id="fullscreenGalleryImg" class="fullscreen-main-img" alt="Фото" data-gallery-photo />
       </div>
       <div class="fullscreen-gallery-bottom">
         <div class="gallery-thumbnails-strip" id="galleryThumbnailsStrip">

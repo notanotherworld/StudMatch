@@ -356,7 +356,9 @@ class Profile(Base):
 
     # Медиа — храним Telegram file_id (до 3 фото и 1 видео)
     avatar_file_id: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)  # Главное фото
-    photos: Mapped[Optional[List[str]]] = mapped_column(ARRAY(String), nullable=True, default=list)  # Все фото (до 3)
+    photos: Mapped[Optional[List[str]]] = mapped_column(
+        ARRAY(String).with_variant(StringList(), "sqlite"), nullable=True, default=list
+    )  # Telegram file_id и локальные URL в порядке галереи
     video_file_id: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)  # Видео (до 10MB)
 
     # Рейтинг
@@ -850,7 +852,9 @@ class UserPrivacy(Base):
     hide_email: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 
     # Список идентификаторов/file_id фотографий (кроме главного), скрытых до взаимного мэтча
-    private_photos: Mapped[Optional[List[str]]] = mapped_column(ARRAY(String), nullable=True, default=list)
+    private_photos: Mapped[Optional[List[str]]] = mapped_column(
+        ARRAY(String).with_variant(StringList(), "sqlite"), nullable=True, default=list
+    )
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

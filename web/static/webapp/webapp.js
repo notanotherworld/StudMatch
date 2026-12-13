@@ -2022,7 +2022,7 @@
 
     card.innerHTML = `
       ${barsHtml}
-      <img src="${photos[0]}" class="card-photo-bg" alt="${escapeHtml(profile.name)}" onerror="this.onerror=null;this.src='/static/webapp/assets/default_avatar.jpg';" />
+      <img src="${photos[0]}" class="card-photo-bg" alt="${escapeHtml(profile.name)}" data-gallery-photo />
       <div class="photo-private-overlay" style="display: none;">
         <div class="photo-private-lock-icon">🔒</div>
         <div class="photo-private-text">Фото скрыто автором</div>
@@ -2106,7 +2106,6 @@
 
     const updateCardPhoto = (idx) => {
       const meta = photosMeta[idx] || { is_private: false };
-      photoImg.onerror = function() { this.onerror = null; this.src = "/static/webapp/assets/default_avatar.jpg"; };
       photoImg.src = photos[idx];
       storyBars.forEach((bar, i) => bar.classList.toggle("active", i <= idx));
       if (meta.is_private) {
@@ -2995,6 +2994,32 @@
     }
   }
 
+  // Активный слайд, обложка и миниатюры могут показывать один и тот же файл.
+  // Повторяем только неудачные запросы, не меняя URL в самой анкете.
+  document.addEventListener("error", (event) => {
+    const img = event.target;
+    if (!(img instanceof HTMLImageElement) || !img.hasAttribute("data-gallery-photo")) return;
+    const src = img.getAttribute("src");
+    if (!src || src === DEFAULT_FALLBACK_AVATAR) return;
+    if (!src.startsWith("/api/webapp/photo/") && !src.startsWith("/static/uploads/")) {
+      img.src = DEFAULT_FALLBACK_AVATAR;
+      return;
+    }
+    const url = new URL(src, location.origin);
+    if (url.searchParams.has("photo_retry")) {
+      img.alt = "Фото временно недоступно";
+      img.style.opacity = "1";
+      return;
+    }
+    // Новый URL обходит ошибочный ответ в кэше WebView. Один повтор на снимок.
+    url.searchParams.set("photo_retry", "1");
+    setTimeout(() => {
+      if (img.isConnected && img.getAttribute("src") === src && !img.naturalWidth) {
+        img.src = url.pathname + url.search;
+      }
+    }, 1000);
+  }, true);
+
   // ─── Fullscreen Photo Gallery Viewer (Reference 1) ─────────────────
   let currentGalleryPhotos = [];
   let currentGalleryIndex = 0;
@@ -3085,12 +3110,9 @@
     function renderGalleryView() {
       if (mainImg) {
         mainImg.style.opacity = "0.4";
-        mainImg.src = currentGalleryPhotos[currentGalleryIndex];
+        mainImg.alt = "Фото";
         mainImg.onload = () => { mainImg.style.opacity = "1"; };
-        mainImg.onerror = () => {
-          mainImg.style.opacity = "1";
-          mainImg.src = "/static/webapp/assets/default_avatar.jpg";
-        };
+        mainImg.src = currentGalleryPhotos[currentGalleryIndex];
       }
       if (counter) {
         counter.textContent = `${currentGalleryIndex + 1} / ${currentGalleryPhotos.length}`;
@@ -3098,7 +3120,7 @@
       if (strip) {
         strip.innerHTML = currentGalleryPhotos.map((url, idx) => `
           <div class="gallery-thumb-item ${idx === currentGalleryIndex ? "active" : ""}" data-thumb-idx="${idx}">
-            <img src="${url}" alt="thumb" onerror="this.src='/static/webapp/assets/default_avatar.jpg';" />
+            <img src="${url}" alt="thumb" data-gallery-photo />
           </div>
         `).join("");
 
@@ -3212,7 +3234,7 @@
           <div class="profile-gallery-grid">
             <div class="gallery-grid-row-top">
               <div class="gallery-grid-cell" data-gallery-index="0">
-                <img src="${rawList[0]}" alt="Photo 1" onerror="this.src='/static/webapp/assets/default_avatar.jpg';" />
+                <img src="${rawList[0]}" alt="Photo 1" data-gallery-photo />
                 ${getPrimaryControlHtml(0)}
                 ${getDeleteBtnHtml(0)}
               </div>
@@ -3226,7 +3248,7 @@
         <div class="profile-gallery-grid">
           <div class="gallery-grid-row-top" style="grid-template-columns: 1fr;">
             <div class="gallery-grid-cell" data-gallery-index="0" style="aspect-ratio: 16/10;">
-              <img src="${rawList[0]}" alt="Photo 1" onerror="this.src='/static/webapp/assets/default_avatar.jpg';" />
+              <img src="${rawList[0]}" alt="Photo 1" data-gallery-photo />
               ${isPrivate ? `
                 <div class="photo-private-overlay">
                   <div class="photo-private-lock-icon">🔒</div>
@@ -3247,7 +3269,7 @@
       const isPrivate = !isOwnProfile && pm && pm.is_private;
       return `
         <div class="gallery-grid-cell" data-gallery-index="${i}">
-          <img src="${url}" alt="Photo ${i + 1}" onerror="this.src='/static/webapp/assets/default_avatar.jpg';" />
+          <img src="${url}" alt="Photo ${i + 1}" data-gallery-photo />
           ${getPrimaryControlHtml(i)}
           ${getDeleteBtnHtml(i)}
           ${isPrivate ? `
@@ -3267,7 +3289,7 @@
         const actualIdx = idx + 2;
         return `
           <div class="gallery-grid-cell" data-gallery-index="${actualIdx}">
-            <img src="${url}" alt="Photo ${actualIdx + 1}" onerror="this.src='/static/webapp/assets/default_avatar.jpg';" />
+            <img src="${url}" alt="Photo ${actualIdx + 1}" data-gallery-photo />
             ${getPrimaryControlHtml(actualIdx)}
             ${getDeleteBtnHtml(actualIdx)}
           </div>
@@ -3299,7 +3321,7 @@
               const isLastWithMore = (idx === 2 && remaining > 0);
               return `
                 <div class="gallery-grid-cell" data-gallery-index="${actualIdx}">
-                  <img src="${url}" alt="Photo ${actualIdx + 1}" onerror="this.src='/static/webapp/assets/default_avatar.jpg';" />
+                  <img src="${url}" alt="Photo ${actualIdx + 1}" data-gallery-photo />
                   ${isPrivate ? `
                     <div class="photo-private-overlay">
                       <div class="photo-private-lock-icon" style="font-size:16px;">🔒</div>
@@ -3490,7 +3512,7 @@
     // Build Hero Slides
     const heroSlidesHtml = photos.map((url, i) => `
       <div class="profile-hero-slide" data-slide-index="${i}">
-        <img src="${url}" class="profile-hero-img" alt="${escapeHtml(profile.name || 'Student')}" onerror="this.src='/static/webapp/assets/default_avatar.jpg';" />
+        <img src="${url}" class="profile-hero-img" alt="${escapeHtml(profile.name || 'Student')}" data-gallery-photo />
       </div>
     `).join("");
 
@@ -3756,7 +3778,7 @@
             ${frameCode ? `
               <div class="profile-header-avatar-col">
                 <div class="shop-frame-avatar-preview ${frameClass}" title="${escapeHtml(frameTitle)}">
-                  <img src="${photos[0]}" class="shop-frame-avatar-img" alt="Avatar" onerror="this.onerror=null;this.src='/static/webapp/assets/default_avatar.jpg';" />
+                  <img src="${photos[0]}" class="shop-frame-avatar-img" alt="Avatar" data-gallery-photo />
                   <span class="shop-frame-badge">${frameBadge}</span>
                 </div>
               </div>
@@ -4327,7 +4349,7 @@
       return `
         <div class="privacy-photo-card" data-photo-id="${escapeHtml(String(p.id))}">
           <div class="privacy-photo-thumb-wrap">
-            <img src="${escapeHtml(p.url)}" class="privacy-photo-thumb ${isPrivate ? 'blurred' : ''}" alt="Фото" onerror="this.onerror=null;this.src='/static/webapp/assets/default_avatar.jpg';" />
+            <img src="${escapeHtml(p.url)}" class="privacy-photo-thumb ${isPrivate ? 'blurred' : ''}" alt="Фото" data-gallery-photo />
             <div class="privacy-photo-status-badge ${isMain ? 'main' : (isPrivate ? 'locked' : 'open')}">
               ${isMain ? '⭐ Главное' : (isPrivate ? '🔒 До мэтча' : '👁 Публично')}
             </div>
@@ -7424,7 +7446,7 @@
       // Hero slides
       const heroSlidesHtml = photos.map((url, i) => `
         <div class="profile-hero-slide ${!hasRealPhotos ? 'profile-hero-placeholder-slide' : ''}" data-slide-index="${i}">
-          <img src="${url}" class="profile-hero-img" alt="${escapeHtml(u.name || 'User')}" onerror="this.src='/static/webapp/assets/default_avatar.jpg';" />
+          <img src="${url}" class="profile-hero-img" alt="${escapeHtml(u.name || 'User')}" data-gallery-photo />
           ${!hasRealPhotos ? `
             <div class="profile-placeholder-overlay" id="profilePlaceholderOverlay">
               <button class="profile-placeholder-upload-pill" type="button" id="btnPlaceholderUpload">
@@ -7542,7 +7564,7 @@
             <div class="profile-header-row">
               <div class="profile-header-avatar-col">
                 <div class="shop-frame-avatar-preview ${frameClass} ${!hasRealPhotos ? 'empty-avatar-clickable' : ''}" id="profileHeaderAvatarCol" title="${!hasRealPhotos ? 'Нажмите, чтобы загрузить фото' : (frameCode ? escapeHtml(frameTitle) : 'Аватар профиля')}">
-                  <img src="${photos[0]}" class="shop-frame-avatar-img" alt="Avatar" onerror="this.onerror=null;this.src='/static/webapp/assets/default_avatar.jpg';" />
+                  <img src="${photos[0]}" class="shop-frame-avatar-img" alt="Avatar" data-gallery-photo />
                   ${!hasRealPhotos ? `<span class="empty-avatar-add-badge" title="Добавить фото">+</span>` : (frameCode ? `<span class="shop-frame-badge">${frameBadge}</span>` : '')}
                 </div>
               </div>
@@ -7956,21 +7978,18 @@
       if (fileInput && !fileInput.dataset.wired) {
         fileInput.dataset.wired = "true";
         fileInput.addEventListener("change", async (e) => {
-          const file = e.target.files && e.target.files[0];
+          const files = Array.from(e.target.files || []);
           e.target.value = "";
-          if (!file) return;
+          if (!files.length || fileInput.disabled) return;
 
-          if (!file.type.match(/^image\/(jpeg|jpg|png|webp)$/i)) {
-            triggerHaptic("error");
-            showAppToast("Поддерживаются только JPG, PNG или WebP");
+          // Поле выбора остаётся в DOM при перерисовке, поэтому берём актуальное число фото.
+          const count = state.currentUser?.raw_photos?.length || 0;
+          const slots = Math.max(0, 6 - count);
+          if (!slots) {
+            showAppToast("В профиле уже 6 фото");
             return;
           }
-
-          if (file.size > 10 * 1024 * 1024) {
-            triggerHaptic("error");
-            showAppToast("Максимальный размер фото — 10 МБ");
-            return;
-          }
+          fileInput.disabled = true;
 
           const uploadCell = document.getElementById("galleryUploadCell");
           if (uploadCell) {
@@ -8003,30 +8022,44 @@
           triggerHaptic("light");
           showAppToast("Загрузка фото...");
 
+          let added = 0;
+          let problem = "";
           try {
-            const formData = new FormData();
-            formData.append("photo", file);
-
-            const resp = await apiFetch("/api/webapp/profile/photos", {
-              method: "POST",
-              body: formData,
-            });
-
-            if (resp && resp.status === "ok") {
-              triggerHaptic("success");
-              showAppToast("Фото успешно добавлено! 📸");
-              await loadProfile();
-            } else {
-              triggerHaptic("error");
-              showAppToast(resp?.detail || "Не удалось загрузить фото");
-              await loadProfile();
+            // Сохраняем порядок выбранных фотографий и обновляем профиль один раз.
+            for (const file of files) {
+              if (added >= slots) {
+                problem = "В профиле максимум 6 фото";
+                break;
+              }
+              if (!/^image\/(jpeg|jpg|png|webp)$/i.test(file.type)) {
+                problem = "Поддерживаются только JPG, PNG или WebP";
+                continue;
+              }
+              if (file.size > 10 * 1024 * 1024) {
+                problem = "Максимальный размер фото — 10 МБ";
+                continue;
+              }
+              const formData = new FormData();
+              formData.append("photo", file);
+              const resp = await apiFetch("/api/webapp/profile/photos", {
+                method: "POST",
+                body: formData,
+              });
+              if (resp?.status === "ok") {
+                added++;
+              } else {
+                problem = resp?.detail || "Не удалось загрузить фото";
+                if (resp?.httpStatus !== 400) break;
+              }
             }
           } catch (err) {
-            console.error("Upload error:", err);
-            triggerHaptic("error");
-            showAppToast("Ошибка соединения при загрузке фото");
+            problem = "Ошибка соединения при загрузке фото";
+          } finally {
             await loadProfile();
+            fileInput.disabled = false;
           }
+          triggerHaptic(added === files.length ? "success" : "error");
+          showAppToast(problem ? `Загружено ${added} из ${files.length}. ${problem}` : `Добавлено фото: ${added} 📸`);
         });
       }
 
