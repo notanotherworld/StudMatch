@@ -28,6 +28,7 @@ def _to_utc_aware(dt: Optional[datetime]) -> Optional[datetime]:
         return dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
 
+from database.campuses import education_filters
 from database.models import (
     User, Profile, University, EmailToken, Achievement,
     Swipe, Match, ChatMessage, Admin, Employer, EmployerProfileAccess, Payment, Report,
@@ -82,7 +83,6 @@ async def get_or_create_user(
         user = User(
             id=user_id,
             tg_username=tg_username,
-            university_id=1,
             source_bot_id=source_bot_id,
         )
         db.add(user)
@@ -94,9 +94,6 @@ async def get_or_create_user(
         updated = False
         if tg_username and user.tg_username != tg_username:
             user.tg_username = tg_username
-            updated = True
-        if user.university_id is None:
-            user.university_id = 1
             updated = True
         if source_bot_id is not None and user.source_bot_id != source_bot_id:
             user.source_bot_id = source_bot_id
@@ -456,6 +453,8 @@ async def get_top_profiles(
 
     swiped_ids.add(viewer_id)
 
+    viewer = await get_profile(db, viewer_id)
+    education = await education_filters(db, viewer) if viewer else []
     now = datetime.now(timezone.utc)
     if mode == ModeEnum.career:
         is_complete_cond = (Profile.career_is_complete == True)
@@ -477,6 +476,7 @@ async def get_top_profiles(
                 is_complete_cond,
                 User.is_active == True,
                 ~Profile.user_id.in_(swiped_ids),
+                *education,
             )
         )
         .order_by(
@@ -555,24 +555,7 @@ async def get_next_profile(
                 )
             )
 
-        min_y = viewer_profile.filter_min_year
-        max_y = viewer_profile.filter_max_year
-        if min_y and max_y:
-            search_filters.append(
-                or_(
-                    Profile.year.is_(None),
-                    and_(Profile.year >= min_y, Profile.year <= max_y),
-                )
-            )
-
-        f_major = viewer_profile.filter_major
-        if f_major and f_major != "all":
-            search_filters.append(
-                or_(
-                    Profile.major.is_(None),
-                    Profile.major.ilike(f"%{f_major}%"),
-                )
-            )
+        search_filters.extend(await education_filters(db, viewer_profile))
 
     if current_mode == ModeEnum.career:
         is_complete_cond = (Profile.career_is_complete == True)

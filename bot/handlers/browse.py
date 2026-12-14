@@ -15,6 +15,7 @@ from sqlalchemy import select, and_, or_
 from sqlalchemy.orm import selectinload
 
 from bot.config import settings
+from bot.services.signup import campus_name, education_suffix
 from bot.keyboards.swipe import (
     swipe_card_keyboard, career_swipe_card_keyboard, main_menu_keyboard,
     letter_received_keyboard, match_keyboard, incoming_like_keyboard,
@@ -55,9 +56,7 @@ def _build_project_caption(project: Project) -> str:
     """Формирует привлекательный и информативный текст карточки проекта."""
     founder = getattr(project, "user", None)
     founder_name = html.escape(founder.profile.name if (founder and founder.profile and founder.profile.name) else "Фаундер")
-    founder_univ = html.escape((founder.university.short_name if (founder and founder.university and founder.university.short_name) else "РУДН"))
-    founder_year = f"{founder.profile.year} курс" if (founder and founder.profile and founder.profile.year) else ""
-    founder_info = f"{founder_name} ({founder_univ}{f', {founder_year}' if founder_year else ''})"
+    founder_info = founder_name + education_suffix(founder)
 
     stage_str = html.escape(STAGE_LABELS.get(project.stage, project.stage or "💡 Идея"))
     cond_str = html.escape(CONDITIONS_LABELS.get(project.conditions, project.conditions or "Не указаны"))
@@ -130,12 +129,7 @@ async def _build_profile_caption(
         if b_until > now:
             is_boost = True
 
-    univ_str = "РУДН"
-    if user_obj:
-        univ = user_obj.__dict__.get("university") if hasattr(user_obj, "__dict__") else getattr(user_obj, "university", None)
-        if univ:
-            univ_str = getattr(univ, "short_name", None) or getattr(univ, "name", "РУДН")
-    univ_str = html.escape(univ_str or "РУДН")
+    univ_str = html.escape(campus_name(user_obj))
 
     age_val = getattr(profile, "age", None)
     if not age_val:
@@ -170,7 +164,6 @@ async def _build_profile_caption(
     hide_age = getattr(target_privacy, "hide_age", False) if target_privacy else False
     hide_course = getattr(target_privacy, "hide_course", False) if target_privacy else False
 
-    # Строка идентификации: Имя 🎓, 19 лет, РУДН, 2 курс
     identity_parts = [f"<b>{name}</b>{ver_badge}"]
     if age_formatted and not hide_age:
         identity_parts.append(age_formatted)
@@ -1757,12 +1750,10 @@ async def pswipe_like_callback(callback: CallbackQuery, user: User, db: AsyncSes
     cand_role = user.profile.project_role if (user.profile and user.profile.project_role) else "Участник"
     cand_skills = user.profile.project_skills if (user.profile and user.profile.project_skills) else "Не указаны"
     cand_bio = user.profile.project_bio if (user.profile and user.profile.project_bio) else ""
-    cand_univ = html.escape(user.university.short_name if (user.university and user.university.short_name) else "РУДН")
-    cand_year = f"{user.profile.year} курс" if (user.profile and user.profile.year) else ""
 
     notify_text = (
         f"💡 <b>Новый отклик на твой проект «{html.escape(project.title)}»!</b>\n\n"
-        f"👤 <b>{html.escape(cand_name)}</b> ({cand_univ}{f', {cand_year}' if cand_year else ''})\n"
+        f"👤 <b>{html.escape(cand_name)}</b>{education_suffix(user)}\n"
         f"🎯 <b>Роль:</b> {html.escape(cand_role)}\n"
         f"💻 <b>Стек:</b> {html.escape(cand_skills)}\n"
     )
@@ -1913,13 +1904,11 @@ async def pswipe_superlike_callback(callback: CallbackQuery, user: User, db: Asy
     cand_role = user.profile.project_role if (user.profile and user.profile.project_role) else "Участник"
     cand_skills = user.profile.project_skills if (user.profile and user.profile.project_skills) else "Не указаны"
     cand_bio = user.profile.project_bio if (user.profile and user.profile.project_bio) else ""
-    cand_univ = html.escape(user.university.short_name if (user.university and user.university.short_name) else "РУДН")
-    cand_year = f"{user.profile.year} курс" if (user.profile and user.profile.year) else ""
 
     notify_text = (
         f"⭐️ <b>СУПЕР-ОТКЛИК на твой проект «{html.escape(project.title)}»!</b>\n"
         f"<i>Кандидат выделил твой стартап Суперлайком и горит идеей!</i> 🔥\n\n"
-        f"👤 <b>{html.escape(cand_name)}</b> ({cand_univ}{f', {cand_year}' if cand_year else ''})\n"
+        f"👤 <b>{html.escape(cand_name)}</b>{education_suffix(user)}\n"
         f"🎯 <b>Роль:</b> {html.escape(cand_role)}\n"
         f"💻 <b>Стек:</b> {html.escape(cand_skills)}\n"
     )

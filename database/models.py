@@ -168,8 +168,9 @@ class University(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(Text, nullable=False)
     short_name: Mapped[str] = mapped_column(String(20), nullable=False)
-    # Несколько доменов через запятую: "@rudn.ru,@pfur.ru"
-    email_domains: Mapped[str] = mapped_column(Text, nullable=False)
+    aliases: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Поисковые сокращения не дают права на верификацию.
+    email_domains: Mapped[str] = mapped_column(Text, nullable=False, default="")
     city: Mapped[str] = mapped_column(String(100), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
 
@@ -355,6 +356,10 @@ class Profile(Base):
     filter_min_year: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, default=1)
     filter_max_year: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, default=6)
     filter_major: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    filter_university_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("universities.id", ondelete="SET NULL"), nullable=True
+    )
+    filter_years: Mapped[Optional[str]] = mapped_column(String(11), nullable=True)  # «2,4»; NULL — прежний диапазон
 
     # Медиа — храним Telegram file_id (до 3 фото и 1 видео)
     avatar_file_id: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)  # Главное фото

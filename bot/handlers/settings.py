@@ -4,6 +4,7 @@
 import html
 from typing import Optional, List, Dict, Any, Set
 from aiogram import Router, F
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, StateFilter
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
@@ -17,14 +18,15 @@ from bot.keyboards.swipe import (
     edit_profile_choice_keyboard,
     search_filters_keyboard, filter_age_keyboard, filter_year_keyboard, filter_major_keyboard,
     privacy_settings_keyboard, photo_privacy_keyboard,
-    RUDN_INSTITUTES,
 )
+from bot.services.signup import campus_name, navigate_universities, prompt_university
 from bot.states.fsm import ProfileState, FilterState
 from database.crud import (
     set_user_mode, get_or_create_user_privacy, update_user_privacy,
     toggle_photo_privacy, is_user_online_visible_to, get_user_online_status_text_for,
 )
-from database.models import User, ModeEnum, Profile, InterestTag, Swipe, UserPrivacy
+from database.campuses import clean_major, encode_years, selected_years, validate_university
+from database.models import User, ModeEnum, Profile, InterestTag, Swipe, UserPrivacy, University
 from bot.utils.dynamic_settings import get_dynamic_pricing
 
 def format_age(age: Optional[int]) -> str:
@@ -76,7 +78,7 @@ async def start_verification_callback(callback: CallbackQuery, state: FSMContext
     await callback.message.answer(
         "🎓 <b>Верификация студента</b>\n\n"
         "Введи свой корпоративный email университета.\n"
-        "Например: <code>ivanov@rudn.ru</code>\n\n"
+        "Например: <code>student@university.example</code>\n\n"
         "✨ <b>После подтверждения ты получишь:</b>\n"
         "• Бейдж <b>[ 🎓 Верифицирован ]</b> в анкете\n"
         "• <b>+100 баллов</b> к рейтингу в Зале славы ⭐\n"
@@ -140,7 +142,9 @@ async def choose_edit_profile_callback(callback: CallbackQuery):
 
 
 @router.callback_query(F.data == "settings:back_to_settings")
-async def back_to_settings_callback(callback: CallbackQuery, user: User):
+async def back_to_settings_callback(callback: CallbackQuery, user: User, state: FSMContext):
+    if await state.get_state() in FilterState.__all_states_names__:
+        await state.clear()
     await callback.answer()
     is_vis = user.profile.is_visible if user.profile else True
     text = "⚙️ <b>Настройки</b>"
@@ -534,51 +538,71 @@ async def reset_user_swipes(event, user: User, db: AsyncSession):
 
 
 # ─── Фильтры поиска анкет ─────────────────────────────────────
-async def _render_search_filters(callback: CallbackQuery, user: User):
-    """Отрисовка экрана фильтров поиска без вызова callback.answer()."""
-    prof = user.profile
-    min_a = prof.filter_min_age if prof and prof.filter_min_age else 17
-    max_a = prof.filter_max_age if prof and prof.filter_max_age else 30
-    min_y = prof.filter_min_year if prof and prof.filter_min_year else 1
-    max_y = prof.filter_max_year if prof and prof.filter_max_year else 6
-    major = html.escape(prof.filter_major) if (prof and prof.filter_major and prof.filter_major != "all") else "✨ Любой"
+async def _filter_screen(message: Message, text, markup, *, edit: bool = True):
+    if edit:
+        try:
+            await message.edit_text(text, parse_mode="HTML", reply_markup=markup)
+            return
+        except TelegramBadRequest:
+            pass  # Например, сообщение с фото нельзя заменить текстом.
+    await message.answer(text, parse_mode="HTML", reply_markup=markup)
 
+
+async def _render_search_filters(message: Message, user: User, db: AsyncSession, *, edit: bool = True):
+    p = user.profile
+    if not p:
+        await message.answer("Сначала заполни анкету через /start.")
+        return
+    age = f"{p.filter_min_age or 17}–{p.filter_max_age or 30} лет"
+    years = ", ".join(map(str, selected_years(p))) or "Любые"
+    major = p.filter_major if p.filter_major and p.filter_major != "all" else "Любое"
+    university = "Любой"
+    if p.filter_university_id is not None:
+        school = await db.get(University, p.filter_university_id)
+        university = (school.short_name or school.name) if school else "Вуз недоступен"
     text = (
-        "🎯 <b>Настройки фильтров поиска анкет</b>\n\n"
-        "Укажи параметры студентов, которых ты хочешь встречать при свайпах:\n\n"
-        f"🎂 <b>Возраст:</b> {min_a}–{max_a} лет\n"
-        f"🎓 <b>Курс:</b> {min_y}–{max_y} курс\n"
-        f"🏛 <b>Факультет / Институт:</b> {major}\n\n"
-        "<i>Нажми на кнопку ниже, чтобы изменить фильтр:</i>"
+        "🎯 <b>Фильтры поиска людей</b>\n\n"
+        f"🎂 Возраст: {age}\n"
+        f"🏛 Вуз: {html.escape(university)}\n"
+        f"🎓 Курсы: {years}\n"
+        f"📚 Факультет или направление: {html.escape(major)}\n\n"
+        "Нажми на фильтр, чтобы изменить его."
     )
-    try:
-        await callback.message.edit_text(text, parse_mode="HTML", reply_markup=search_filters_keyboard(prof))
-    except Exception:
-        await callback.message.answer(text, parse_mode="HTML", reply_markup=search_filters_keyboard(prof))
+    markup = search_filters_keyboard(age=age, university=university, years=years, major=major)
+    await _filter_screen(message, text, markup, edit=edit)
 
 
-@router.callback_query(F.data == "settings:filters")
-async def show_search_filters(callback: CallbackQuery, user: User):
+async def _save_filters(message: Message, user: User, state: FSMContext, db: AsyncSession, *, edit=True, **values):
+    if user.profile:
+        await db.execute(update(Profile).where(Profile.user_id == user.id).values(**values))
+        await db.commit()
+    await state.clear()
+    await _render_search_filters(message, user, db, edit=edit)
+
+
+@router.callback_query(F.data == "settings:filters", StateFilter(None, FilterState))
+async def show_search_filters(callback: CallbackQuery, user: User, state: FSMContext, db: AsyncSession):
     await callback.answer()
-    await _render_search_filters(callback, user)
+    await state.clear()
+    await _render_search_filters(callback.message, user, db)
 
 
-@router.callback_query(F.data == "filter:edit_age")
+@router.message(StateFilter(FilterState), F.text.in_({"❌ Отмена", "Отмена", "/cancel"}))
+async def cancel_filter_input(message: Message, user: User, state: FSMContext, db: AsyncSession):
+    await state.clear()
+    await _render_search_filters(message, user, db, edit=False)
+
+
+@router.callback_query(F.data == "filter:edit_age", StateFilter(None))
 async def filter_edit_age_prompt(callback: CallbackQuery):
     await callback.answer()
-    text = (
-        "🎂 <b>Фильтр по возрасту</b>\n\n"
-        "Выбери желаемый возрастной диапазон студентов или введи свой:"
-    )
-    try:
-        await callback.message.edit_text(text, parse_mode="HTML", reply_markup=filter_age_keyboard())
-    except Exception:
-        await callback.message.answer(text, parse_mode="HTML", reply_markup=filter_age_keyboard())
+    text = "🎂 <b>Фильтр по возрасту</b>\n\nВыбери диапазон или введи свой."
+    await _filter_screen(callback.message, text, filter_age_keyboard())
 
 
-@router.callback_query(F.data.startswith("filter_set_age:"))
+@router.callback_query(F.data.startswith("filter_set_age:"), StateFilter(None, FilterState.waiting_custom_age_range))
 async def filter_set_age_callback(callback: CallbackQuery, user: User, state: FSMContext, db: AsyncSession):
-    val = callback.data.split("filter_set_age:")[1]
+    val = callback.data.split(":", 1)[1]
     if val == "custom":
         await callback.answer()
         await state.set_state(FilterState.waiting_custom_age_range)
@@ -589,17 +613,11 @@ async def filter_set_age_callback(callback: CallbackQuery, user: User, state: FS
         return
 
     parts = val.split(":")
-    min_a, max_a = int(parts[0]), int(parts[1])
-    await db.execute(
-        update(Profile)
-        .where(Profile.user_id == user.id)
-        .values(filter_min_age=min_a, filter_max_age=max_a)
-    )
-    await db.commit()
-    await callback.answer(f"Возраст: {min_a}–{max_a} лет", show_alert=True)
-    prof_res = await db.execute(select(Profile).where(Profile.user_id == user.id))
-    user.profile = prof_res.scalar_one_or_none()
-    await _render_search_filters(callback, user)
+    if len(parts) != 2 or not all(n.isdecimal() for n in parts) or not 16 <= int(parts[0]) <= int(parts[1]) <= 60:
+        await callback.answer("Выбери диапазон от 16 до 60 лет.", show_alert=True)
+        return
+    await callback.answer()
+    await _save_filters(callback.message, user, state, db, filter_min_age=int(parts[0]), filter_max_age=int(parts[1]))
 
 
 @router.message(FilterState.waiting_custom_age_range)
@@ -622,110 +640,98 @@ async def process_custom_age_range(message: Message, state: FSMContext, user: Us
         await message.answer("⚠️ Возраст должен быть в пределах от 16 до 60 лет. Попробуй ещё раз:")
         return
 
-    await state.clear()
-    await db.execute(
-        update(Profile)
-        .where(Profile.user_id == user.id)
-        .values(filter_min_age=min_a, filter_max_age=max_a)
-    )
-    await db.commit()
-
-    prof_res = await db.execute(select(Profile).where(Profile.user_id == user.id))
-    user.profile = prof_res.scalar_one_or_none()
-
-    await message.answer(f"✅ Фильтр возраста установлен: <b>{min_a}–{max_a} лет</b>!", parse_mode="HTML")
-    min_y = user.profile.filter_min_year if (user.profile and user.profile.filter_min_year) else 1
-    max_y = user.profile.filter_max_year if (user.profile and user.profile.filter_max_year) else 6
-    major = html.escape(user.profile.filter_major) if (user.profile and user.profile.filter_major and user.profile.filter_major != "all") else "✨ Любой"
-    text = (
-        "🎯 <b>Настройки фильтров поиска анкет</b>\n\n"
-        "Укажи параметры студентов, которых ты хочешь встречать при свайпах:\n\n"
-        f"🎂 <b>Возраст:</b> {min_a}–{max_a} лет\n"
-        f"🎓 <b>Курс:</b> {min_y}–{max_y} курс\n"
-        f"🏛 <b>Факультет / Институт:</b> {major}\n\n"
-        "<i>Нажми на кнопку ниже, чтобы изменить фильтр:</i>"
-    )
-    await message.answer(text, parse_mode="HTML", reply_markup=search_filters_keyboard(user.profile))
+    await _save_filters(message, user, state, db, edit=False, filter_min_age=min_a, filter_max_age=max_a)
 
 
-@router.callback_query(F.data == "filter:edit_year")
-async def filter_edit_year_prompt(callback: CallbackQuery):
+@router.callback_query(F.data == "filter:edit_university", StateFilter(None))
+async def filter_edit_university_prompt(callback: CallbackQuery, state: FSMContext, db: AsyncSession):
     await callback.answer()
-    text = (
-        "🎓 <b>Фильтр по курсу</b>\n\n"
-        "Выбери, студентов каких курсов показывать в ленте:"
-    )
+    await state.set_state(FilterState.waiting_university)
+    await prompt_university(callback.message, state, db, query="")
+
+
+@router.message(FilterState.waiting_university)
+async def filter_search_university(message: Message, state: FSMContext, db: AsyncSession):
+    await prompt_university(message, state, db, query=message.text or "")
+
+
+@router.callback_query(F.data.startswith("filter_campus:"), FilterState.waiting_university)
+async def filter_set_university(callback: CallbackQuery, user: User, state: FSMContext, db: AsyncSession):
+    if await navigate_universities(callback, state, db):
+        return
+    choice = callback.data.split(":", 1)[1]
+    if choice != "all" and not choice.isdecimal():
+        await callback.answer("Выбери вуз из списка.", show_alert=True)
+        return
     try:
-        await callback.message.edit_text(text, parse_mode="HTML", reply_markup=filter_year_keyboard())
-    except Exception:
-        await callback.message.answer(text, parse_mode="HTML", reply_markup=filter_year_keyboard())
-
-
-@router.callback_query(F.data.startswith("filter_set_year:"))
-async def filter_set_year_callback(callback: CallbackQuery, user: User, db: AsyncSession):
-    val = callback.data.split("filter_set_year:")[1]
-    parts = val.split(":")
-    min_y, max_y = int(parts[0]), int(parts[1])
-    await db.execute(
-        update(Profile)
-        .where(Profile.user_id == user.id)
-        .values(filter_min_year=min_y, filter_max_year=max_y)
-    )
-    await db.commit()
-    await callback.answer(f"Курс: {min_y}–{max_y}", show_alert=True)
-    prof_res = await db.execute(select(Profile).where(Profile.user_id == user.id))
-    user.profile = prof_res.scalar_one_or_none()
-    await _render_search_filters(callback, user)
-
-
-@router.callback_query(F.data == "filter:edit_major")
-async def filter_edit_major_prompt(callback: CallbackQuery):
+        school = await validate_university(db, None if choice == "all" else int(choice))
+    except ValueError as exc:
+        await callback.answer(str(exc), show_alert=True)
+        return
     await callback.answer()
-    text = (
-        "🏛 <b>Фильтр по факультету / институту</b>\n\n"
-        "Выбери институт РУДН для поиска студентов или «Любой»:"
-    )
-    try:
-        await callback.message.edit_text(text, parse_mode="HTML", reply_markup=filter_major_keyboard())
-    except Exception:
-        await callback.message.answer(text, parse_mode="HTML", reply_markup=filter_major_keyboard())
+    await _save_filters(callback.message, user, state, db, filter_university_id=school.id if school else None)
 
 
-@router.callback_query(F.data.startswith("filter_set_major:"))
-async def filter_set_major_callback(callback: CallbackQuery, user: User, db: AsyncSession):
-    val = callback.data.split("filter_set_major:")[1]
-    if val == "all":
-        major_val = None
-        alert_text = "Факультет: Любой"
-    else:
-        idx = int(val)
-        major_val = RUDN_INSTITUTES[idx] if 0 <= idx < len(RUDN_INSTITUTES) else None
-        alert_text = f"Факультет: {major_val}"
-
-    await db.execute(
-        update(Profile)
-        .where(Profile.user_id == user.id)
-        .values(filter_major=major_val)
-    )
-    await db.commit()
-    await callback.answer(alert_text, show_alert=True)
-    prof_res = await db.execute(select(Profile).where(Profile.user_id == user.id))
-    user.profile = prof_res.scalar_one_or_none()
-    await _render_search_filters(callback, user)
+async def _show_years(message: Message, state: FSMContext, years: list[int]):
+    await state.update_data(selected_years=years)
+    text = ("🎓 <b>Курсы</b>\n\nОтметь один или несколько курсов, например 2 и 4. "
+            "Повторное нажатие снимает отметку. Если ничего не выбрать, подойдёт любой курс.")
+    await _filter_screen(message, text, filter_year_keyboard(years))
 
 
-@router.callback_query(F.data == "filter:reset")
-async def filter_reset_callback(callback: CallbackQuery, user: User, db: AsyncSession):
-    await db.execute(
-        update(Profile)
-        .where(Profile.user_id == user.id)
-        .values(filter_min_age=17, filter_max_age=30, filter_min_year=1, filter_max_year=6, filter_major=None)
-    )
-    await db.commit()
-    await callback.answer("Все фильтры поиска сброшены к стандартным!", show_alert=True)
-    prof_res = await db.execute(select(Profile).where(Profile.user_id == user.id))
-    user.profile = prof_res.scalar_one_or_none()
-    await _render_search_filters(callback, user)
+@router.callback_query(F.data == "filter:edit_year", StateFilter(None))
+async def filter_edit_year_prompt(callback: CallbackQuery, user: User, state: FSMContext):
+    await callback.answer()
+    await state.set_state(FilterState.waiting_years)
+    await _show_years(callback.message, state, selected_years(user.profile))
+
+
+@router.callback_query(F.data.startswith("filter_year:"), FilterState.waiting_years)
+async def filter_set_year_callback(callback: CallbackQuery, user: User, state: FSMContext, db: AsyncSession):
+    value = callback.data.split(":", 1)[1]
+    years = (await state.get_data()).get("selected_years", [])
+    if value in {"1", "2", "3", "4", "5", "6"}:
+        await callback.answer()
+        await _show_years(callback.message, state, sorted(set(years) ^ {int(value)}))
+        return
+    if value not in {"all", "apply"}:
+        await callback.answer("Выбери курс от 1 до 6.", show_alert=True)
+        return
+    await callback.answer()
+    await _save_filters(callback.message, user, state, db, filter_min_year=1, filter_max_year=6,
+                        filter_years=encode_years(years) if value == "apply" else None)
+
+
+@router.callback_query(F.data == "filter:edit_major", StateFilter(None))
+async def filter_edit_major_prompt(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    await state.set_state(FilterState.waiting_custom_major)
+    text = ("📚 <b>Факультет или направление</b>\n\n"
+            "Напиши, кого ищешь, например «Стоматология» или «Экономика». Можно ввести сокращение.")
+    await _filter_screen(callback.message, text, filter_major_keyboard())
+
+
+@router.message(FilterState.waiting_custom_major)
+async def process_custom_major(message: Message, state: FSMContext, user: User, db: AsyncSession):
+    major = clean_major(message.text or "")
+    if not 2 <= len(major) <= 100 or major.startswith("/") or major == "all":
+        await message.answer("Напиши название от 2 до 100 символов.", reply_markup=filter_major_keyboard())
+        return
+    await _save_filters(message, user, state, db, edit=False, filter_major=major)
+
+
+@router.callback_query(F.data == "filter_set_major:all", FilterState.waiting_custom_major)
+async def filter_clear_major(callback: CallbackQuery, user: User, state: FSMContext, db: AsyncSession):
+    await callback.answer()
+    await _save_filters(callback.message, user, state, db, filter_major=None)
+
+
+@router.callback_query(F.data == "filter:reset", StateFilter(None, FilterState))
+async def filter_reset_callback(callback: CallbackQuery, user: User, state: FSMContext, db: AsyncSession):
+    await callback.answer("Фильтры сброшены")
+    await _save_filters(callback.message, user, state, db, filter_min_age=17, filter_max_age=30,
+                        filter_min_year=1, filter_max_year=6, filter_years=None,
+                        filter_university_id=None, filter_major=None)
 
 
 async def send_buy_menu(target: Message | CallbackQuery, user: User):
@@ -823,7 +829,7 @@ async def show_my_profile(
     major = html.escape(profile.major or "")
     email_str = html.escape(user.email or "не указан")
 
-    univ_str = html.escape(user.university.short_name if (user.university and user.university.short_name) else "РУДН")
+    univ_str = html.escape(campus_name(user))
 
     age_val = getattr(profile, "age", None)
     if not age_val:
@@ -837,7 +843,6 @@ async def show_my_profile(
     # Бейдж верификации
     ver_badge = " 🎓" if user.email_verified else ""
 
-    # Строка идентификации: Имя 🎓, 19 лет, РУДН, 2 курс
     identity_parts = [f"<b>{name}</b>{ver_badge}"]
     if age_formatted:
         identity_parts.append(age_formatted)
@@ -863,7 +868,8 @@ async def show_my_profile(
 
     account_info.append(f"• Суперлайки: <b>{user.superlike_balance} ⭐️</b>")
     if user.email_verified:
-        account_info.append(f"• Верификация: <b>подтверждена</b> ({univ_str}) 🎓")
+        univ_note = f" ({univ_str})" if univ_str else ""
+        account_info.append(f"• Верификация: <b>подтверждена</b>{univ_note} 🎓")
     elif getattr(settings, "EMAIL_VERIFICATION_ENABLED", False):
         account_info.append("• Верификация: <b>не подтверждена</b> (нажми кнопку ниже)")
 

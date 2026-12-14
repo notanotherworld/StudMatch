@@ -28,6 +28,19 @@
   </script>
 </head>
 <body>
+  {% macro university_picker(field, placeholder, clear_label) %}
+  <div class="campus-field">
+    <label class="filter-label" for="{{ field }}">Вуз</label>
+    <div class="campus-input">
+      <input type="text" id="{{ field }}" class="filter-input" placeholder="{{ placeholder }}"
+             maxlength="100" autocomplete="off" spellcheck="false" aria-describedby="{{ field }}Hint"
+             aria-controls="{{ field }}Results" />
+      <button type="button" id="{{ field }}Clear" aria-label="{{ clear_label }}" hidden>×</button>
+    </div>
+    <div class="campus-hint" id="{{ field }}Hint" role="status"></div>
+    <div class="campus-results" id="{{ field }}Results" role="group" aria-label="Найденные вузы"></div>
+  </div>
+  {% endmacro %}
   <div class="app-viewport">
     <!-- Top Header -->
     <header class="app-header">
@@ -104,6 +117,16 @@
           </div>
           <span class="story-name">Вы</span>
         </div>
+        <button type="button" class="story-item campus-filter-shortcut" id="openFiltersBtn"
+                aria-label="Фильтры поиска: вуз, направление, курс" aria-controls="filtersModal">
+          <span class="story-avatar-wrap">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+              <path d="M3 6h3m5 0h10M3 12h10m5 0h3M3 18h3m5 0h10"/>
+              <circle cx="8.5" cy="6" r="2.5"/><circle cx="15.5" cy="12" r="2.5"/><circle cx="8.5" cy="18" r="2.5"/>
+            </svg>
+          </span>
+          <span class="story-name">Фильтры</span>
+        </button>
         <div class="stories-sticky-separator" aria-hidden="true"></div>
       </div>
       <div class="stories-scroll-track" id="storiesScrollTrack">
@@ -818,20 +841,23 @@
           </div>
 
           <div class="filter-group">
-            <label class="filter-label">Курс обучения:</label>
-            <div class="course-pills" id="coursePills">
-              <button type="button" class="course-pill active" data-min="1" data-max="6">Все курсы</button>
-              <button type="button" class="course-pill" data-min="1" data-max="1">1 курс</button>
-              <button type="button" class="course-pill" data-min="2" data-max="2">2 курс</button>
-              <button type="button" class="course-pill" data-min="3" data-max="3">3 курс</button>
-              <button type="button" class="course-pill" data-min="4" data-max="4">4 курс</button>
-              <button type="button" class="course-pill" data-min="5" data-max="6">Магистратура (5-6)</button>
-            </div>
+            {{ university_picker('filterUniversity', 'Все вузы', 'Искать во всех вузах') }}
           </div>
 
           <div class="filter-group">
-            <label class="filter-label">Специальность / Факультет:</label>
-            <input type="text" id="filterMajor" class="filter-input full-width" placeholder="Любой (или, например: Экономика, IT)" />
+            <label class="filter-label" for="filterMajor">Факультет или направление</label>
+            <input type="text" id="filterMajor" class="filter-input" placeholder="Любое направление" maxlength="100" />
+          </div>
+
+          <div class="filter-group">
+            <span class="filter-label">Курс</span>
+            <div class="course-pills" id="coursePills" role="group" aria-label="Курс" aria-describedby="filterYearsHint">
+              <button type="button" class="course-pill active" data-year="0" aria-label="Все курсы" aria-pressed="true">Все</button>
+              {% for year in range(1, 7) %}
+              <button type="button" class="course-pill" data-year="{{ year }}" aria-label="{{ year }} курс" aria-pressed="false">{{ year }}</button>
+              {% endfor %}
+            </div>
+            <p class="campus-hint" id="filterYearsHint">Можно выбрать несколько курсов</p>
           </div>
         </div>
         <div class="modal-footer">
@@ -1367,22 +1393,21 @@
             <div class="filter-group">
               <label class="filter-label" for="editDatingYear">🎓 Курс (1–6):</label>
               <select id="editDatingYear" class="filter-select">
-                <option value="1">1 курс (бакалавриат)</option>
-                <option value="2">2 курс (бакалавриат)</option>
-                <option value="3">3 курс (бакалавриат)</option>
-                <option value="4">4 курс (выпускник)</option>
-                <option value="5">1 курс (магистратура)</option>
-                <option value="6">2 курс (магистратура)</option>
+                {% for year in range(1, 7) %}<option value="{{ year }}">{{ year }} курс</option>{% endfor %}
               </select>
             </div>
           </div>
 
           <div class="filter-group">
-            <label class="filter-label" for="editDatingMajor">🏛 Факультет / Направление:</label>
+            {{ university_picker('editDatingUniversity', 'Название или сокращение', 'Убрать вуз из анкеты') }}
+          </div>
+
+          <div class="filter-group">
+            <label class="filter-label" for="editDatingMajor">Факультет или направление</label>
             <input type="text" id="editDatingMajor" class="filter-input" placeholder="Например: Экономика, ИТ, Юриспруденция" maxlength="200" />
           </div>
 
-          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+          <div class="profile-edit-genders">
             <div class="filter-group">
               <label class="filter-label">👫 Ваш пол:</label>
               <div class="gender-filter-pills" id="editDatingGenderPills">
@@ -2619,7 +2644,7 @@
             <div class="rating-point-icon">🎓</div>
             <div class="rating-point-details">
               <div class="rating-point-title">Студенческая почта</div>
-              <div class="rating-point-desc">Верификация домена ВУЗа (@rudn.ru, @hse.ru и др.)</div>
+              <div class="rating-point-desc">Подтверждение почты своего вуза</div>
             </div>
             <div class="rating-point-val">+100 б.</div>
           </div>
@@ -3109,6 +3134,7 @@
             {% for year in range(1, 7) %}<option value="{{ year }}">{{ year }} курс</option>{% endfor %}
           </select></label>
         </div>
+        {{ university_picker('signupUniversity', 'Можно пропустить', 'Пропустить выбор вуза') }}
         <label>Факультет или направление<input id="signupMajor" name="major" placeholder="Например, биология" minlength="2" maxlength="100" required></label>
       </fieldset>
       <fieldset id="signupFinish" hidden>

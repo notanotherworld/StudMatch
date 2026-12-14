@@ -1,14 +1,29 @@
 {% extends "admin/base.html" %}
 {% block title %}Университеты — СтудМэч Admin{% endblock %}
 
+{% block extra_head %}
+<style>
+  .campus-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+  .campus-dialog { margin:auto; width:min(480px, 94vw); max-height:90vh; color:var(--text); }
+  .campus-dialog::backdrop { background:#000a; }
+  .campus-dialog h2 { font-size:18px; margin-bottom:18px; overflow-wrap:anywhere; }
+  .campus-dialog input { margin-top:6px; }
+  .campus-table td:not(:first-child), .campus-table th:not(:first-child), .campus-table thead tr + tr th { text-align:center; }
+  .campus-table td, .campus-table th { padding:12px; }
+  .campus-table tr > :first-child { min-width:190px; overflow-wrap:anywhere; }
+  .campus-table thead tr + tr th { min-width:auto; }
+  .campus-table small { display:block; font-size:13px; margin-top:4px; color:var(--muted); }
+</style>
+{% endblock %}
+
 {% block content %}
 <div class="page-header">
-  <div style="display:flex;align-items:center;justify-content:space-between;">
+  <div class="campus-actions" style="justify-content:space-between;">
     <div>
       <h1>🎓 Университеты</h1>
-      <p>Управление списком вузов и email-доменами</p>
+      <p>Регистрации и активность на {{ as_of.strftime('%d.%m.%Y, %H:%M') }} UTC</p>
     </div>
-    <button onclick="document.getElementById('createModal').style.display='flex'"
+    <button onclick="document.getElementById('campus-create').showModal()"
             class="btn btn-primary">➕ Добавить вуз</button>
   </div>
 </div>
@@ -27,40 +42,55 @@
 </div>
 {% endif %}
 
-<div class="card" style="padding:0;overflow:hidden;">
-  <table>
+{% macro metrics(row) %}
+  <td>{{ row.users | default(0) }}</td>
+  <td>{{ row.completed | default(0) }}</td>
+  <td>{{ row.new_users | default(0) }}</td>
+  <td>{{ row.new_completed | default(0) }}</td>
+  <td>{{ row.active_24h | default(0) }}</td>
+  <td>{{ row.active_7d | default(0) }}</td>
+{% endmacro %}
+
+<p style="color:var(--muted);font-size:13px;margin-bottom:16px;line-height:1.6;">
+  Группировка по текущему вузу, независимо от подтверждения почты. Тестовые аккаунты исключены.
+  Анкеты считаются заполненными на момент отчёта. Среди новых — только у зарегистрировавшихся за последние 7 дней.
+  Активность — число уникальных студентов по времени последнего визита за указанный период.
+</p>
+<div class="card table-container" style="padding:0;">
+  <table class="campus-table" style="font-variant-numeric:tabular-nums;">
     <thead>
       <tr>
-        <th>ID</th>
-        <th>Название</th>
-        <th>Аббревиатура</th>
-        <th>Email-домены</th>
-        <th>Город</th>
-        <th>Статус</th>
-        <th></th>
+        <th rowspan="2" scope="col">Текущий вуз</th>
+        <th colspan="2" scope="colgroup">За всё время</th>
+        <th colspan="2" scope="colgroup">Новые за 7 дней</th>
+        <th colspan="2" scope="colgroup">Активные за</th>
+        <th rowspan="2" scope="col">Управление</th>
+      </tr>
+      <tr>
+        <th scope="col">Аккаунты</th><th scope="col">С анкетой</th>
+        <th scope="col">Аккаунты</th><th scope="col">С анкетой</th>
+        <th scope="col">24 часа</th><th scope="col">7 дней</th>
       </tr>
     </thead>
     <tbody>
       {% for uni in universities %}
       <tr>
-        <td style="color:var(--muted);">{{ uni.id }}</td>
-        <td style="font-weight:500;">{{ uni.name }}</td>
         <td>
-          <span class="badge badge-purple">{{ uni.short_name }}</span>
-        </td>
-        <td style="font-size:12px;font-family:monospace;color:var(--accent2);">
-          {{ uni.email_domains }}
-        </td>
-        <td style="font-size:13px;">{{ uni.city }}</td>
-        <td>
+          <strong>{{ uni.short_name }}</strong> · {{ uni.city }} · #{{ uni.id }}
           {% if uni.is_active %}
-            <span class="badge badge-success">✅ Активен</span>
+            <span class="badge badge-success">Активен</span>
           {% else %}
-            <span class="badge badge-danger">🚫 Отключён</span>
+            <span class="badge badge-danger">Отключён</span>
           {% endif %}
+          <small>{{ uni.name }}</small>
+          {% if uni.aliases %}<small>Также: {{ uni.aliases }}</small>{% endif %}
+          <small>{{ uni.email_domains or 'Без доменов' }}</small>
         </td>
+        {{ metrics(stats.get(uni.id)) }}
         <td>
-          <div style="display:flex;gap:6px;align-items:center;">
+          <div class="campus-actions">
+            <button type="button" class="btn btn-ghost btn-sm"
+                    onclick="document.getElementById('campus-{{ uni.id }}').showModal()">Изменить</button>
             <form method="POST" action="/admin/universities/{{ uni.id }}/toggle" style="display:inline;margin:0;">
               <input type="hidden" name="csrf_token" value="{{ csrf_token or request.state.csrf_token or '' }}">
               <button type="submit"
@@ -70,7 +100,7 @@
               </button>
             </form>
             <form method="POST" action="/admin/universities/{{ uni.id }}/delete" style="display:inline;margin:0;"
-                  data-confirm="Удалить университет «{{ uni.name }}» ({{ uni.short_name }})? Студенты этого вуза не будут удалены, но статус их вуза будет сброшен.">
+                  data-confirm="Удалить вуз «{{ uni.name }}»? Привязки студентов и фильтры по этому вузу будут сброшены. Если есть подтверждённые привязки, удаление будет отменено.">
               <input type="hidden" name="csrf_token" value="{{ csrf_token or request.state.csrf_token or '' }}">
               <button type="submit" class="btn btn-danger btn-sm" title="Удалить университет">
                 🗑
@@ -80,6 +110,11 @@
         </td>
       </tr>
       {% endfor %}
+      <tr>
+        <td><strong>Без вуза</strong><br>Не указан или не найден</td>
+        {{ metrics(stats.get(none)) }}
+        <td>—</td>
+      </tr>
     </tbody>
   </table>
 </div>
@@ -87,59 +122,47 @@
 {% if not universities %}
 <div class="card" style="text-align:center;padding:48px;">
   <div style="font-size:40px;margin-bottom:12px;">🎓</div>
-  <div style="color:var(--muted);">Нет университетов. Это не должно произойти — РУДН должен быть в базе.</div>
+  <div style="color:var(--muted);">В каталоге пока нет вузов.</div>
 </div>
 {% endif %}
 
-<!-- Подсказка по доменам -->
-<div class="card" style="margin-top:16px;background:var(--surface2);">
-  <div style="font-size:13px;color:var(--muted);">
-    💡 <strong style="color:var(--text);">Формат доменов:</strong>
-    несколько доменов указываются через запятую без пробелов.
-    Пример: <code style="color:var(--accent2);">@rudn.ru,@pfur.ru,@student.rudn.ru</code>
-  </div>
-</div>
-
-<!-- Модальное окно добавления вуза -->
-<div id="createModal"
-     style="display:none;position:fixed;inset:0;background:#000a;z-index:100;
-            align-items:center;justify-content:center;">
-  <div class="card" style="width:480px;">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;">
-      <h3 style="font-size:16px;font-weight:600;">🎓 Добавить университет</h3>
-      <button onclick="document.getElementById('createModal').style.display='none'"
-              style="background:none;border:none;color:var(--muted);font-size:20px;cursor:pointer;">✕</button>
+{% macro editor(uni=none) %}
+{% set key = uni.id if uni else 'create' %}
+<dialog id="campus-{{ key }}" class="card campus-dialog" aria-labelledby="campus-title-{{ key }}">
+  <h2 id="campus-title-{{ key }}">{% if uni %}Изменить вуз: {{ uni.short_name }}{% else %}Добавить вуз{% endif %}</h2>
+  <form method="POST" action="/admin/universities/{{ key }}{% if uni %}/edit{% endif %}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% if not uni %}
+    <label class="form-group">Полное название
+      <input type="text" name="name" required>
+    </label>
+    <label class="form-group">Аббревиатура
+      <input type="text" name="short_name" maxlength="20" required>
+    </label>
+    <label class="form-group">Город
+      <input type="text" name="city" maxlength="100" required>
+    </label>
+    {% endif %}
+    <label class="form-group">Варианты названия для поиска, через запятую
+      <input type="text" name="aliases" value="{{ uni.aliases or '' if uni else '' }}" placeholder="РУДН, RUDN">
+    </label>
+    <label class="form-group">Подтверждённые email-домены (необязательно)
+      <input type="text" name="email_domains" value="{{ uni.email_domains or '' if uni else '' }}"
+             placeholder="@university.ru,@stud.university.ru">
+    </label>
+    <label class="form-group">
+      <input type="checkbox" name="domains_confirmed" style="width:auto;">
+      Подтверждаю, что проверил принадлежность новых доменов вузу.
+      Без доменов вуз доступен для поиска, но не для подтверждения по почте.
+    </label>
+    <div class="campus-actions">
+      <button type="submit" class="btn btn-primary">{{ 'Сохранить' if uni else 'Добавить' }}</button>
+      <button type="button" class="btn btn-ghost" onclick="this.closest('dialog').close()">Отмена</button>
     </div>
-    <form method="POST" action="/admin/universities/create">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token or request.state.csrf_token or '' }}">
-      <div class="form-group">
-        <label>Полное название</label>
-        <input type="text" name="name"
-               placeholder="Российский университет дружбы народов" required>
-      </div>
-      <div class="form-group">
-        <label>Аббревиатура</label>
-        <input type="text" name="short_name" placeholder="РУДН" required maxlength="20">
-      </div>
-      <div class="form-group">
-        <label>Email-домены (через запятую)</label>
-        <input type="text" name="email_domains"
-               placeholder="@university.ru,@stud.university.ru" required>
-      </div>
-      <div class="form-group">
-        <label>Город</label>
-        <input type="text" name="city" placeholder="Москва" required>
-      </div>
-      <div style="display:flex;gap:8px;">
-        <button type="submit" class="btn btn-primary" style="flex:1;justify-content:center;">
-          ➕ Добавить
-        </button>
-        <button type="button" class="btn btn-ghost"
-                onclick="document.getElementById('createModal').style.display='none'">
-          Отмена
-        </button>
-      </div>
-    </form>
-  </div>
-</div>
+  </form>
+</dialog>
+{% endmacro %}
+
+{{ editor() }}
+{% for uni in universities %}{{ editor(uni) }}{% endfor %}
 {% endblock %}

@@ -16,10 +16,11 @@ class ProfileState(StatesGroup):
     waiting_signup_preferences = State()  # Быстрый старт: видимость и знакомства
     waiting_age = State()         # Вопрос 2: Возраст
     waiting_year = State()        # Вопрос 3: Курс
-    waiting_major = State()       # Вопрос 4: Факультет
-    waiting_interests = State()   # Вопрос 5: Интересы
+    waiting_university = State()  # Вопрос 4: Вуз
+    waiting_major = State()       # Вопрос 5: Факультет
+    waiting_interests = State()   # Вопрос 6: Интересы
     waiting_custom_interest = State() # Кастомный интерес
-    waiting_goal = State()        # Вопрос 6: О себе / цель
+    waiting_goal = State()        # Вопрос 7: О себе / цель
     waiting_gender = State()         # Пол
     waiting_target_gender = State()  # Предпочтение по полу
     waiting_photo = State()          # Фото
@@ -64,6 +65,8 @@ class FilterState(StatesGroup):
     """Настройка фильтров поиска."""
     waiting_custom_age_range = State()
     waiting_custom_major = State()
+    waiting_university = State()
+    waiting_years = State()
 
 
 class PromoState(StatesGroup):

@@ -60,34 +60,6 @@ def year_keyboard() -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
-RUDN_INSTITUTES = [
-    "Аграрно-технологический институт",
-    "Институт фармации и биотехнологии",
-    "Институт внешнеэкономической безопасности и таможенного дела",
-    "Институт русского языка",
-    "Институт иностранных языков",
-    "Институт мировой экономики и бизнеса",
-    "Институт экологии",
-    "Медицинский институт",
-    "НОИ современных языков и коммуникаций",
-    "УНИ гравитации и космологии",
-    "УНИ сравнительной образовательной политики",
-    "Юридический институт",
-    "УНИ клинической медицины",
-    "Инженерная академия",
-    "Высшая школа управления",
-]
-
-
-def rudn_institutes_keyboard() -> InlineKeyboardMarkup:
-    builder = InlineKeyboardBuilder()
-    for idx, inst in enumerate(RUDN_INSTITUTES):
-        builder.button(text=inst, callback_data=f"major_idx:{idx}")
-    builder.button(text="❌ Отмена", callback_data="profile:cancel")
-    builder.adjust(1)
-    return builder.as_markup()
-
-
 def interests_keyboard(tags: List[InterestTag], selected: List[int] = None) -> InlineKeyboardMarkup:
     """Клавиатура выбора интересов с чекбоксами и кастомным вводом (без эмодзи)."""
     selected = selected or []
@@ -416,7 +388,7 @@ def settings_keyboard(current_mode: str, is_visible: bool = True, email_verified
     Клавиатура Настроек:
     - Подтвердить статус студента (если не верифицирован)
     - Скрыть из поиска / Показать в поиске
-    - Фильтры поиска (Возраст, Курс, Факультет)
+    - Фильтры поиска (возраст, вуз, курсы, направление)
     - Сбросить историю свайпов
     - Изменить интересы
     - Изменить фото (Знакомства / Карьера)
@@ -541,22 +513,15 @@ def career_photo_upload_keyboard(has_dating_photo: bool = False) -> InlineKeyboa
     return builder.as_markup()
 
 
-def search_filters_keyboard(profile: Any = None) -> InlineKeyboardMarkup:
-    """Клавиатура настройки фильтров выдачи анкет."""
-    min_a = getattr(profile, "filter_min_age", None) or 17
-    max_a = getattr(profile, "filter_max_age", None) or 30
-    min_y = getattr(profile, "filter_min_year", None) or 1
-    max_y = getattr(profile, "filter_max_year", None) or 6
-    major = getattr(profile, "filter_major", None)
-    major_label = major if major and major != "all" else "✨ Любой"
-
+def search_filters_keyboard(*, age: str, university: str, years: str, major: str) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    builder.button(text=f"🎂 Возраст: {min_a}–{max_a} лет ✏️", callback_data="filter:edit_age")
-    builder.button(text=f"🎓 Курс: {min_y}–{max_y} курс ✏️", callback_data="filter:edit_year")
-    builder.button(text=f"🏛 Факультет: {major_label} ✏️", callback_data="filter:edit_major")
+    builder.button(text=f"🎂 Возраст: {age}", callback_data="filter:edit_age")
+    builder.button(text=f"🏛 Вуз: {university}", callback_data="filter:edit_university")
+    builder.button(text=f"🎓 Курсы: {years}", callback_data="filter:edit_year")
+    builder.button(text=f"📚 Направление: {major}", callback_data="filter:edit_major")
     builder.button(text="🔄 Сбросить все фильтры", callback_data="filter:reset")
     builder.button(text="🔙 Назад в настройки", callback_data="settings:back_to_settings")
-    builder.adjust(1, 1, 1, 1, 1)
+    builder.adjust(1)
     return builder.as_markup()
 
 
@@ -573,24 +538,21 @@ def filter_age_keyboard() -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
-def filter_year_keyboard() -> InlineKeyboardMarkup:
-    """Выбор курса для фильтра поиска."""
+def filter_year_keyboard(selected: list[int]) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    builder.button(text="🌱 1–2 курс (Младшие)", callback_data="filter_set_year:1:2")
-    builder.button(text="🌿 3–4 курс (Старшие)", callback_data="filter_set_year:3:4")
-    builder.button(text="🌳 5–6 курс / Магистратура", callback_data="filter_set_year:5:6")
-    builder.button(text="✨ Любой курс (1–6)", callback_data="filter_set_year:1:6")
+    for year in range(1, 7):
+        mark = "✅ " if year in selected else ""
+        builder.button(text=f"{mark}{year} курс", callback_data=f"filter_year:{year}")
+    builder.button(text="Применить", callback_data="filter_year:apply")
+    builder.button(text="Любой курс", callback_data="filter_year:all")
     builder.button(text="🔙 Назад к фильтрам", callback_data="settings:filters")
-    builder.adjust(1)
+    builder.adjust(3, 3, 1)
     return builder.as_markup()
 
 
 def filter_major_keyboard() -> InlineKeyboardMarkup:
-    """Выбор института/факультета для фильтра поиска."""
     builder = InlineKeyboardBuilder()
-    builder.button(text="✨ Любой факультет / институт", callback_data="filter_set_major:all")
-    for idx, inst in enumerate(RUDN_INSTITUTES):
-        builder.button(text=f"🏛 {inst}", callback_data=f"filter_set_major:{idx}")
+    builder.button(text="Любое направление", callback_data="filter_set_major:all")
     builder.button(text="🔙 Назад к фильтрам", callback_data="settings:filters")
     builder.adjust(1)
     return builder.as_markup()

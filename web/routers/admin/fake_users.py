@@ -103,7 +103,7 @@ async def create_fake_user_action(
             break
 
     clean_username = tg_username.strip().lstrip("@") if tg_username else None
-    clean_email = email.strip() if email else f"bot_{fake_user_id}@rudn.ru"
+    clean_email = email.strip() if email else f"bot_{fake_user_id}@example.invalid"
 
     # Создание User
     new_user = User(

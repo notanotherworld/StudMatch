@@ -7,6 +7,8 @@ import logging
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from database.campus_seed import upgrade_campuses
+
 logger = logging.getLogger(__name__)
 
 MIGRATION_STATEMENTS = [
@@ -645,10 +647,10 @@ ALEMBIC_SYNC_STATEMENT = """
     BEGIN
         IF EXISTS (SELECT FROM information_schema.tables WHERE table_name = 'alembic_version') THEN
             ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(128);
-            UPDATE alembic_version SET version_num = '035_hr_growth_monetization_v2';
+            UPDATE alembic_version SET version_num = '036_campuses';
         ELSE
             CREATE TABLE alembic_version (version_num VARCHAR(128) NOT NULL, CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num));
-            INSERT INTO alembic_version (version_num) VALUES ('035_hr_growth_monetization_v2');
+            INSERT INTO alembic_version (version_num) VALUES ('036_campuses');
         END IF;
     END $$;
 """
@@ -711,6 +713,8 @@ async def ensure_database_schema(engine: AsyncEngine) -> None:
                         continue
                     existing_cols = {row[1] for row in res}
                     for col in table.columns:
+                        if table_name == "profiles" and col.name == "filter_university_id":
+                            continue  # Добавляем вместе с FK в upgrade_campuses.
                         if col.name not in existing_cols:
                             col_type = col.type.compile(engine.dialect)
                             default_clause = _format_sqlite_default(col)
@@ -722,6 +726,7 @@ async def ensure_database_schema(engine: AsyncEngine) -> None:
                                 logger.warning(f"Не удалось добавить колонку {table_name}.{col.name}: {e}")
 
             await conn.run_sync(sync_sqlite_columns)
+            await conn.run_sync(upgrade_campuses)
 
             def create_sqlite_indexes(sync_conn):
                 index_ddls = [
@@ -846,6 +851,9 @@ async def ensure_database_schema(engine: AsyncEngine) -> None:
             except Exception as e:
                 failed_count += 1
                 logger.warning(f"⚠️ Ошибка выполнения миграции '{stmt[:40]}...': {e}")
+    # Новые поля обязательны для ORM даже при сбое одной из старых миграций.
+    async with engine.begin() as conn:
+        await conn.run_sync(upgrade_campuses)
     if failed_count == 0:
         try:
             async with engine.begin() as conn:

@@ -17,14 +17,15 @@ from bot.services import signup
 from bot.states.fsm import ProfileState, CareerProfileState, ProjectProfileState, ProjectCreateState
 from bot.keyboards.swipe import (
     age_keyboard, year_keyboard, interests_keyboard, main_menu_keyboard,
-    rudn_institutes_keyboard, RUDN_INSTITUTES, cancel_reply_keyboard,
+    cancel_reply_keyboard,
     gender_keyboard, target_gender_keyboard,
     career_skills_keyboard, career_work_format_keyboard, CAREER_SKILLS_LIST,
     project_stage_keyboard, project_conditions_keyboard, founder_candidate_keyboard,
     _is_valid_http_url,
 )
+from database.campuses import clean_major, validate_university
 from database.crud import (
-    get_or_create_profile, update_profile, update_career_profile,
+    update_profile, update_career_profile,
     create_project, get_user_projects, get_project, update_project, delete_project,
     get_project_candidates, founder_swipe_candidate,
 )
@@ -44,7 +45,7 @@ async def start_profile_creation(message: Message, state: FSMContext, *, sender=
     await state.set_state(ProfileState.waiting_name)
     await message.answer(
         "📋 <b>Создание анкеты «❤️ Знакомства»</b>\n\n"
-        "<b>Шаг 1 из 8 — Как тебя зовут?</b>\n"
+        "<b>Шаг 1 из 9 — Как тебя зовут?</b>\n"
         "Напиши своё имя (от 2 до 50 символов):",
         parse_mode="HTML",
         reply_markup=cancel_reply_keyboard(),
@@ -106,6 +107,7 @@ async def cancel_profile_callback(callback: CallbackQuery, state: FSMContext, us
         ProfileState.waiting_name,
         ProfileState.waiting_age,
         ProfileState.waiting_year,
+        ProfileState.waiting_university,
         ProfileState.waiting_major,
         ProfileState.waiting_interests,
         ProfileState.waiting_custom_interest,
@@ -241,7 +243,7 @@ async def process_name(message: Message, state: FSMContext, user: User, db: Asyn
         return
     await message.answer(
         f"👋 Отлично, <b>{html.escape(raw_name)}</b>!\n\n"
-        "<b>Шаг 2 из 8 — Твой возраст</b>\n"
+        "<b>Шаг 2 из 9 — Твой возраст</b>\n"
         "Сколько тебе лет? Напиши число (18–60) или выбери кнопку ниже:",
         parse_mode="HTML",
         reply_markup=age_keyboard(),
@@ -269,7 +271,7 @@ async def process_age_callback(callback: CallbackQuery, state: FSMContext):
         return
     await callback.message.answer(
         f"✅ Возраст: <b>{age} лет</b> записан!\n\n"
-        "<b>Шаг 3 из 8 — На каком ты курсе?</b>",
+        "<b>Шаг 3 из 9 — На каком ты курсе?</b>",
         parse_mode="HTML",
         reply_markup=year_keyboard(),
     )
@@ -288,7 +290,7 @@ async def process_age_message(message: Message, state: FSMContext):
         return
     await message.answer(
         f"✅ Возраст: <b>{age} лет</b> записан!\n\n"
-        "<b>Шаг 3 из 8 — На каком ты курсе?</b>",
+        "<b>Шаг 3 из 9 — На каком ты курсе?</b>",
         parse_mode="HTML",
         reply_markup=year_keyboard(),
     )
@@ -296,7 +298,7 @@ async def process_age_message(message: Message, state: FSMContext):
 
 # ─── Вопрос 3: Курс ───────────────────────────────────────────
 @router.callback_query(F.data.startswith("year:"), ProfileState.waiting_year)
-async def process_year(callback: CallbackQuery, state: FSMContext):
+async def process_year(callback: CallbackQuery, state: FSMContext, user: User, db: AsyncSession):
     val = callback.data.split(":")[1]
     if val not in {"1", "2", "3", "4", "5", "6"}:
         await callback.answer("Выбери курс от 1 до 6.", show_alert=True)
@@ -305,43 +307,36 @@ async def process_year(callback: CallbackQuery, state: FSMContext):
     await state.update_data(year=year)
     await callback.message.edit_reply_markup(reply_markup=None)
     await callback.answer()
-    await state.set_state(ProfileState.waiting_major)
-    if await signup.prompt(callback.message, state):
-        return
-    await callback.message.answer(
-        f"✅ <b>{year} курс</b> записан!\n\n"
-        "<b>Шаг 4 из 8 — Институт / Факультет</b>\n"
-        "Выбери свой институт РУДН ниже или введи вручную:",
-        parse_mode="HTML",
-        reply_markup=rudn_institutes_keyboard(),
-    )
+    await state.set_state(ProfileState.waiting_university)
+    await signup.prompt_university(callback.message, state, db, user=user, query="")
 
 
-# ─── Вопрос 4: Направление (кнопка или текст) ──────────────────
-@router.callback_query(F.data.startswith("major_idx:"), ProfileState.waiting_major)
-async def process_major_callback(callback: CallbackQuery, state: FSMContext, db: AsyncSession):
-    idx = int(callback.data.split(":")[1])
-    if not 0 <= idx < len(RUDN_INSTITUTES):
-        await callback.answer("Выбери институт или введи название вручную.", show_alert=True)
+@router.message(ProfileState.waiting_university)
+async def search_university(message: Message, state: FSMContext, user: User, db: AsyncSession):
+    await signup.prompt_university(message, state, db, user=user, query=message.text or "")
+
+
+@router.callback_query(F.data.startswith("campus:"), ProfileState.waiting_university)
+async def select_university(callback: CallbackQuery, state: FSMContext, user: User, db: AsyncSession):
+    if await signup.navigate_universities(callback, state, db, user=user):
         return
-    major = RUDN_INSTITUTES[idx]
-    await callback.message.edit_reply_markup(reply_markup=None)
+    choice = callback.data.split(":", 1)[1]
+    school = None
+    if choice != "skip":
+        if not choice.isdecimal():
+            await callback.answer("Выбери вуз из списка.", show_alert=True)
+            return
+        try:
+            school = await validate_university(db, int(choice), user=user)
+        except ValueError as exc:
+            await callback.answer(str(exc), show_alert=True)
+            return
     await callback.answer()
-    if (await state.get_data()).get("quick_signup"):
-        await signup.advance(callback.message, state, ProfileState.waiting_signup_preferences, major=major)
-        return
-    await state.update_data(major=major, selected_interests=[])
-    result = await db.execute(select(InterestTag).order_by(InterestTag.id))
-    tags = list(result.scalars().all())
-
-    await state.set_state(ProfileState.waiting_interests)
-    await callback.message.answer(
-        f"✅ Институт: <b>{html.escape(major)}</b>\n\n"
-        "<b>Шаг 5 из 8 — Твои интересы</b>\n"
-        "Выбери свои интересы (можно несколько).\n"
-        "Нажми <b>«✔️ Готово»</b> когда выберешь всё:",
-        parse_mode="HTML",
-        reply_markup=interests_keyboard(tags, selected=[]),
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await signup.advance(
+        callback.message, state, ProfileState.waiting_major,
+        chosen_university_id=school.id if school else None,
+        campus_label=(school.short_name or school.name) if school else signup.campus_name(user),
     )
 
 
@@ -350,7 +345,7 @@ async def process_major(message: Message, state: FSMContext, db: AsyncSession):
     if not message.text:
         await message.answer("⚠️ Пожалуйста, напиши своё направление обучения текстом.")
         return
-    raw_major = message.text.strip()
+    raw_major = clean_major(message.text)
     if len(raw_major) < 2 or len(raw_major) > 100:
         await message.answer("Направление должно быть от 2 до 100 символов.")
         return
@@ -366,8 +361,8 @@ async def process_major(message: Message, state: FSMContext, db: AsyncSession):
 
     await state.set_state(ProfileState.waiting_interests)
     await message.answer(
-        f"✅ Институт: <b>{html.escape(raw_major)}</b>\n\n"
-        "<b>Шаг 5 из 8 — Твои интересы</b>\n"
+        f"✅ Направление: <b>{html.escape(raw_major)}</b>\n\n"
+        "<b>Шаг 6 из 9 — Твои интересы</b>\n"
         "Выбери свои интересы (можно несколько).\n"
         "Нажми <b>«✔️ Готово»</b> когда выберешь всё:",
         parse_mode="HTML",
@@ -375,7 +370,7 @@ async def process_major(message: Message, state: FSMContext, db: AsyncSession):
     )
 
 
-# ─── Вопрос 4: Интересы (множественный выбор) ─────────────────
+# ─── Вопрос 6: Интересы (множественный выбор) ─────────────────
 @router.callback_query(F.data.startswith("interest:"), ProfileState.waiting_interests)
 async def process_interest(callback: CallbackQuery, state: FSMContext, user: User, db: AsyncSession):
     value = callback.data.split(":")[1]
@@ -413,9 +408,9 @@ async def process_interest(callback: CallbackQuery, state: FSMContext, user: Use
 
         await state.set_state(ProfileState.waiting_goal)
         await callback.message.answer(
-            "<b>Шаг 6 из 8 — О себе и цель</b>\n"
+            "<b>Шаг 7 из 9 — О себе и цель</b>\n"
             "Расскажи о себе и кого ты хочешь найти:\n"
-            "<i>(Например: учусь в РУДН, ищу команду на кейс-чемпионат, новых друзей или любовь ❤️)</i>",
+            "<i>(Например: ищу команду на кейс-чемпионат, новых друзей или любовь ❤️)</i>",
             parse_mode="HTML",
         )
         return
@@ -474,7 +469,7 @@ async def process_custom_interest(message: Message, state: FSMContext, user: Use
         )
 
 
-# ─── Вопрос 6: Цель / О себе ──────────────────────────────────
+# ─── Вопрос 7: Цель / О себе ──────────────────────────────────
 @router.message(ProfileState.waiting_goal)
 async def process_goal(message: Message, state: FSMContext):
     if not message.text:
@@ -489,7 +484,7 @@ async def process_goal(message: Message, state: FSMContext):
     await state.set_state(ProfileState.waiting_gender)
     from bot.keyboards.swipe import gender_keyboard
     await message.answer(
-        "👫 <b>Шаг 7 из 8 — Твой пол</b>\n"
+        "👫 <b>Шаг 8 из 9 — Твой пол</b>\n"
         "Укажи свой пол:",
         parse_mode="HTML",
         reply_markup=gender_keyboard(),
@@ -505,7 +500,7 @@ async def process_gender(callback: CallbackQuery, state: FSMContext):
     await callback.message.edit_reply_markup(reply_markup=None)
     from bot.keyboards.swipe import target_gender_keyboard
     await callback.message.answer(
-        "❤️ <b>Шаг 7 из 8 — Кого ты ищешь для знакомств?</b>\n"
+        "❤️ <b>Шаг 8 из 9 — Кого ты ищешь для знакомств?</b>\n"
         "Выбери, чьи анкеты показывать при поиске:",
         parse_mode="HTML",
         reply_markup=target_gender_keyboard(),
@@ -549,7 +544,7 @@ async def process_target_gender(callback: CallbackQuery, state: FSMContext, user
     keep_hint = "\n<i>Или нажми <b>«📸 Оставить текущие фото/видео»</b>, если не хочешь их менять.</i>" if can_keep else ""
 
     await callback.message.answer(
-        "📸 <b>Шаг 8 из 8 — Фото и видео профиля:</b>\n\n"
+        "📸 <b>Шаг 9 из 9 — Фото и видео профиля:</b>\n\n"
         "• Можно отправить <b>сразу альбомом</b> или по одному: <b>до 3 фото</b> и <b>1 видео</b> (до 10 МБ 🎥)\n"
         "• Первое фото станет твоей главной аватаркой.\n\n"
         f"<i>Выбери в галерее и отправь сразу 3 фото + видео, затем нажми <b>✔️ Завершить загрузку</b></i>{keep_hint}",
@@ -569,10 +564,25 @@ async def _save_media_and_complete(
 ):
     data = await state.get_data()
     prof = user.profile
-    if data.get("quick_signup"):
-        if not user.consent_given or not photos or (prof and prof.is_complete):
-            await message.answer("Не удалось подтвердить анкету. Вернись через /start.")
+    if data.get("quick_signup") and (not user.consent_given or not photos or (prof and prof.is_complete)):
+        await message.answer("Не удалось подтвердить анкету. Вернись через /start.")
+        return
+
+    # Только явный выбор, и только вместе с сохранением анкеты в update_profile.
+    # За время заполнения вуз могли отключить, а почту — подтвердить.
+    chosen_id = data.get("chosen_university_id")
+    if chosen_id is not None and not data.get("editing_media_from_settings"):
+        await db.refresh(user, ["email_verified", "university_id"], with_for_update=True)
+        try:
+            user.university = await validate_university(db, chosen_id, user=user)
+        except ValueError as exc:
+            await message.answer(str(exc))
+            await state.update_data(chosen_university_id=None, campus_label=None)
+            await state.set_state(ProfileState.waiting_university)
+            await signup.prompt_university(message, state, db, user=user, query="")
             return
+
+    if data.get("quick_signup"):
         _, gender, target = signup.PREFERENCES[data["choice"]]
         visible = data["choice"] != "signup:private"
         await update_profile(
@@ -607,7 +617,7 @@ async def _save_media_and_complete(
     name = data.get("name") or (prof.name if prof else "Студент")
     age = data.get("age") or (prof.age if prof else None)
     year = data.get("year") or (prof.year if prof else 1)
-    major = data.get("major") or (prof.major if prof else "РУДН")
+    major = data.get("major") or (prof.major if prof else None)
     goal = data.get("goal") or (getattr(prof, "goal", "") if prof else "")
     interest_ids = data.get("selected_interests") if "selected_interests" in data else (prof.interest_ids if prof else [])
     custom_interests = data.get("custom_interests") if "custom_interests" in data else (prof.custom_interests if prof else None)
@@ -617,7 +627,6 @@ async def _save_media_and_complete(
 
     was_complete = bool(prof and prof.is_complete)
 
-    await get_or_create_profile(db, user.id)
     await update_profile(
         db,
         user.id,
@@ -1499,13 +1508,11 @@ async def view_project_candidates(callback: CallbackQuery, user: User, db: Async
         cand_role = p.project_role if (p and p.project_role) else "Участник"
         cand_skills = p.project_skills if (p and p.project_skills) else "Не указаны"
         cand_bio = p.project_bio if (p and p.project_bio) else ""
-        cand_univ = html.escape(cand_user.university.short_name if (cand_user.university and cand_user.university.short_name) else "РУДН")
-        cand_year = f"{p.year} курс" if (p and p.year) else ""
 
         action_badge = "⭐️ <b>Супер-отклик!</b>" if swipe.action == SwipeAction.superlike else "❤️ Отклик"
         cand_text = (
             f"{action_badge}\n"
-            f"👤 <b>{html.escape(cand_name)}</b> ({cand_univ}{f', {cand_year}' if cand_year else ''})\n"
+            f"👤 <b>{html.escape(cand_name)}</b>{signup.education_suffix(cand_user)}\n"
             f"🎯 <b>Роль:</b> {html.escape(cand_role)}\n"
             f"💻 <b>Стек:</b> {html.escape(cand_skills)}\n"
         )

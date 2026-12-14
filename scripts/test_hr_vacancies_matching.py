@@ -192,25 +192,8 @@ async def test_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     await ensure_database_schema(engine)
 
     async with TestSession() as seed_db:
-        uni = University(
-            name="Российский университет дружбы народов",
-            short_name="РУДН",
-            email_domains="@rudn.ru,@pfur.ru",
-            city="Москва",
-            is_active=True,
-        )
-        uni2 = University(
-            name="Московский государственный университет",
-            short_name="МГУ",
-            email_domains="@msu.ru",
-            city="Москва",
-            is_active=True,
-        )
-        seed_db.add_all([uni, uni2])
-        await seed_db.commit()
-        await seed_db.refresh(uni)
-        await seed_db.refresh(uni2)
-
+        uni = (await seed_db.scalars(select(University).where(University.short_name == "РУДН"))).one()
+        uni2 = (await seed_db.scalars(select(University).where(University.short_name == "МГУ"))).one()
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://stud-match.ru") as client:
         yield SimpleNamespace(
@@ -698,7 +681,7 @@ def test_t1_f1_01_alembic_034_metadata_and_ddl():
         assert tbl in src, f"Missing table {tbl} in 034 migration"
 
     all_ddl = "\n".join(MIGRATION_STATEMENTS) + "\n" + ALEMBIC_SYNC_STATEMENT
-    assert any(rev in ALEMBIC_SYNC_STATEMENT for rev in ("034_hr_vacancies_matching", "035_hr_growth_monetization_v2"))
+    assert "036_campuses" in ALEMBIC_SYNC_STATEMENT
     assert "vacancy_id IS NULL" in all_ddl and "vacancy_id IS NOT NULL" in all_ddl
 
 

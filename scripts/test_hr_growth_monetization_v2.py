@@ -159,13 +159,7 @@ async def v2_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     await ensure_database_schema(engine)
 
     async with TestSession() as db:
-        uni = University(
-            name="Российский университет дружбы народов",
-            short_name="РУДН",
-            email_domains="@rudn.ru",
-            city="Москва",
-            is_active=True,
-        )
+        uni = (await db.scalars(select(University).where(University.short_name == "РУДН"))).one()
         superadmin = Admin(
             login="superadmin_v2",
             password_hash=hash_password("SuperPass123!"),
@@ -185,18 +179,18 @@ async def v2_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         student_a = User(
             id=910001,
             tg_username="student_pdf",
-            university_id=1,
+            university_id=uni.id,
             is_active=True,
             mode=ModeEnum.career,
         )
         student_b = User(
             id=910002,
             tg_username="student_other",
-            university_id=1,
+            university_id=uni.id,
             is_active=True,
             mode=ModeEnum.career,
         )
-        db.add_all([uni, superadmin, employer, student_a, student_b])
+        db.add_all([superadmin, employer, student_a, student_b])
         await db.flush()
 
         db.add_all([
@@ -891,7 +885,9 @@ async def test_alembic_035_upgrade_and_bot_pdf_resume(v2_env, tmp_path: Path, mo
             INSERT INTO alembic_version (version_num) VALUES ('033_multi_bot_source_bot_id');
             CREATE TABLE admins (id INTEGER PRIMARY KEY AUTOINCREMENT, login VARCHAR(64) NOT NULL UNIQUE, password_hash VARCHAR(255) NOT NULL);
             CREATE TABLE system_settings (key VARCHAR(100) PRIMARY KEY, value TEXT, description TEXT, updated_at DATETIME);
-            CREATE TABLE users (id BIGINT PRIMARY KEY);
+            CREATE TABLE universities (id INTEGER PRIMARY KEY, name TEXT, short_name TEXT,
+                                      city TEXT, email_domains TEXT, is_active BOOLEAN);
+            CREATE TABLE users (id BIGINT PRIMARY KEY, university_id INTEGER);
             CREATE TABLE profiles (id VARCHAR(36) PRIMARY KEY, user_id BIGINT UNIQUE);
             CREATE TABLE employers (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -954,11 +950,13 @@ async def test_alembic_035_upgrade_and_bot_pdf_resume(v2_env, tmp_path: Path, mo
     chk = sqlite3.connect(str(mig_db))
     try:
         ver = chk.execute("SELECT version_num FROM alembic_version").fetchall()
-        assert ver == [("035_hr_growth_monetization_v2",)]
+        assert ver == [("036_campuses",)]
+        assert chk.execute("SELECT 1 FROM universities WHERE aliases LIKE '%Пироговка%'").fetchone() == (1,)
         tables = {r[0] for r in chk.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         assert {"employer_registration_requests", "employer_payments"}.issubset(tables)
         prof_cols = {r[1] for r in chk.execute("PRAGMA table_info(profiles)").fetchall()}
         assert {"career_resume_url", "career_resume_filename", "career_resume_uploaded_at"}.issubset(prof_cols)
+        assert {"filter_university_id", "filter_years"}.issubset(prof_cols)
         emp_cols = {r[1] for r in chk.execute("PRAGMA table_info(employers)").fetchall()}
         assert {"bonus_likes_today", "bonus_likes_date"}.issubset(emp_cols)
     finally:

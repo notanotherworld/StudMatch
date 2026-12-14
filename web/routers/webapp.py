@@ -22,7 +22,7 @@ from PIL import Image
 from fastapi import APIRouter, Request, Depends, HTTPException, Header, Response, Query, WebSocket, WebSocketDisconnect, File, UploadFile, Form
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse, Response, FileResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, field_validator, Field
+from pydantic import BaseModel, field_validator, Field, StrictInt
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_, or_, desc, func, case
 from sqlalchemy.orm import selectinload
@@ -32,6 +32,10 @@ import uuid
 
 from bot.config import settings
 from database.session import AsyncSessionLocal
+from database.campuses import (
+    aliases_for, clean_major, education_filters, encode_years, search_universities,
+    selected_years, university_locked, validate_university,
+)
 from web.dependencies import get_db, SECRET, ALGORITHM
 import jwt
 from database.models import (
@@ -322,6 +326,40 @@ async def webapp_page_alias(request: Request, db: AsyncSession = Depends(get_db)
 
 
 # ─── API: Авторизация через initData ─────────────────────────
+def _campus_fields(user: User) -> dict:
+    school = user.__dict__.get("university")
+    return {
+        "university_id": user.university_id,
+        "university": school.name if school else "",
+        "university_short": school.short_name if school else "",
+        "university_locked": university_locked(user),
+    }
+
+
+async def _checked_school(db, school_id, user=None):
+    try:
+        return await validate_university(db, school_id, user=user)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.get("/api/webapp/universities")
+async def webapp_universities(
+    q: str = Query("", max_length=120), limit: int = Query(10, ge=1, le=50),
+    offset: int = Query(0, ge=0), student: User = Depends(get_current_student),
+    db: AsyncSession = Depends(get_db),
+):
+    rows = await search_universities(db, q, limit=limit + 1, offset=offset)
+    return {
+        "status": "ok", "has_more": len(rows) > limit,
+        "items": [
+            {"id": row.id, "name": row.name, "short_name": row.short_name,
+             "city": row.city, "aliases": aliases_for(row)}
+            for row in rows[:limit]
+        ],
+    }
+
+
 def _signup_photo_url(profile: Optional[Profile]) -> Optional[str]:
     if not profile or profile.is_complete:
         return None
@@ -441,6 +479,7 @@ async def webapp_auth(
             "age": profile.age if profile else None,
             "year": profile.year if profile else None,
             "major": profile.major if profile else "",
+            **_campus_fields(user),
             "signup_photo_url": _signup_photo_url(profile),
             "is_complete": bool(profile and profile.is_complete),
             "career_is_complete": bool(profile.career_is_complete) if profile else False,
@@ -1956,7 +1995,7 @@ async def webapp_profile(
             "age": p.age if p else None,
             "year": p.year if p else None,
             "major": p.major if p else "",
-            "university": student.university.name if student.university else "",
+            **_campus_fields(student),
             "goal": p.goal if p else "",
             "custom_interests": p.custom_interests if p else "",
             "tags": tags,
@@ -2031,6 +2070,7 @@ def sanitize_portfolio_url(url: Optional[str]) -> Optional[str]:
 
 
 class ProfileUpdateRequest(BaseModel):
+    university_id: Optional[StrictInt] = None
     name: Optional[str] = None
     age: Optional[int] = None
     year: Optional[int] = None
@@ -2079,6 +2119,13 @@ async def webapp_update_profile(
     if not p:
         p = await get_or_create_profile(db, user_id=student.id)
 
+    if "university_id" in body.model_fields_set:
+        locked = await db.scalar(select(User).where(User.id == student.id).with_for_update()
+                                 .execution_options(populate_existing=True))
+        if not locked or not locked.is_active:
+            raise HTTPException(403, "Аккаунт недоступен.")
+        locked.university = await _checked_school(db, body.university_id, locked)
+
     if body.name is not None:
         clean_name = body.name.strip()
         if not clean_name:
@@ -2098,7 +2145,7 @@ async def webapp_update_profile(
         p.year = body.year
 
     if body.major is not None:
-        p.major = body.major.strip()[:200]
+        p.major = clean_major(body.major)[:200]
 
     if body.goal is not None:
         p.goal = body.goal.strip()[:2000]
@@ -2214,6 +2261,8 @@ async def _edit_gallery(db: AsyncSession, user_id: int):
 async def webapp_signup(
     name: str = Form(...), age: int = Form(..., ge=18, le=60),
     year: int = Form(..., ge=1, le=6), major: str = Form(...),
+    university_id: Optional[int] = Form(None, ge=1, le=2147483647),
+    clear_university: bool = Form(False),
     preference: str = Form(...), consent: bool = Form(...),
     photo: Optional[UploadFile] = File(None),
     student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db),
@@ -2222,7 +2271,7 @@ async def webapp_signup(
     from bot.services.signup import PREFERENCES
     from web.utils import uploads
 
-    name, major = name.strip(), major.strip()
+    name, major = name.strip(), clean_major(major)
     choice = PREFERENCES.get(f"signup:{preference}")
     if not consent:
         raise HTTPException(400, "Подтверди совершеннолетие и согласие на обработку данных.")
@@ -2244,6 +2293,10 @@ async def webapp_signup(
                                   .execution_options(populate_existing=True))
         if profile and profile.is_complete:
             raise HTTPException(409, "Анкета уже заполнена. Обнови профиль.")
+        if clear_university:
+            owner.university = await _checked_school(db, None, owner)
+        elif university_id is not None:
+            owner.university = await _checked_school(db, university_id, owner)
         if profile is None:
             profile = Profile(user_id=uid)
         gallery = [pid for pid in (profile.photos or [profile.avatar_file_id]) if pid]
@@ -2758,16 +2811,21 @@ async def webapp_career_feed(
         )
     )
 
+    # В каталоге и свайпах действует одна и та же аудитория поиска людей.
+    if student.profile:
+        query = query.where(*await education_filters(db, student.profile))
+
     # 1. Текстовый поиск по q (имя, вуз, навыки, цель)
     if q and q.strip():
         q_clean = q.strip()
+        # Для каталога важны все подходящие вузы, а не только первая страница подсказок.
+        schools = await search_universities(db, q_clean, limit=None)
         query = query.where(
             or_(
                 Profile.name.ilike(f"%{q_clean}%"),
                 Profile.career_custom_skills.ilike(f"%{q_clean}%"),
                 Profile.career_goal.ilike(f"%{q_clean}%"),
-                User.university.has(University.name.ilike(f"%{q_clean}%")),
-                User.university.has(University.short_name.ilike(f"%{q_clean}%")),
+                User.university_id.in_([school.id for school in schools]),
             )
         )
 
@@ -3496,24 +3554,30 @@ async def webapp_update_project_profile(
 class WebAppFiltersRequest(BaseModel):
     min_age: int = 16
     max_age: int = 35
-    min_year: int = 1
-    max_year: int = 6
-    major: Optional[str] = "all"
-    gender: Optional[str] = "all"  # "all", "female", "male"
+    min_year: int = Field(1, ge=1, le=6)
+    max_year: int = Field(6, ge=1, le=6)
+    university_id: Optional[StrictInt] = None
+    years: Optional[List[StrictInt]] = Field(None, max_length=6)
+    major: Optional[str] = Field("all", max_length=200)
+    gender: Optional[str] = "all"
 
 
 @router.get("/api/webapp/filters")
 async def webapp_get_filters(
-    student: User = Depends(get_current_student),
+    student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db),
 ):
-    """Получить текущие сохраненные фильтры пользователя."""
+    """Текущая аудитория поиска, не место учёбы владельца."""
     p = student.profile
+    school = await db.get(University, p.filter_university_id) if p and p.filter_university_id else None
     return {
         "status": "ok",
         "min_age": p.filter_min_age if (p and p.filter_min_age) else 16,
         "max_age": p.filter_max_age if (p and p.filter_max_age) else 35,
         "min_year": p.filter_min_year if (p and p.filter_min_year) else 1,
         "max_year": p.filter_max_year if (p and p.filter_max_year) else 6,
+        "years": selected_years(p),
+        "university_id": school.id if school else None,
+        "university_short": school.short_name if school else "",
         "major": p.filter_major if (p and p.filter_major) else "all",
         "gender": p.target_gender if (p and p.target_gender) else "all",
     }
@@ -3525,17 +3589,35 @@ async def webapp_save_filters(
     student: User = Depends(get_current_student),
     db: AsyncSession = Depends(get_db),
 ):
-    """Сохранить фильтры поиска (возраст, курс, факультет, пол)."""
     p = student.profile
-    if p:
+    if not p:
+        raise HTTPException(409, "Сначала заполни анкету.")
+    fields = payload.model_fields_set
+    if "university_id" in fields:
+        await _checked_school(db, payload.university_id)
+        p.filter_university_id = payload.university_id
+    if "years" in fields:
+        years = payload.years or []
+        try:
+            p.filter_years = encode_years(years)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        p.filter_min_year, p.filter_max_year = min(years, default=1), max(years, default=6)
+    elif fields.intersection({"min_year", "max_year"}):
+        # Клиенты со старой формой передают только диапазон.
+        if payload.min_year > payload.max_year:
+            raise HTTPException(422, "Проверь диапазон курсов.")
+        p.filter_years = None
+        p.filter_min_year, p.filter_max_year = payload.min_year, payload.max_year
+    if fields.intersection({"min_age", "max_age"}):
         p.filter_min_age = max(16, min(50, payload.min_age))
-        p.filter_max_age = max(payload.min_age, min(50, payload.max_age))
-        p.filter_min_year = max(1, min(6, payload.min_year))
-        p.filter_max_year = max(payload.min_year, min(6, payload.max_year))
-        p.filter_major = None if payload.major in ("all", "", None) else payload.major.strip()
-        if payload.gender in ("all", "female", "male"):
-            p.target_gender = payload.gender
-        await db.commit()
+        p.filter_max_age = max(p.filter_min_age, min(50, payload.max_age))
+    if "major" in fields:
+        major = clean_major(payload.major or "")
+        p.filter_major = None if major in ("all", "") else major
+    if "gender" in fields and payload.gender in ("all", "female", "male"):
+        p.target_gender = payload.gender
+    await db.commit()
     return {"status": "ok"}
 
 

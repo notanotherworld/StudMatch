@@ -116,7 +116,7 @@ async def process_email(message: Message, state: FSMContext, user: User, db: Asy
         return
 
     if not message.text:
-        await message.answer("⚠️ Пожалуйста, отправь свой email текстом (например: <code>ivanov@rudn.ru</code>).", parse_mode="HTML")
+        await message.answer("⚠️ Пожалуйста, отправь свой email текстом (например: <code>student@university.example</code>).", parse_mode="HTML")
         return
     email = message.text.strip().lower()
 
@@ -124,7 +124,7 @@ async def process_email(message: Message, state: FSMContext, user: User, db: Asy
     if len(email) > 254 or not EMAIL_REGEX.match(email):
         await message.answer(
             "❌ Неверный формат email. Попробуй ещё раз.\n"
-            "Пример: <code>ivanov@rudn.ru</code>",
+            "Пример: <code>student@university.example</code>",
             parse_mode="HTML",
         )
         return
@@ -142,9 +142,8 @@ async def process_email(message: Message, state: FSMContext, user: User, db: Asy
     university = await find_university_by_email(db, email)
     if not university:
         await message.answer(
-            "❌ Этот email-домен не зарегистрирован в СтудМэч.\n\n"
-            "Сейчас поддерживается:\n• РУДН (@rudn.ru, @pfur.ru)\n\n"
-            "Если твой вуз не в списке — скоро мы его добавим 🙏"
+            "Этот домен пока не поддерживается для подтверждения студенческой почты.\n"
+            "Проверь адрес или напиши /menu, чтобы продолжить без верификации."
         )
         return
 

@@ -911,7 +911,6 @@
       is_premium: true,
       is_verified: false,
       equipped_frame: "frame_neon",
-      university: "РУДН",
     },
     {
       user_id: 999110,
@@ -1124,6 +1123,7 @@
     }
 
     const segmentCardsHtml = storiesList.map(renderSingleStoryCard).join("");
+    const filtersButton = row.querySelector("#openFiltersBtn");
 
     row.innerHTML = `
       <div class="stories-sticky-wrap">
@@ -1148,6 +1148,8 @@
       </div>
     `;
 
+    // Оставляем ту же кнопку с обработчиком и после обновления историй.
+    if (filtersButton) row.querySelector("#myStoryItem").after(filtersButton);
     document.getElementById("myStoryItem")?.addEventListener("click", () => {
       triggerHaptic("medium");
       switchTab("profile");
@@ -1808,13 +1810,23 @@
   let isFetchingMore = false;
 
   // 3. Загрузка ленты свайпов (Feed)
+  // Две быстрые смены фильтра могут попасть в одно секундное окно ленты.
+  // Повторяем только чтение, один раз и лишь пока запрос актуален.
+  async function fetchFeedPage(url, isCurrent) {
+    const data = await apiFetch(url);
+    if (data?.httpStatus !== 429 || !isCurrent()) return data;
+    await new Promise(resolve => setTimeout(resolve, 1100));
+    return isCurrent() ? apiFetch(url) : null;
+  }
+
   async function loadFeed() {
     const reqSeq = ++feedRequestSeq;
+    isFetchingMore = false;  // Подгрузка прежней выдачи больше не блокирует новую.
     try {
       console.log("[StudMatch] Loading feed profiles/projects...");
       const isProjectsMode = state.currentUser?.mode === "projects";
       const feedUrl = isProjectsMode ? "/api/webapp/projects/feed" : "/api/webapp/feed";
-      const data = await apiFetch(feedUrl);
+      const data = await fetchFeedPage(feedUrl, () => reqSeq === feedRequestSeq);
       if (reqSeq !== feedRequestSeq) return;
       console.log("[StudMatch] Feed received:", data);
 
@@ -1823,6 +1835,13 @@
           ? "⏳ Слишком быстрое переключение — попробуйте через секунду"
           : (data?.detail || data?.message || "Не удалось загрузить ленту");
         showAppToast(msg);
+        if (!state.feed.length && deckContainer) {
+          const retry = document.createElement("button");
+          retry.className = "btn-secondary";
+          retry.textContent = "Загрузить ещё раз";
+          retry.addEventListener("click", () => { retry.disabled = true; loadFeed(); });
+          deckContainer.replaceChildren(retry);
+        }
         return;
       }
 
@@ -1860,12 +1879,14 @@
 
   async function fetchMoreCards() {
     if (isFetchingMore) return;
+    const reqSeq = feedRequestSeq;
     isFetchingMore = true;
     try {
       console.log("[StudMatch] Prefetching more cards for infinite swipe stream...");
       const isProjectsMode = state.currentUser?.mode === "projects";
       const feedUrl = isProjectsMode ? "/api/webapp/projects/feed" : "/api/webapp/feed";
       const data = await apiFetch(feedUrl);
+      if (reqSeq !== feedRequestSeq) return;
 
       const incomingList = isProjectsMode
         ? (data?.projects || []).map((p) => ({ ...p, is_project: true }))
@@ -1893,12 +1914,13 @@
         deckEmpty.style.display = "flex";
       }
     } catch (err) {
+      if (reqSeq !== feedRequestSeq) return;
       console.warn("[StudMatch] Error prefetching feed cards:", err);
       if (state.feed.slice(state.currentCardIndex).length === 0) {
         deckEmpty.style.display = "flex";
       }
     } finally {
-      isFetchingMore = false;
+      if (reqSeq === feedRequestSeq) isFetchingMore = false;
     }
   }
 
@@ -1972,7 +1994,7 @@
       ? `<span class="card-badge streak-society-badge" title="Клуб ударников: серия ${profile.streak_days} дн.">🔥 ${profile.streak_days} дн.</span>`
       : "";
     const yearStr = profile.year ? `${profile.year} курс` : "";
-    const univStr = profile.university ? profile.university : "";
+    const univStr = profile.university_short || profile.university || "";
 
     const tagsHtml = (profile.tags || [])
       .slice(0, 3)
@@ -2059,7 +2081,7 @@
         </div>
         ${careerSub}
         <div class="card-subtext">
-          ${univStr ? `🏛 ${univStr}` : ""} ${yearStr ? `• ${yearStr}` : ""}
+          ${[univStr && `🏛 ${escapeHtml(univStr)}`, yearStr].filter(Boolean).join(" • ")}
         </div>
         ${careerSkillsHtml || tagsHtml ? `<div class="card-tags">${careerSkillsHtml || tagsHtml}</div>` : ""}
         ${(profile.career_goal || profile.goal) ? `<p class="card-bio">${escapeHtml(profile.career_goal || profile.goal)}</p>` : ""}
@@ -3528,7 +3550,7 @@
 
     // Subtitle text (University • Major • Course)
     const subtitleParts = [];
-    if (profile.university) subtitleParts.push(profile.university);
+    if (profile.university_short || profile.university) subtitleParts.push(profile.university_short || profile.university);
     if (profile.major) subtitleParts.push(profile.major);
     if (profile.year) subtitleParts.push(`${profile.year} курс`);
     const subtitleText = subtitleParts.length > 0 ? subtitleParts.join(" • ") : "Студент StudMatch";
@@ -3542,9 +3564,7 @@
     }
 
     // Location text
-    const locationCity = profile.city || profile.university_city || "Москва";
-    const locationUniv = profile.university ? `, ${profile.university}` : "";
-    const distanceText = profile.distance ? `${profile.distance} км` : "1 км";
+    const locationText = [profile.city || profile.university_city, profile.university].filter(Boolean).join(", ");
 
     // Interests pills with checkmarks
     const tags = profile.tags || [];
@@ -3812,8 +3832,8 @@
               <h4 class="profile-section-title">Локация</h4>
             </div>
             <div class="profile-location-wrap">
-              <p class="profile-location-text">${escapeHtml(locationCity)}${escapeHtml(locationUniv)}</p>
-              <span class="profile-distance-badge">📍 ${escapeHtml(distanceText)}</span>
+              <p class="profile-location-text">${escapeHtml(locationText || "Не указана")}</p>
+              ${profile.distance ? `<span class="profile-distance-badge">📍 ${escapeHtml(String(profile.distance))} км</span>` : ""}
             </div>
           </div>
 
@@ -4101,37 +4121,202 @@
     if (e.target === detailsSheetOverlay) closeDetailsSheet();
   });
 
+  // Текст — только запрос. Сохранить можно лишь ID выбранной подсказки.
+  function createUniversityPicker(field) {
+    const input = document.getElementById(field);
+    const clear = document.getElementById(field + "Clear");
+    const hint = document.getElementById(field + "Hint");
+    const results = document.getElementById(field + "Results");
+    let selectedId = null, originalId = null;
+    let timer, pending;
+
+    function stopSearch() {
+      clearTimeout(timer);
+      pending?.abort();
+      results.replaceChildren();
+      hint.textContent = "";
+      input.removeAttribute("aria-invalid");
+    }
+
+    function select(id, label) {
+      stopSearch();
+      selectedId = id;
+      input.value = label;
+      clear.hidden = !label || input.disabled;
+    }
+
+    async function search(q, offset = 0) {
+      const controller = new AbortController();
+      pending = controller;
+      const params = new URLSearchParams({ q, limit: 10, offset });
+      hint.textContent = "Ищем вуз…";
+      try {
+        const data = await apiFetch(`/api/webapp/universities?${params}`, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        if (!data?._httpOk || !Array.isArray(data.items)) throw new Error("universities");
+        for (const item of data.items) {
+          if (!Number.isInteger(item.id) || item.id <= 0) continue;
+          const option = document.createElement("button");
+          option.type = "button";
+          const title = document.createElement("strong");
+          title.textContent = item.short_name || item.name;
+          const description = document.createElement("span");
+          description.textContent = [item.name !== title.textContent && item.name, item.city].filter(Boolean).join(" · ");
+          option.append(title, description);
+          option.addEventListener("click", () => select(item.id, title.textContent));
+          results.append(option);
+        }
+        hint.textContent = results.childElementCount
+          ? (q ? "Выберите вуз из списка" : "Выберите из списка или введите название, сокращение или город")
+          : (q ? "Вуз не найден. Уточните запрос или нажмите ×, чтобы пропустить." : "В справочнике пока нет вузов");
+        if (data.has_more && data.items.length) {
+          const more = document.createElement("button");
+          more.type = "button";
+          more.textContent = "Показать ещё";
+          more.addEventListener("click", () => {
+            more.remove();
+            search(q, offset + data.items.length);
+          });
+          results.append(more);
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) hint.textContent = "Не удалось загрузить вузы. Попробуйте ещё раз или очистите поле.";
+      }
+    }
+
+    const fieldRoot = input.closest(".campus-field");
+    function browseDirectory() {
+      if (input.disabled || selectedId || input.value.trim() || results.childElementCount) return;
+      stopSearch();
+      timer = setTimeout(() => search(""), 120);
+    }
+    input.addEventListener("focus", browseDirectory);
+    input.addEventListener("click", browseDirectory);
+    document.addEventListener("click", event => {
+      // Не сворачиваем список при нажатии «Показать ещё»: сама кнопка уже удалена.
+      if (!event.composedPath().includes(fieldRoot) && !input.value.trim() && !input.disabled) stopSearch();
+    });
+    clear.addEventListener("click", () => select(null, ""));
+    input.addEventListener("input", () => {
+      stopSearch();
+      selectedId = null;
+      const q = input.value.trim();
+      clear.hidden = !q;
+      timer = setTimeout(() => search(q), 220);
+    });
+    return {
+      get id() { return input.disabled ? null : selectedId; },
+      get changed() { return !input.disabled && selectedId !== originalId; },
+      get label() { return input.value; },
+      load(data) {
+        originalId = data.university_id || null;
+        input.disabled = Boolean(data.university_locked ?? data.is_verified);
+        select(originalId, originalId || input.disabled ? data.university_short || data.university || "" : "");
+        if (input.disabled) hint.textContent = "Вуз подтверждён. Изменить его нельзя.";
+      },
+      validate(reveal) {
+        if (input.disabled || selectedId || !input.value.trim()) return true;
+        reveal?.();
+        input.setAttribute("aria-invalid", "true");
+        hint.textContent = "Выберите вуз из списка или очистите поле кнопкой ×.";
+        input.focus();
+        return false;
+      },
+      stopSearch,
+    };
+  }
+
   // 7. Фильтры поиска (Explore Filters)
+  const filterUniversity = createUniversityPicker("filterUniversity");
+  const coursePills = Array.from(document.querySelectorAll("#coursePills .course-pill"));
+  const courseYears = coursePills.map(pill => Number(pill.dataset.year)).filter(Boolean);
+  let selectedYears = [];
+
+  function selectYears(years) {
+    selectedYears = courseYears.filter(year => years.includes(year));
+    if (selectedYears.length === courseYears.length) selectedYears = [];
+    coursePills.forEach(pill => {
+      const year = Number(pill.dataset.year);
+      const active = year ? selectedYears.includes(year) : !selectedYears.length;
+      pill.classList.toggle("active", active);
+      pill.setAttribute("aria-pressed", String(active));
+    });
+  }
+
+  function fillFilters(data) {
+    document.getElementById("filterMinAge").value = data.min_age || 16;
+    document.getElementById("filterMaxAge").value = data.max_age || 35;
+    document.getElementById("filterMajor").value = data.major === "all" ? "" : (data.major || "");
+    filterUniversity.load(data);
+    // Старые фильтры содержат только границы диапазона. Явный [] означает все курсы.
+    selectYears(Array.isArray(data.years) ? data.years : courseYears.filter(year =>
+      year >= (data.min_year || 1) && year <= (data.max_year || 6)
+    ));
+    document.querySelectorAll("#genderFilterPills .gender-pill").forEach(pill => {
+      pill.classList.toggle("active", pill.dataset.gender === (data.gender || "all"));
+    });
+  }
+
   async function openFiltersModal() {
     triggerHaptic("medium");
     try {
       const data = await apiFetch("/api/webapp/filters");
-      if (data) {
-        document.getElementById("filterMinAge").value = data.min_age || 17;
-        document.getElementById("filterMaxAge").value = data.max_age || 28;
-        document.getElementById("filterMajor").value = data.major === "all" ? "" : (data.major || "");
-
-        const pills = document.querySelectorAll(".course-pill");
-        pills.forEach((p) => {
-          const pmin = parseInt(p.dataset.min, 10);
-          const pmax = parseInt(p.dataset.max, 10);
-          p.classList.toggle("active", pmin === data.min_year && pmax === data.max_year);
-        });
-
-        const targetGender = data.gender || "all";
-        document.querySelectorAll("#genderFilterPills .gender-pill").forEach((gp) => {
-          gp.classList.toggle("active", gp.dataset.gender === targetGender);
-        });
-      }
+      if (!data?._httpOk || data.status === "error") throw new Error("filters");
+      fillFilters(data);
+      filtersModal.classList.add("active");
     } catch (e) {
-      console.warn("Failed to load filters:", e);
+      showAppToast("Не удалось загрузить фильтры. Попробуйте ещё раз.");
     }
-    filtersModal.classList.add("active");
+  }
+
+  function closeFiltersModal() {
+    filterUniversity.stopSearch();
+    filtersModal.classList.remove("active");
+  }
+
+  async function saveFilters(reset) {
+    if (!reset && !filterUniversity.validate()) return;
+    const saveBtn = document.getElementById("saveFiltersBtn");
+    const resetBtn = document.getElementById("resetFiltersBtn");
+    const years = reset ? [] : selectedYears;
+    const payload = {
+      min_age: reset ? 16 : parseInt(document.getElementById("filterMinAge").value || "16", 10),
+      max_age: reset ? 35 : parseInt(document.getElementById("filterMaxAge").value || "35", 10),
+      gender: reset ? "all" : document.querySelector("#genderFilterPills .gender-pill.active")?.dataset.gender || "all",
+      university_id: reset ? null : filterUniversity.id,
+      major: reset ? "all" : document.getElementById("filterMajor").value.trim() || "all",
+      years,
+      min_year: years[0] || 1,
+      max_year: years[years.length - 1] || 6,
+    };
+    triggerHaptic("medium");
+    saveBtn.disabled = resetBtn.disabled = true;
+    try {
+      const result = await apiFetch("/api/webapp/filters", { method: "POST", body: JSON.stringify(payload) });
+      if (!result?._httpOk || result.status === "error") throw new Error("filters");
+      if (reset) fillFilters(payload);
+      closeFiltersModal();
+      if (state.currentUser?.mode === "career" && currentCareerView === "networking" && currentCareerNetworkingView === "feed") {
+        await loadCareerFeed();
+        return;
+      }
+      state.feed = [];
+      state.currentCardIndex = 0;
+      activeCardDragAbortController?.abort();
+      deckContainer.replaceChildren();
+      deckEmpty.style.display = "none";
+      loadFeed();
+    } catch (e) {
+      showAppToast("Не удалось сохранить фильтры. Попробуйте ещё раз.");
+    } finally {
+      saveBtn.disabled = resetBtn.disabled = false;
+    }
   }
 
   function setupModalListeners() {
-    // Filters Modal
-    document.getElementById("closeFiltersBtn")?.addEventListener("click", () => filtersModal.classList.remove("active"));
+    document.getElementById("closeFiltersBtn")?.addEventListener("click", closeFiltersModal);
+    document.getElementById("saveFiltersBtn")?.addEventListener("click", () => saveFilters(false));
+    document.getElementById("resetFiltersBtn")?.addEventListener("click", () => saveFilters(true));
     
     // Gender pills (Filters Modal)
     document.querySelectorAll("#genderFilterPills .gender-pill").forEach((pill) => {
@@ -4142,66 +4327,14 @@
       });
     });
 
-    // Course pills (Filters Modal)
-    document.querySelectorAll("#coursePills .course-pill").forEach((pill) => {
+    coursePills.forEach(pill => {
       pill.addEventListener("click", () => {
         triggerHaptic("light");
-        document.querySelectorAll("#coursePills .course-pill").forEach((p) => p.classList.remove("active"));
-        pill.classList.add("active");
+        const year = Number(pill.dataset.year);
+        if (!year) selectYears([]);
+        else if (selectedYears.includes(year)) selectYears(selectedYears.filter(y => y !== year));
+        else selectYears([...selectedYears, year]);
       });
-    });
-
-    document.getElementById("saveFiltersBtn")?.addEventListener("click", async () => {
-      const minAge = parseInt(document.getElementById("filterMinAge").value || "16", 10);
-      const maxAge = parseInt(document.getElementById("filterMaxAge").value || "35", 10);
-      const major = document.getElementById("filterMajor").value.trim() || "all";
-
-      const activePill = document.querySelector("#coursePills .course-pill.active");
-      const minYear = activePill ? parseInt(activePill.dataset.min, 10) : 1;
-      const maxYear = activePill ? parseInt(activePill.dataset.max, 10) : 6;
-
-      const activeGenderPill = document.querySelector("#genderFilterPills .gender-pill.active");
-      const selectedGender = activeGenderPill ? activeGenderPill.dataset.gender : "all";
-
-      triggerHaptic("medium");
-      await apiFetch("/api/webapp/filters", {
-        method: "POST",
-        body: JSON.stringify({
-          min_age: minAge,
-          max_age: maxAge,
-          min_year: minYear,
-          max_year: maxYear,
-          major: major,
-          gender: selectedGender,
-        }),
-      });
-
-      filtersModal.classList.remove("active");
-      state.feed = [];
-      state.currentCardIndex = 0;
-      loadFeed();
-    });
-
-    document.getElementById("resetFiltersBtn")?.addEventListener("click", async () => {
-      triggerHaptic("medium");
-      await apiFetch("/api/webapp/filters", {
-        method: "POST",
-        body: JSON.stringify({
-          min_age: 16,
-          max_age: 35,
-          min_year: 1,
-          max_year: 6,
-          major: "all",
-          gender: "all",
-        }),
-      });
-      document.querySelectorAll("#genderFilterPills .gender-pill").forEach((p) => {
-        p.classList.toggle("active", p.dataset.gender === "all");
-      });
-      filtersModal.classList.remove("active");
-      state.feed = [];
-      state.currentCardIndex = 0;
-      loadFeed();
     });
 
     // Superlike Modal
@@ -4594,6 +4727,7 @@
 
   // 7.2. Модальное окно редактирования профиля (Знакомства + Карьера)
   let cachedInterestTags = null;
+  const editUniversity = createUniversityPicker("editDatingUniversity");
 
   function openProfileEditModal(initialTab = null) {
     if (needsStudentSignup(state.currentUser) && (!initialTab || initialTab === "dating")) {
@@ -4630,6 +4764,7 @@
     if (ageInput) ageInput.value = u.age || "";
     if (yearSelect) yearSelect.value = String(u.year || 1);
     if (majorInput) majorInput.value = u.major || "";
+    editUniversity.load(u);
     if (goalInput) goalInput.value = u.goal || "";
     if (customInterestsInput) customInterestsInput.value = u.custom_interests || "";
 
@@ -4682,6 +4817,7 @@
   }
 
   function closeProfileEditModal() {
+    editUniversity.stopSearch();
     triggerHaptic("light");
     const modal = document.getElementById("profileEditModal");
     if (modal) modal.classList.remove("active");
@@ -4794,6 +4930,7 @@
       return;
     }
 
+    if (!editUniversity.validate(() => switchProfileEditTab("dating"))) return;
     const year = parseInt(yearRaw, 10) || 1;
 
     // Карьерные поля
@@ -4825,6 +4962,7 @@
       project_skills: projectSkills,
       project_bio: projectBio,
     };
+    if (editUniversity.changed) payload.university_id = editUniversity.id;
 
     if (saveBtn) {
       saveBtn.disabled = true;
@@ -7474,14 +7612,13 @@
 
       // Subtitle
       const subtitleParts = [];
-      if (u.university) subtitleParts.push(u.university);
+      if (u.university_short || u.university) subtitleParts.push(u.university_short || u.university);
       if (u.major) subtitleParts.push(u.major);
       if (u.year) subtitleParts.push(`${u.year} курс`);
       const subtitleText = subtitleParts.length > 0 ? subtitleParts.join(" • ") : "Студент StudMatch";
 
       // Location
-      const locationCity = u.city || u.university_city || "Москва";
-      const locationUniv = u.university ? `, ${u.university}` : "";
+      const locationText = [u.city || u.university_city, u.university].filter(Boolean).join(", ");
 
       // Interests pills
       const tags = u.tags || [];
@@ -7676,8 +7813,8 @@
                 <h4 class="profile-section-title">Локация</h4>
               </div>
               <div class="profile-location-wrap">
-                <p class="profile-location-text">${escapeHtml(locationCity)}${escapeHtml(locationUniv)}</p>
-                <span class="profile-distance-badge">📍 Мой ВУЗ</span>
+                <p class="profile-location-text">${escapeHtml(locationText || "Не указана")}</p>
+                ${u.university ? '<span class="profile-distance-badge">📍 Мой вуз</span>' : ""}
               </div>
             </div>
 
@@ -8791,6 +8928,7 @@
 
   const signupDialog = document.getElementById("signupDialog");
   const signupForm = document.getElementById("signupForm");
+  const signupUniversity = createUniversityPicker("signupUniversity");
   const signup = {
     basics: document.getElementById("signupBasics"), finish: document.getElementById("signupFinish"),
     name: document.getElementById("signupName"), age: document.getElementById("signupAge"),
@@ -8820,8 +8958,10 @@
     const title = document.getElementById("signupTitle");
     title.textContent = final ? "Фото и видимость" : "Давай знакомиться";
     if (final) {
-      document.getElementById("signupSummary").textContent =
-        `${signup.name.value.trim()}, ${signup.age.value} · ${signup.year.value} курс · ${signup.major.value.trim()}`;
+      document.getElementById("signupSummary").textContent = [
+        `${signup.name.value.trim()}, ${signup.age.value}`, signupUniversity.label,
+        `${signup.year.value} курс`, signup.major.value.trim(),
+      ].filter(Boolean).join(" · ");
       updateSignupVisibility();
     } else {
       signup.submit.textContent = "Далее →";
@@ -8848,6 +8988,7 @@
   function closeSignup() {
     if (!signupDialog?.open) return;
     signupDialog.close();
+    signupUniversity.stopSearch();
     clearSignupPreview();
     signupForm.reset();
     signup.userId = null;
@@ -8873,6 +9014,7 @@
     signup.age.value = u.age || "";
     signup.year.value = u.year || "";
     signup.major.value = u.major || "";
+    signupUniversity.load(u);
     showSignupPhoto(signup.savedPhoto);
     signupDialog.showModal();
     signupPage(false);
@@ -8916,6 +9058,7 @@
       if (!signup.age.validity.valid) return signupError("Укажи возраст от 18 до 60 лет.");
       if (!signup.year.value) return signupError("Выбери курс.");
       if (signup.major.value.trim().length < 2) return signupError("Укажи факультет или направление.");
+      if (!signupUniversity.validate()) return;
       signupPage(true);
       return;
     }
@@ -8925,6 +9068,10 @@
     const uid = signup.userId;
     if (uid !== state.currentUser?.id) return closeSignup();
     const data = new FormData(signupForm);
+    if (signupUniversity.changed) {
+      if (signupUniversity.id) data.set("university_id", signupUniversity.id);
+      else data.set("clear_university", "true");
+    }
     if (file) data.set("photo", file);
     signup.busy = true;
     signup.error.textContent = "";
@@ -9071,7 +9218,7 @@
         url += `&q=${encodeURIComponent(careerSearchQuery.trim())}`;
       }
 
-      const res = await apiFetch(url);
+      const res = await fetchFeedPage(url, () => reqSeq === careerFeedRequestSeq);
       if (reqSeq !== careerFeedRequestSeq) return;
       if (!res || res.httpStatus === 429 || res._httpOk === false || res.status === "error") {
         throw new Error(res?.httpStatus === 429 ? "Слишком частые запросы, попробуйте через секунду" : (res?.detail || "Ошибка загрузки"));
@@ -9082,10 +9229,10 @@
             <div class="career-empty-icon">🔍</div>
             <h3 class="career-empty-title">Специалисты не найдены</h3>
             <p class="career-empty-desc">
-              Попробуйте выбрать другую категорию или очистить поисковый запрос.
+              Попробуйте изменить вуз, курс или направление в фильтрах либо очистить поиск.
             </p>
             <button class="btn-primary" id="resetCareerFiltersBtn" style="background:#2563EB;margin-top:10px;width:auto;padding:10px 20px;">
-              🔄 Показать всех специалистов
+              Очистить запрос и категорию
             </button>
           </div>
         `;

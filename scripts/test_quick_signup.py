@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from bot.handlers import profile, start
 from bot.states.fsm import ConsentState, ProfileState
-from database.models import Base, User, Profile
+from database.models import Base, User, Profile, University
 
 
 @pytest_asyncio.fixture
@@ -26,6 +26,7 @@ async def signup(tmp_path):
     async with sessions() as db:
         user = User(id=202, consent_given=True, profile=None)
         db.add(user)
+        db.add(University(id=52, name="Университет наук", short_name="У&Н", city="Омск", email_domains=""))
         await db.commit()
         state = FSMContext(storage=MemoryStorage(), key=StorageKey(bot_id=10, chat_id=202, user_id=202))
         sender = SimpleNamespace(first_name="Анна", is_bot=False, id=202)
@@ -48,7 +49,7 @@ def command():
 async def test_quick_signup_and_features(signup, choice, visible):
     msg, cb, state, user, db = signup
     await start.cmd_start(msg, command(), state, user, db)
-    assert "1 из 6" in msg.answer.await_args.args[0]
+    assert "1 из 7" in msg.answer.await_args.args[0]
     assert any(b.callback_data == "signup:name" and "Анна" in b.text for b in buttons(msg))
     await profile.use_telegram_name(cb, state)
     assert (await state.get_data())["name"] == "Анна"
@@ -56,10 +57,15 @@ async def test_quick_signup_and_features(signup, choice, visible):
     cb.data = "age:20"
     await profile.process_age_callback(cb, state)
     cb.data = "year:2"
-    await profile.process_year(cb, state)
+    await profile.process_year(cb, state, user, db)
     await start.cmd_start(msg, command(), state, user, db)
     await start.cmd_start(msg, CommandObject(prefix="/", command="start", args="signup"), state, user, db)
-    assert "4 из 6" in msg.answer.await_args.args[0] and (await state.get_data())["year"] == 2
+    assert "4 из 7" in msg.answer.await_args.args[0] and (await state.get_data())["year"] == 2
+    assert "campus:52" in {b.callback_data for b in buttons(msg)}
+    cb.data = "campus:52"
+    await profile.select_university(cb, state, user, db)
+    assert "5 из 7" in msg.answer.await_args.args[0] and "У&amp;Н" in msg.answer.await_args.args[0]
+    assert user.university_id is None
     msg.text = "Физика"
     await profile.process_major(msg, state, db)
     assert choice in [b.callback_data for b in buttons(msg)]
@@ -78,6 +84,8 @@ async def test_quick_signup_and_features(signup, choice, visible):
     await profile.process_media_done_callback(cb, state, user, db)
     assert await state.get_state() is None
     saved = (await db.scalars(select(Profile))).one()
+    await db.refresh(user, ["university_id"])
+    assert user.university_id == 52
     assert saved.is_complete and saved.is_visible is visible
     assert (saved.name, saved.age, saved.year, saved.major) == ("Анна", 20, 2, "Физика")
     assert saved.photos == ["photo-1"] and saved.avatar_file_id == "photo-1"
@@ -114,10 +122,15 @@ async def test_consent_manual_name_age_and_cancel(signup):
     msg.text = "21"
     await profile.process_age_message(msg, state)
     cb.data = "year:1"
-    await profile.process_year(cb, state)
-    cb.data = "major_idx:1"
-    await profile.process_major_callback(cb, state, db)
-    assert "5 из 6" in msg.answer.await_args.args[0]
+    await profile.process_year(cb, state, user, db)
+    msg.text = "Вуза нет в каталоге"
+    await profile.search_university(msg, state, user, db)
+    assert "campus:skip" in {b.callback_data for b in buttons(msg)}
+    cb.data = "campus:skip"
+    await profile.select_university(cb, state, user, db)
+    msg.text = "Социология"
+    await profile.process_major(msg, state, db)
+    assert "6 из 7" in msg.answer.await_args.args[0]
     await profile.cancel_profile_callback(cb, state, user, db)
     assert not await state.get_data() and await db.scalar(select(Profile)) is None
     await start.cmd_menu(msg, user, state, db)
@@ -193,7 +206,7 @@ async def test_back_before_saving_and_edit_preserve_visibility(signup):
     cb.data = "signup:female:all"
     await profile.signup_preferences(cb, state)
     await profile.back_to_preferences(cb, state)
-    assert "5 из 6" in msg.answer.await_args.args[0]
+    assert "6 из 7" in msg.answer.await_args.args[0]
     cb.data = "signup:private"
     await profile.signup_preferences(cb, state)
     cb.data = buttons(msg)[0].callback_data

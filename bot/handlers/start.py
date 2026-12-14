@@ -12,7 +12,7 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from typing import Optional
-from bot.states.fsm import ConsentState
+from bot.states.fsm import ConsentState, ProfileState
 from bot.services import signup
 from bot.keyboards.swipe import consent_keyboard, main_menu_keyboard, hr_invite_linked_keyboard, feature_keyboard
 from database.crud import set_user_consent, get_user, add_superlikes
@@ -104,7 +104,7 @@ WELCOME_TEXT = """👋 <b>Добро пожаловать в StudMatch!</b>
 
 Здесь можно познакомиться со студентами, найти команду для проекта или выбрать стажировку.
 
-Для старта нужна одна анкета. Заполни её за 6 шагов: хватит одного фото, а интересы и рассказ о себе можно добавить позже. Показывать ли тебя в поиске, решаешь ты."""
+Для старта нужна одна анкета. Заполни её за 7 шагов: хватит одного фото, а интересы и рассказ о себе можно добавить позже. Показывать ли тебя в поиске, решаешь ты."""
 
 CONSENT_TEXT = (
     "📋 <b>Согласие на обработку персональных данных (152-ФЗ РФ)</b>\n\n"
@@ -128,7 +128,7 @@ from aiogram.filters import CommandObject, CommandStart
 
 @router.message(CommandStart())
 async def cmd_start(message: Message, command: CommandObject, state: FSMContext, user: User, db: AsyncSession):
-    if (not command.args or command.args == "signup") and await _resume_signup(message, state, user):
+    if (not command.args or command.args == "signup") and await _resume_signup(message, state, user, db):
         return
     await state.clear()
 
@@ -253,7 +253,7 @@ async def consent_declined(callback: CallbackQuery, state: FSMContext):
 async def update_announcement_open(callback: CallbackQuery, user: User, db: AsyncSession, state: FSMContext):
     """Обработка кнопки «🚀 Открыть СтудМэч» из рассылки об обновлении."""
     await callback.answer()
-    if await _resume_signup(callback.message, state, user):
+    if await _resume_signup(callback.message, state, user, db):
         return
     if state:
         await state.clear()
@@ -269,10 +269,15 @@ async def update_announcement_open(callback: CallbackQuery, user: User, db: Asyn
     await _after_consent(callback.message, state, user, db, sender=callback.from_user)
 
 
-async def _resume_signup(message, state, user):
-    if state and user.consent_given and not (user.profile and user.profile.is_complete):
-        return await signup.prompt(message, state)
-    return False
+async def _resume_signup(message, state, user, db):
+    if not state or not user.consent_given:
+        return False
+    if user.profile and user.profile.is_complete and (await state.get_data()).get("quick_signup"):
+        return False  # Анкета уже заполнена на другом устройстве.
+    if await state.get_state() == ProfileState.waiting_university.state:
+        await signup.prompt_university(message, state, db, user=user)
+        return True
+    return await signup.prompt(message, state)
 
 
 async def _after_consent(message: Message, state: FSMContext, user: User, db: AsyncSession, sender=None):
@@ -326,7 +331,7 @@ from aiogram.filters import StateFilter
 @router.message(StateFilter("*"), F.text == "🧭 Все разделы")
 @router.message(StateFilter("*"), Command("menu"))
 async def cmd_menu(message: Message, user: User, state: FSMContext = None, db: AsyncSession = None):
-    if await _resume_signup(message, state, user):
+    if await _resume_signup(message, state, user, db):
         return
     if state and not user.consent_given:
         if await state.get_state() == ConsentState.waiting_consent.state:

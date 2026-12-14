@@ -198,7 +198,7 @@ async def export_profiles_csv(
         status_label = stage_names.get(acc.status, "Новый")
         unlocked = _is_contacts_unlocked(acc)
         tg = f"@{user.tg_username}" if (unlocked and user and user.tg_username) else "Скрыт"
-        univ = user.university.short_name if user and user.university else "РУДН"
+        univ = user.university.short_name if user and user.university else "Вуз не указан"
         granted_str = acc.granted_at.strftime("%d.%m.%Y") if acc.granted_at else ""
         course_str = "Скрыт" if hide_course else (f"{prof.year} курс" if prof.year else "—")
         vacancy_label = acc.vacancy.title if acc.vacancy else "Выдача модератором"
@@ -385,8 +385,8 @@ async def profile_detail_json(
         "success": True,
         "id": str(access.id),
         "name": prof.name or "Студент",
-        "university": user.university.short_name if user and user.university else "РУДН",
-        "university_full": user.university.name if user and user.university else "Российский университет дружбы народов",
+        "university": user.university.short_name if user and user.university else "Вуз не указан",
+        "university_full": user.university.name if user and user.university else "Вуз не указан",
         "year": None if hide_course else prof.year,
         "major": prof.major or "Специальность не указана",
         "rating_score": int(prof.rating_score or 0),
