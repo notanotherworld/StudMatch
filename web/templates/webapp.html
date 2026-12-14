@@ -30,7 +30,7 @@
 <body>
   {% macro university_picker(field, placeholder, clear_label) %}
   <div class="campus-field">
-    <label class="filter-label" for="{{ field }}">Вуз</label>
+    <label class="filter-label" for="{{ field }}"><span><img class="sm-icon" src="/static/webapp/icons/university.svg" alt="" /> Вуз</span></label>
     <div class="campus-input">
       <input type="text" id="{{ field }}" class="filter-input" placeholder="{{ placeholder }}"
              maxlength="100" autocomplete="off" spellcheck="false" aria-describedby="{{ field }}Hint"
@@ -50,16 +50,16 @@
 
       <!-- Mode Switcher Pills (Header Segmented Control) -->
       <div class="header-mode-toggle">
-        <button class="mode-pill-btn active" id="pillDating" data-mode="dating">
-          <img src="/static/webapp/assets/icon_dating.svg?v=20260904_29" class="mode-pill-icon" alt="" />
+        <button class="mode-pill-btn active" id="pillDating" aria-label="Знакомства" data-mode="dating">
+          <img src="/static/webapp/icons/likes.svg" class="mode-pill-icon" alt="" />
           <span>Знакомства</span>
         </button>
-        <button class="mode-pill-btn" id="pillCareer" data-mode="career">
-          <img src="/static/webapp/assets/icon_career.svg?v=20260904_29" class="mode-pill-icon" alt="" />
+        <button class="mode-pill-btn" id="pillCareer" aria-label="Карьера" data-mode="career">
+          <img src="/static/webapp/icons/career.svg" class="mode-pill-icon" alt="" />
           <span>Карьера</span>
         </button>
-        <button class="mode-pill-btn" id="pillProjects" data-mode="projects">
-          <img src="/static/webapp/assets/icon_projects.png?v=20260914_01" class="mode-pill-icon" alt="" />
+        <button class="mode-pill-btn" id="pillProjects" aria-label="Проекты" data-mode="projects">
+          <img src="/static/webapp/icons/projects.svg" class="mode-pill-icon" alt="" />
           <span>Проекты</span>
         </button>
       </div>
@@ -69,16 +69,16 @@
           👔 HR
         </button>
         <button class="header-icon-btn streak-flame-btn pending" id="headerStreakBtn" title="Серия дней (Стрик) 🔥" aria-label="Стрик активности" style="display: none;">
-          <span class="streak-icon">🔥</span>
+          <span class="streak-icon"><img class="sm-icon" src="/static/webapp/icons/streak.svg" alt="" /></span>
           <span class="streak-pill" id="headerStreakBadge">0</span>
           <span class="streak-dot-indicator"></span>
         </button>
         <button class="header-icon-btn economy-store-btn" id="openShopBtn" title="Магазин и Зачётка">
-          <span class="economy-icon">🎓</span>
+          <span class="economy-icon"><img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
           <span class="economy-credits-pill" id="headerCreditsBadge">0</span>
         </button>
         <button class="header-icon-btn hall-of-fame-btn" id="openHallOfFameBtn" title="Зал славы">
-          <img src="/static/webapp/assets/trophy_hall_of_fame.webp?v=20260909_02" alt="Зал славы" class="hall-header-trophy-img" />
+          <img src="/static/webapp/icons/rating.svg" alt="Зал славы" class="hall-header-trophy-img" />
         </button>
       </div>
     </header>
@@ -90,7 +90,7 @@
         <select id="hrCompanySelect" class="hr-company-select" style="display: none;" aria-label="Выбор компании"></select>
         <span id="hrSingleCompanyName" class="hr-single-company-name"></span>
       </div>
-      <button type="button" class="hr-exit-mode-btn" id="hrExitModeBtn">🎓 Студент</button>
+      <button type="button" class="hr-exit-mode-btn" id="hrExitModeBtn"><img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /> Студент</button>
     </div>
 
     <!-- Maintenance Mode Warning Banner -->
@@ -120,10 +120,7 @@
         <button type="button" class="story-item campus-filter-shortcut" id="openFiltersBtn"
                 aria-label="Фильтры поиска: вуз, направление, курс" aria-controls="filtersModal">
           <span class="story-avatar-wrap">
-            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
-              <path d="M3 6h3m5 0h10M3 12h10m5 0h3M3 18h3m5 0h10"/>
-              <circle cx="8.5" cy="6" r="2.5"/><circle cx="15.5" cy="12" r="2.5"/><circle cx="8.5" cy="18" r="2.5"/>
-            </svg>
+            <img class="sm-icon" src="/static/webapp/icons/filters.svg" alt="" />
           </span>
           <span class="story-name">Фильтры</span>
         </button>
@@ -142,7 +139,7 @@
             <div class="story-item" data-demo-id="999102">
               <div class="story-avatar-wrap frame-headman">
                 <img src="/static/webapp/assets/avatar_story_variant2.svg" class="story-avatar" alt="Артем" />
-                <div class="story-premium-badge" style="background:#4834d4;" title="Студент">🎓</div>
+                <div class="story-premium-badge" style="background:#4834d4;" title="Студент"><img class="sm-icon" src="/static/webapp/icons/verified.svg" alt="" /></div>
               </div>
               <span class="story-name">Артем</span>
             </div>
@@ -163,7 +160,7 @@
             <div class="story-item" data-demo-id="999105">
               <div class="story-avatar-wrap">
                 <img src="/static/webapp/assets/avatar_story_default.svg" class="story-avatar" alt="Алиса" />
-                <div class="story-premium-badge" style="background:#4834d4;" title="Студент">🎓</div>
+                <div class="story-premium-badge" style="background:#4834d4;" title="Студент"><img class="sm-icon" src="/static/webapp/icons/verified.svg" alt="" /></div>
               </div>
               <span class="story-name">Алиса</span>
             </div>
@@ -186,7 +183,7 @@
             <div class="story-item" data-demo-id="999102">
               <div class="story-avatar-wrap frame-headman">
                 <img src="/static/webapp/assets/avatar_story_variant2.svg" class="story-avatar" alt="Артем" />
-                <div class="story-premium-badge" style="background:#4834d4;" title="Студент">🎓</div>
+                <div class="story-premium-badge" style="background:#4834d4;" title="Студент"><img class="sm-icon" src="/static/webapp/icons/verified.svg" alt="" /></div>
               </div>
               <span class="story-name">Артем</span>
             </div>
@@ -207,7 +204,7 @@
             <div class="story-item" data-demo-id="999105">
               <div class="story-avatar-wrap">
                 <img src="/static/webapp/assets/avatar_story_default.svg" class="story-avatar" alt="Алиса" />
-                <div class="story-premium-badge" style="background:#4834d4;" title="Студент">🎓</div>
+                <div class="story-premium-badge" style="background:#4834d4;" title="Студент"><img class="sm-icon" src="/static/webapp/icons/verified.svg" alt="" /></div>
               </div>
               <span class="story-name">Алиса</span>
             </div>
@@ -230,10 +227,10 @@
         <!-- Career Subnav Switcher: Vacancies (default) vs Networking -->
         <div class="career-subnav-toggle" id="careerSubnavToggle" style="display: none;">
           <button class="career-subnav-btn active" id="btnCareerSubnavVacancies" data-career-view="vacancies">
-            💼 Вакансии
+            <img class="sm-icon" src="/static/webapp/icons/career.svg" alt="" /> Вакансии
           </button>
           <button class="career-subnav-btn" id="btnCareerSubnavNetworking" data-career-view="networking">
-            🤝 Нетворкинг
+            <img class="sm-icon" src="/static/webapp/icons/matches.svg" alt="" /> Нетворкинг
           </button>
         </div>
 
@@ -243,7 +240,7 @@
             📋 Резюме
           </button>
           <button type="button" class="career-net-pill" id="btnCareerNetSwipes" data-net-view="swipe">
-            🔥 Свайпы студентов
+            <img class="sm-icon" src="/static/webapp/icons/feed.svg" alt="" /> Свайпы студентов
           </button>
         </div>
 
@@ -278,15 +275,12 @@
           <div class="vacancy-filters-bar" id="vacancyFiltersBar">
             <div class="vacancy-top-strip">
               <div class="career-search-box vacancy-search-box">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                  <circle cx="11" cy="11" r="8"></circle>
-                  <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-                </svg>
+                <img class="sm-icon" src="/static/webapp/icons/search.svg" alt="" />
                 <input type="text" id="vacFilterQuery" class="career-search-input" placeholder="Поиск вакансий, компаний, навыков..." />
                 <button type="button" class="career-search-clear-btn" id="vacFilterClearQueryBtn" style="display:none;">✕</button>
               </div>
               <button type="button" class="career-filter-btn vacancy-filter-toggle-btn" id="vacToggleFiltersBtn" title="Фильтры вакансий">
-                🎛️
+                <img class="sm-icon" src="/static/webapp/icons/filters.svg" alt="" />
               </button>
               <div class="vacancy-quota-pill" id="vacancyQuotaBadge" title="Дневной лимит откликов">
                 Отклики: —
@@ -337,12 +331,12 @@
               <!-- Vacancy swipe cards injected dynamically by JS -->
             </div>
             <div class="deck-empty" id="vacancyDeckEmpty" style="display: none;">
-              <div class="deck-empty-icon">💼</div>
+              <div class="deck-empty-icon"><img class="sm-icon" src="/static/webapp/icons/career.svg" alt="" /></div>
               <h2 class="deck-empty-title">Подходящие вакансии закончились</h2>
               <p class="deck-empty-desc">Вы просмотрели все актуальные вакансии по текущим фильтрам. Пропущенные вакансии скрыты навсегда.</p>
               <div style="display:flex;flex-direction:column;gap:10px;width:100%;max-width:240px;margin:0 auto;">
                 <button type="button" class="btn-primary" id="vacResetFiltersBtn" style="background:linear-gradient(135deg,#2563EB,#1D4ED8);">
-                  🎯 Сбросить фильтры
+                  <img class="sm-icon" src="/static/webapp/icons/filters.svg" alt="" /> Сбросить фильтры
                 </button>
               </div>
             </div>
@@ -369,7 +363,7 @@
                 🔄 Начать сначала (сбросить свайпы)
               </button>
               <button class="btn-secondary" id="changeFiltersDeckBtn">
-                🎯 Настроить фильтры
+                <img class="sm-icon" src="/static/webapp/icons/filters.svg" alt="" /> Настроить фильтры
               </button>
             </div>
           </div>
@@ -389,35 +383,22 @@
           <!-- Search & Filter Bar -->
           <div class="career-search-bar">
             <div class="career-search-box">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="11" cy="11" r="8"></circle>
-                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-              </svg>
+              <img class="sm-icon" src="/static/webapp/icons/search.svg" alt="" />
               <input type="text" id="careerSearchInput" class="career-search-input" placeholder="Поиск по стеку, вузу, роли..." />
               <button class="career-search-clear-btn" id="careerSearchClearBtn" style="display:none;">✕</button>
             </div>
             <button class="career-filter-btn" id="careerFilterBtn" title="Фильтры">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                <line x1="4" y1="21" x2="4" y2="14"></line>
-                <line x1="4" y1="10" x2="4" y2="3"></line>
-                <line x1="12" y1="21" x2="12" y2="12"></line>
-                <line x1="12" y1="8" x2="12" y2="3"></line>
-                <line x1="20" y1="21" x2="20" y2="16"></line>
-                <line x1="20" y1="12" x2="20" y2="3"></line>
-                <line x1="1" y1="14" x2="7" y2="14"></line>
-                <line x1="9" y1="8" x2="15" y2="8"></line>
-                <line x1="17" y1="16" x2="23" y2="16"></line>
-              </svg>
+              <img class="sm-icon" src="/static/webapp/icons/filters.svg" alt="" />
             </button>
           </div>
 
           <!-- Quick Category Chips -->
           <div class="career-categories-bar" id="careerCategoriesBar">
-            <button class="career-category-chip active" data-category="all">🔥 Все</button>
+            <button class="career-category-chip active" data-category="all"><img class="sm-icon" src="/static/webapp/icons/feed.svg" alt="" /> Все</button>
             <button class="career-category-chip" data-category="it">💻 IT & Код</button>
             <button class="career-category-chip" data-category="design">🎨 Дизайн & UX</button>
             <button class="career-category-chip" data-category="marketing">📈 Маркетинг</button>
-            <button class="career-category-chip" data-category="management">💼 Менеджмент</button>
+            <button class="career-category-chip" data-category="management"><img class="sm-icon" src="/static/webapp/icons/career.svg" alt="" /> Менеджмент</button>
             <button class="career-category-chip" data-category="data">📊 Data & AI</button>
           </div>
 
@@ -428,7 +409,7 @@
             </div>
             <div class="composer-prompt">
               <span class="composer-prompt-title">Ищешь работу или стажировку в компании?</span>
-              <span class="composer-prompt-sub">Опубликовать резюме и стек в StudMatch 💼</span>
+              <span class="composer-prompt-sub">Опубликовать резюме и стек в StudMatch <img class="sm-icon" src="/static/webapp/icons/career.svg" alt="" /></span>
             </div>
           </div>
 
@@ -443,10 +424,7 @@
           <!-- Search & Action Bar -->
           <div class="projects-search-bar">
             <div class="projects-search-box">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="11" cy="11" r="8"></circle>
-                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-              </svg>
+              <img class="sm-icon" src="/static/webapp/icons/search.svg" alt="" />
               <input type="text" id="projectsSearchInput" class="projects-search-input" placeholder="Поиск проектов, стартапов, стека..." />
               <button class="projects-search-clear-btn" id="projectsSearchClearBtn" style="display:none;">✕</button>
             </div>
@@ -457,11 +435,11 @@
 
           <!-- Stage Chips -->
           <div class="projects-stages-bar" id="projectsStageChips">
-            <button class="project-stage-chip active" data-stage="all">🔥 Все стадии</button>
+            <button class="project-stage-chip active" data-stage="all"><img class="sm-icon" src="/static/webapp/icons/feed.svg" alt="" /> Все стадии</button>
             <button class="project-stage-chip" data-stage="idea">💡 Идея</button>
             <button class="project-stage-chip" data-stage="mvp">🛠 MVP</button>
-            <button class="project-stage-chip" data-stage="launched">🚀 Запущен</button>
-            <button class="project-stage-chip" data-stage="hackathon">🏆 Хакатон</button>
+            <button class="project-stage-chip" data-stage="launched"><img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /> Запущен</button>
+            <button class="project-stage-chip" data-stage="hackathon"><img class="sm-icon" src="/static/webapp/icons/rating.svg" alt="" /> Хакатон</button>
           </div>
 
           <!-- Role Chips -->
@@ -471,13 +449,13 @@
             <button class="project-role-chip" data-role="design">🎨 Дизайн</button>
             <button class="project-role-chip" data-role="marketing">📈 Маркетинг</button>
             <button class="project-role-chip" data-role="ai">🤖 AI / Data</button>
-            <button class="project-role-chip" data-role="founder">🤝 Co-founder</button>
+            <button class="project-role-chip" data-role="founder"><img class="sm-icon" src="/static/webapp/icons/matches.svg" alt="" /> Co-founder</button>
           </div>
 
           <!-- Interactive Create Project Banner / Composer -->
           <div class="projects-composer-card" id="projectsComposerCard">
             <div class="projects-composer-icon-wrap">
-              <img src="/static/webapp/assets/icon_projects.png?v=20260914_01" class="projects-composer-icon" alt="Проекты" />
+              <img src="/static/webapp/icons/projects.svg" class="projects-composer-icon" alt="Проекты" />
             </div>
             <div class="projects-composer-prompt">
               <span class="projects-composer-title">Есть идея стартапа или проект на хакатон?</span>
@@ -516,7 +494,7 @@
               <p class="section-desc">Студенты, которые проявили к вам интерес</p>
             </div>
             <div class="likes-balance-chip" id="likesBalanceChip" title="Баланс зачётов">
-              <span class="likes-balance-icon">🎓</span>
+              <span class="likes-balance-icon"><img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
               <span class="likes-balance-val" id="likesCreditsBalance">0</span>
             </div>
           </div>
@@ -532,13 +510,13 @@
               <span class="likes-filter-badge gold" id="likesFilterSuperCount">0</span>
             </button>
             <button type="button" class="likes-filter-pill" data-filter="dating">
-              <span>💘 Знакомства</span>
+              <span><img class="sm-icon" src="/static/webapp/icons/likes.svg" alt="" /> Знакомства</span>
             </button>
             <button type="button" class="likes-filter-pill" data-filter="career">
-              <span>💼 Карьера</span>
+              <span><img class="sm-icon" src="/static/webapp/icons/career.svg" alt="" /> Карьера</span>
             </button>
             <button type="button" class="likes-filter-pill" data-filter="projects">
-              <span>🚀 Проекты</span>
+              <span><img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /> Проекты</span>
             </button>
           </div>
 
@@ -555,7 +533,7 @@
                 <button type="button" class="btn-likes-prem" id="likesBannerPremBtn">
                   <span>💎 Оформить Премиум</span>
                 </button>
-                <div class="likes-prem-banner-hint">или открывайте анкеты поштучно за <b>50 🎓 зачётов</b></div>
+                <div class="likes-prem-banner-hint">или открывайте анкеты поштучно за <b>50 <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /> зачётов</b></div>
               </div>
             </div>
           </div>
@@ -600,7 +578,7 @@
             <select id="hrActiveVacancySelect" class="hr-vacancy-select" aria-label="Активная вакансия">
               <option value="">Загрузка вакансий...</option>
             </select>
-            <button type="button" class="hr-filter-toggle-btn" id="hrCandFilterToggleBtn" title="Фильтры кандидатов">🎛️</button>
+            <button type="button" class="hr-filter-toggle-btn" id="hrCandFilterToggleBtn" title="Фильтры кандидатов"><img class="sm-icon" src="/static/webapp/icons/filters.svg" alt="" /></button>
             <div class="hr-quota-pill" id="hrLikesQuotaBadge" title="Дневной лимит лайков HR">Лайки: —</div>
             <button type="button" class="hr-quota-expand-mini-btn" id="hrSwipesQuotaReqBtn" title="Запросить расширение квоты">⚡+</button>
           </div>
@@ -634,7 +612,7 @@
               <input type="number" id="hrFilterMinRating" class="filter-input vac-filter-select" min="0" step="0.5" placeholder="Мин. рейтинг" />
               <label class="vac-paid-checkbox">
                 <input type="checkbox" id="hrFilterOnlyVerified" />
-                <span>🎓 Только верифицированные</span>
+                <span><img class="sm-icon" src="/static/webapp/icons/verified.svg" alt="" /> Только верифицированные</span>
               </label>
             </div>
             <div class="vacancy-filter-actions">
@@ -651,7 +629,7 @@
               <p class="deck-empty-desc" id="hrDeckEmptyDesc">Измените фильтры или выберите другую вакансию.</p>
               <div style="display:flex;flex-direction:column;gap:10px;width:100%;max-width:240px;margin:0 auto;">
                 <button type="button" class="btn-primary" id="hrResetCandFiltersEmptyBtn" style="background:linear-gradient(135deg,#2563EB,#1D4ED8);">
-                  🎯 Сбросить фильтры
+                  <img class="sm-icon" src="/static/webapp/icons/filters.svg" alt="" /> Сбросить фильтры
                 </button>
                 <button type="button" class="btn-secondary" id="hrGoCreateVacancyBtn" style="display:none;">
                   ➕ Создать вакансию
@@ -726,20 +704,20 @@
     <div class="bottom-nav-wrap hr-bottom-nav-wrap" id="hrBottomNavWrap" style="display: none;">
       <nav class="floating-nav hr-floating-nav">
         <button type="button" class="hr-nav-tab-btn active" data-hr-tab="swipes" title="Свайпы">
-          <span class="hr-nav-emoji">🔥</span>
+          <span class="hr-nav-emoji"><img class="sm-icon" src="/static/webapp/icons/feed.svg" alt="" /></span>
           <span class="nav-label">Свайпы</span>
         </button>
         <button type="button" class="hr-nav-tab-btn" data-hr-tab="vacancies" title="Вакансии">
-          <span class="hr-nav-emoji">💼</span>
+          <span class="hr-nav-emoji"><img class="sm-icon" src="/static/webapp/icons/career.svg" alt="" /></span>
           <span class="nav-label">Вакансии</span>
         </button>
         <button type="button" class="hr-nav-tab-btn" data-hr-tab="chats" title="Чаты">
-          <span class="hr-nav-emoji">💬</span>
+          <span class="hr-nav-emoji"><img class="sm-icon" src="/static/webapp/icons/chat.svg" alt="" /></span>
           <span class="nav-badge" id="hrNavChatsBadge" style="display: none;"></span>
           <span class="nav-label">Чаты</span>
         </button>
         <button type="button" class="hr-nav-tab-btn" id="hrNavSwitchStudentBtn" title="Режим студента">
-          <span class="hr-nav-emoji">🎓</span>
+          <span class="hr-nav-emoji"><img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
           <span class="nav-label">Студент</span>
         </button>
       </nav>
@@ -749,29 +727,21 @@
     <div class="bottom-nav-wrap" id="bottomNavWrap">
       <nav class="floating-nav">
         <button class="nav-tab-btn active" data-tab="explore" aria-label="Explore" title="Лента">
-          <svg class="nav-svg-icon" viewBox="0 0 24 24" fill="none">
-            <path d="M12 2C6.48 2 2 6.48 2 12C2 17.52 6.48 22 12 22C17.52 22 22 17.52 22 12C22 6.48 17.52 2 12 2ZM10.5 7.5L16.5 10.5L13.5 16.5L7.5 13.5L10.5 7.5Z" fill="currentColor"/>
-          </svg>
+          <img class="nav-svg-icon" src="/static/webapp/icons/feed.svg" alt="" />
           <span class="nav-label">Лента</span>
         </button>
         <button class="nav-tab-btn" data-tab="likes" aria-label="Likes" title="Симпатии">
-          <svg class="nav-svg-icon" viewBox="0 0 24 24" fill="none">
-            <path d="M12 21.35L10.55 20.03C5.4 15.36 2 12.28 2 8.5C2 5.42 4.42 3 7.5 3C9.24 3 10.91 3.81 12 5.09C13.09 3.81 14.76 3 16.5 3C19.58 3 22 5.42 22 8.5C22 12.28 18.6 15.36 13.45 20.04L12 21.35Z" fill="currentColor"/>
-          </svg>
+          <img class="nav-svg-icon" src="/static/webapp/icons/likes.svg" alt="" />
           <span class="nav-badge" id="navLikesBadge" style="display: none;"></span>
           <span class="nav-label">Симпатии</span>
         </button>
         <button class="nav-tab-btn" data-tab="matches" aria-label="Matches" title="Мэтчи">
-          <svg class="nav-svg-icon" viewBox="0 0 24 24" fill="none">
-            <path d="M20 2H4C2.9 2 2 2.9 2 4V22L6 18H20C21.1 18 22 17.1 22 16V4C22 2.9 21.1 2 20 2ZM18 14H6V12H18V14ZM18 11H6V9H18V11ZM18 8H6V6H18V8Z" fill="currentColor"/>
-          </svg>
+          <img class="nav-svg-icon" src="/static/webapp/icons/matches.svg" alt="" />
           <span class="nav-badge" id="navMatchesBadge" style="display: none;"></span>
           <span class="nav-label">Мэтчи</span>
         </button>
         <button class="nav-tab-btn" data-tab="profile" aria-label="Profile" title="Профиль">
-          <svg class="nav-svg-icon" viewBox="0 0 24 24" fill="none">
-            <path d="M12 12C14.21 12 16 10.21 16 8C16 5.79 14.21 4 12 4C9.79 4 8 5.79 8 8C8 10.21 9.79 12 12 12ZM12 14C9.33 14 4 15.34 4 18V20H20V18C20 15.34 14.67 14 12 14Z" fill="currentColor"/>
-          </svg>
+          <img class="nav-svg-icon" src="/static/webapp/icons/profile.svg" alt="" />
           <span class="nav-label">Профиль</span>
         </button>
       </nav>
@@ -818,7 +788,7 @@
     <div class="modal-overlay" id="filtersModal">
       <div class="modal-card">
         <div class="modal-header">
-          <h3 class="modal-title">🎯 Фильтры поиска</h3>
+          <h3 class="modal-title"><img class="sm-icon" src="/static/webapp/icons/filters.svg" alt="" /> Фильтры поиска</h3>
           <button class="modal-close" id="closeFiltersBtn">✕</button>
         </div>
         <div class="modal-body">
@@ -845,12 +815,12 @@
           </div>
 
           <div class="filter-group">
-            <label class="filter-label" for="filterMajor">Факультет или направление</label>
+            <label class="filter-label" for="filterMajor"><img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /> Факультет или направление</label>
             <input type="text" id="filterMajor" class="filter-input" placeholder="Любое направление" maxlength="100" />
           </div>
 
           <div class="filter-group">
-            <span class="filter-label">Курс</span>
+            <span class="filter-label"><img class="sm-icon" src="/static/webapp/icons/course.svg" alt="" /> Курс</span>
             <div class="course-pills" id="coursePills" role="group" aria-label="Курс" aria-describedby="filterYearsHint">
               <button type="button" class="course-pill active" data-year="0" aria-label="Все курсы" aria-pressed="true">Все</button>
               {% for year in range(1, 7) %}
@@ -952,7 +922,7 @@
         <div class="match-icebreaker-section">
           <div class="match-icebreaker-chips">
             <button type="button" class="match-chip-btn" data-msg="Привет! С какого ты факультета? 🎓">
-              🎓 С какого ты факультета?
+              <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /> С какого ты факультета?
             </button>
             <button type="button" class="match-chip-btn" data-msg="Привет! Пойдём за кофе между парами? ☕">
               ☕ Пойдём за кофе между парами?
@@ -968,7 +938,7 @@
 
         <div class="match-modal-buttons">
           <button class="btn-primary" id="matchChatBtn">
-            💬 Открыть чат
+            <img class="sm-icon" src="/static/webapp/icons/chat.svg" alt="" /> Открыть чат
           </button>
           <button class="btn-secondary" id="matchCloseBtn">
             Продолжить поиск
@@ -1004,7 +974,7 @@
 
           <div class="chat-header-actions">
             <button class="chat-gift-btn" id="chatSendGiftBtn" title="Отправить подарок" aria-label="Отправить подарок">
-              🎁
+              <img class="sm-icon" src="/static/webapp/icons/gift.svg" alt="" />
             </button>
             <button class="chat-menu-btn" id="chatMenuBtn" aria-label="Опции диалога">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
@@ -1017,7 +987,7 @@
             <!-- Chat Options Dropdown -->
             <div class="chat-dropdown-menu" id="chatDropdownMenu" style="display: none;">
               <button class="chat-dropdown-item" id="chatActionViewProfile">
-                <span>👤 Открыть анкету</span>
+                <span><img class="sm-icon" src="/static/webapp/icons/profile.svg" alt="" /> Открыть анкету</span>
               </button>
               <button class="chat-dropdown-item danger" id="chatActionReport">
                 <span>🚨 Пожаловаться</span>
@@ -1124,7 +1094,7 @@
         <div class="sheet-drag-handle"></div>
         <div class="support-header">
           <div class="support-header-left">
-            <h2 class="support-title">💬 Служба заботы StudMatch</h2>
+            <h2 class="support-title"><img class="sm-icon" src="/static/webapp/icons/chat.svg" alt="" /> Служба заботы StudMatch</h2>
           </div>
           <button type="button" class="support-close-btn" id="supportDeckCloseBtn" aria-label="Закрыть">✕</button>
         </div>
@@ -1145,8 +1115,8 @@
                 <button type="button" class="support-cat-chip active" data-category="bug">🐛 Ошибка / Баг</button>
                 <button type="button" class="support-cat-chip" data-category="feature">💡 Идея / Фича</button>
                 <button type="button" class="support-cat-chip" data-category="question">❓ Вопрос</button>
-                <button type="button" class="support-cat-chip" data-category="account">👤 Профиль / ВУЗ</button>
-                <button type="button" class="support-cat-chip" data-category="other">💬 Другое</button>
+                <button type="button" class="support-cat-chip" data-category="account"><img class="sm-icon" src="/static/webapp/icons/profile.svg" alt="" /> Профиль / ВУЗ</button>
+                <button type="button" class="support-cat-chip" data-category="other"><img class="sm-icon" src="/static/webapp/icons/chat.svg" alt="" /> Другое</button>
               </div>
             </div>
 
@@ -1191,7 +1161,7 @@
 
             <div class="support-action-row">
               <button type="button" class="btn-primary" id="supportSubmitBtn">
-                <span>🚀 Отправить в службу заботы</span>
+                <span><img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /> Отправить в службу заботы</span>
               </button>
             </div>
           </form>
@@ -1227,7 +1197,7 @@
           <button class="admin-tab-btn active" data-admin-tab="stats">📊 Аналитика</button>
           <button class="admin-tab-btn" data-admin-tab="users">👥 Студенты</button>
           <button class="admin-tab-btn" data-admin-tab="reports">🚩 Жалобы</button>
-          <button class="admin-tab-btn" data-admin-tab="support">💬 Поддержка</button>
+          <button class="admin-tab-btn" data-admin-tab="support"><img class="sm-icon" src="/static/webapp/icons/chat.svg" alt="" /> Поддержка</button>
         </div>
 
         <!-- Admin Tab 1: Stats -->
@@ -1259,7 +1229,7 @@
         <div class="admin-pane" id="adminPaneUsers">
           <div class="admin-search-box">
             <input type="text" id="adminUserSearchInput" class="filter-input" placeholder="Поиск по ID или @username..." />
-            <button class="btn-primary" id="adminUserSearchBtn" style="padding: 10px 16px; width: auto;">🔍</button>
+            <button class="btn-primary" id="adminUserSearchBtn" style="padding: 10px 16px; width: auto;"><img class="sm-icon" src="/static/webapp/icons/search.svg" alt="Поиск" /></button>
           </div>
           <div id="adminUserSearchResults" style="margin-top: 12px;"></div>
         </div>
@@ -1282,7 +1252,7 @@
     <div class="modal-card career-edit-card">
       <div class="modal-header">
         <div class="modal-title-wrap">
-          <span class="modal-title-icon">💼</span>
+          <span class="modal-title-icon"><img class="sm-icon" src="/static/webapp/icons/career.svg" alt="" /></span>
           <h3 class="modal-title">Карьерный профиль StudMatch</h3>
         </div>
         <button class="modal-close-btn" id="careerEditCloseBtn">✕</button>
@@ -1367,13 +1337,13 @@
       <!-- Tabs: Dating vs Career vs Projects -->
       <div class="profile-edit-tabs">
         <button type="button" class="profile-edit-tab-btn active" data-edit-tab="dating">
-          ❤️ Знакомства
+          <img class="sm-icon" src="/static/webapp/icons/likes.svg" alt="" /> Знакомства
         </button>
         <button type="button" class="profile-edit-tab-btn" data-edit-tab="career">
-          💼 Карьера
+          <img class="sm-icon" src="/static/webapp/icons/career.svg" alt="" /> Карьера
         </button>
         <button type="button" class="profile-edit-tab-btn" data-edit-tab="projects">
-          💡 Проекты
+          <img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /> Проекты
         </button>
       </div>
 
@@ -1381,7 +1351,7 @@
         <!-- Tab 1: Dating Profile -->
         <div class="profile-edit-pane active" id="paneEditDating">
           <div class="filter-group">
-            <label class="filter-label" for="editDatingName">👤 Имя:</label>
+            <label class="filter-label" for="editDatingName"><img class="sm-icon" src="/static/webapp/icons/profile.svg" alt="" /> Имя:</label>
             <input type="text" id="editDatingName" class="filter-input" placeholder="Ваше имя" maxlength="100" />
           </div>
 
@@ -1391,7 +1361,7 @@
               <input type="number" id="editDatingAge" class="filter-input" min="16" max="35" placeholder="18" />
             </div>
             <div class="filter-group">
-              <label class="filter-label" for="editDatingYear">🎓 Курс (1–6):</label>
+              <label class="filter-label" for="editDatingYear"><img class="sm-icon" src="/static/webapp/icons/course.svg" alt="" /> Курс (1–6):</label>
               <select id="editDatingYear" class="filter-select">
                 {% for year in range(1, 7) %}<option value="{{ year }}">{{ year }} курс</option>{% endfor %}
               </select>
@@ -1403,7 +1373,7 @@
           </div>
 
           <div class="filter-group">
-            <label class="filter-label" for="editDatingMajor">Факультет или направление</label>
+            <label class="filter-label" for="editDatingMajor"><img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /> Факультет или направление</label>
             <input type="text" id="editDatingMajor" class="filter-input" placeholder="Например: Экономика, ИТ, Юриспруденция" maxlength="200" />
           </div>
 
@@ -1416,7 +1386,7 @@
               </div>
             </div>
             <div class="filter-group">
-              <label class="filter-label">🔍 Кого ищете:</label>
+              <label class="filter-label"><img class="sm-icon" src="/static/webapp/icons/search.svg" alt="" /> Кого ищете:</label>
               <div class="gender-filter-pills" id="editDatingTargetGenderPills">
                 <button type="button" class="gender-pill" data-target="female">👩 Девушек</button>
                 <button type="button" class="gender-pill" data-target="male">👨 Парней</button>
@@ -1495,7 +1465,7 @@
           </p>
 
           <div class="filter-group">
-            <label class="filter-label" for="editProjectRole">💡 Ваша роль в проектах:</label>
+            <label class="filter-label" for="editProjectRole"><img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /> Ваша роль в проектах:</label>
             <input type="text" id="editProjectRole" class="filter-input" placeholder="Например: Фаундер, Frontend-разработчик, UI/UX дизайнер" maxlength="100" />
           </div>
 
@@ -1505,7 +1475,7 @@
           </div>
 
           <div class="filter-group">
-            <label class="filter-label" for="editProjectBio">🚀 Опыт и проектные интересы:</label>
+            <label class="filter-label" for="editProjectBio"><img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /> Опыт и проектные интересы:</label>
             <textarea id="editProjectBio" class="career-textarea" rows="3" placeholder="Расскажите о созданных проектах, идеях или кого ищете в команду..."></textarea>
           </div>
         </div>
@@ -1524,7 +1494,7 @@
     <div class="modal-card project-create-card">
       <div class="modal-header">
         <div class="modal-title-wrap">
-          <span class="modal-title-icon">💡</span>
+          <span class="modal-title-icon"><img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /></span>
           <h3 class="modal-title" id="projectModalTitle">Создать проект</h3>
         </div>
         <button class="modal-close-btn" id="projectCreateCloseBtn">✕</button>
@@ -1548,7 +1518,7 @@
         </div>
 
         <div class="filter-group">
-          <label class="filter-label">🚀 Стадия проекта:</label>
+          <label class="filter-label"><img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /> Стадия проекта:</label>
           <select id="projectInputStage" class="filter-select">
             <option value="idea">💡 Идея</option>
             <option value="mvp">🛠 MVP / Прототип</option>
@@ -1558,7 +1528,7 @@
         </div>
 
         <div class="filter-group">
-          <label class="filter-label">🤝 Условия участия:</label>
+          <label class="filter-label"><img class="sm-icon" src="/static/webapp/icons/matches.svg" alt="" /> Условия участия:</label>
           <select id="projectInputConditions" class="filter-select">
             <option value="За опыт / pet-проект">🌱 За опыт / pet-проект</option>
             <option value="За долю в стартапе (Equity)">📈 За долю (Equity)</option>
@@ -1589,7 +1559,7 @@
       </div>
       <div class="modal-footer">
         <button class="btn-primary" id="saveProjectBtn" style="background: linear-gradient(135deg, #F59E0B, #D97706); width: 100%;">
-          🚀 Опубликовать проект
+          <img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /> Опубликовать проект
         </button>
       </div>
     </div>
@@ -1691,7 +1661,7 @@
             <span>Мы проводим плановую оптимизацию базы данных и алгоритмов, чтобы StudMatch работал быстрее.</span>
           </div>
           <div class="maintenance-info-row">
-            <span class="maintenance-info-dot">❤️</span>
+            <span class="maintenance-info-dot"><img class="sm-icon" src="/static/webapp/icons/likes.svg" alt="" /></span>
             <span id="maintenanceModalCustomMsg">
               {{ maintenance_message or "Спасибо за ваше понимание и терпение!" }}
             </span>
@@ -1716,7 +1686,7 @@
       <div class="hall-header">
         <div class="hall-title-wrap">
           <div class="hall-badge">
-            <img src="/static/webapp/assets/trophy_hall_of_fame.webp?v=20260909_02" alt="" class="hall-badge-img" />
+            <img src="/static/webapp/icons/rating.svg" alt="" class="hall-badge-img" />
             <span class="hall-badge-text">ТОП СТУДЕНТОВ</span>
           </div>
           <h2 class="hall-title">Зал Славы</h2>
@@ -1728,10 +1698,10 @@
       <!-- Scope Tabs: All Universities vs My University -->
       <div class="hall-tabs">
         <button class="hall-tab-btn active" id="hallTabAll" data-scope="all">
-          <span>🏛 Все ВУЗы</span>
+          <span><img class="sm-icon" src="/static/webapp/icons/university.svg" alt="" /> Все ВУЗы</span>
         </button>
         <button class="hall-tab-btn" id="hallTabUniv" data-scope="university">
-          <span id="hallTabUnivLabel">🎓 Мой ВУЗ</span>
+          <span id="hallTabUnivLabel"><img class="sm-icon" src="/static/webapp/icons/university.svg" alt="" /> Мой ВУЗ</span>
         </button>
       </div>
 
@@ -1755,7 +1725,7 @@
 
         <!-- Empty State if no students in university -->
         <div class="hall-empty-state" id="hallEmptyState" style="display: none;">
-          <div class="hall-empty-icon">🎓</div>
+          <div class="hall-empty-icon"><img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></div>
           <h3 class="hall-empty-title">Пока пусто в вашем ВУЗе</h3>
           <p class="hall-empty-desc">Будьте первым, кто войдёт в Зал Славы своего университета!</p>
         </div>
@@ -1803,21 +1773,21 @@
         <!-- Chip 1: Credits -->
         <div class="shop-chip shop-chip-credits" id="shopChipCredits" role="button" tabindex="0" title="Нажмите для покупки зачётов">
           <div class="shop-chip-label">
-            <span class="shop-chip-icon">🎓</span>
+            <span class="shop-chip-icon"><img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
             <span class="shop-chip-name">Зачёты</span>
           </div>
           <div class="shop-chip-right">
-            <span class="shop-chip-value" id="shopBalanceDisplay">0 🎓</span>
+            <span class="shop-chip-value" id="shopBalanceDisplay">0</span>
             <span class="shop-chip-refill-badge">+</span>
           </div>
         </div>
         <!-- Chip 2: Streak -->
         <div class="shop-chip shop-chip-streak">
           <div class="shop-chip-label">
-            <span class="shop-chip-icon">🔥</span>
+            <span class="shop-chip-icon"><img class="sm-icon" src="/static/webapp/icons/streak.svg" alt="" /></span>
             <span class="shop-chip-name">Серия</span>
           </div>
-          <span class="shop-chip-value" id="shopStreakDisplay">0 дн. 🔥</span>
+          <span class="shop-chip-value" id="shopStreakDisplay">0 дн.</span>
         </div>
       </div>
 
@@ -1828,15 +1798,15 @@
           <span class="shop-tab-text">Маркет</span>
         </button>
         <button type="button" class="shop-tab-btn" id="tabShopPacks" data-target="packs" title="Пакеты зачётов">
-          <span class="shop-tab-icon">💳</span>
+          <span class="shop-tab-icon"><img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
           <span class="shop-tab-text">Зачёты</span>
         </button>
         <button type="button" class="shop-tab-btn" id="tabShopGifts" data-target="gifts" title="Подарки Telegram">
-          <span class="shop-tab-icon">🎁</span>
+          <span class="shop-tab-icon"><img class="sm-icon" src="/static/webapp/icons/gift.svg" alt="" /></span>
           <span class="shop-tab-text">Подарки</span>
         </button>
         <button type="button" class="shop-tab-btn" id="tabShopQuests" data-target="quests" title="Стипендия и задания">
-          <span class="shop-tab-icon">⚡️</span>
+          <span class="shop-tab-icon"><img class="sm-icon" src="/static/webapp/icons/course.svg" alt="" /></span>
           <span class="shop-tab-text">Задания</span>
         </button>
         <button type="button" class="shop-tab-btn" id="tabShopInventory" data-target="inventory" title="Мой инвентарь">
@@ -1889,7 +1859,7 @@
               </div>
               <div class="shop-special-actions">
                 <div class="shop-special-price-wrap">
-                  <span class="shop-special-credits">80 🎓</span>
+                  <span class="shop-special-credits">80 <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
                   <span class="shop-special-rub">99 ₽</span>
                 </div>
                 <button type="button" class="shop-special-buy-btn" id="btnBuySpecialOffer">
@@ -1951,13 +1921,13 @@
           <div class="starter-pack-card" id="shopStarterPackCard">
             <div class="starter-pack-glow"></div>
             <div class="starter-pack-top">
-              <div class="starter-badge-discount">🔥 ВЫГОДА 500%</div>
+              <div class="starter-badge-discount"><img class="sm-icon" src="/static/webapp/icons/streak.svg" alt="" /> ВЫГОДА 500%</div>
               <div class="starter-badge-limit" id="starterPackLimitBadge">ТОЛЬКО 1 РАЗ НА АККАУНТ</div>
             </div>
 
             <div class="starter-pack-content">
               <div class="starter-pack-icon-title">
-                <span class="starter-pack-icon">🚀</span>
+                <span class="starter-pack-icon"><img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /></span>
                 <div>
                   <h3 class="starter-pack-title">Стартовый набор первокурсника</h3>
                   <p class="starter-pack-subtitle">Всё для максимального старта в кампусе по супер-цене</p>
@@ -1967,7 +1937,7 @@
               <!-- Perks Grid / Chips -->
               <div class="starter-perks-grid">
                 <div class="starter-perk-item">
-                  <span class="starter-perk-icon">🎓</span>
+                  <span class="starter-perk-icon"><img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
                   <div class="starter-perk-text">
                     <span class="starter-perk-val">+300 Зачётов</span>
                     <span class="starter-perk-sub">в 3 раза больше стандарта</span>
@@ -2003,7 +1973,7 @@
                   <span class="starter-new-price">99 ₽</span>
                 </div>
                 <button type="button" class="btn-buy-starter-pack" id="btnBuyStarterPack" data-code="starter_pack_99">
-                  <span>🚀 Забрать за 99 ₽</span>
+                  <span><img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /> Забрать за 99 ₽</span>
                 </button>
               </div>
             </div>
@@ -2074,7 +2044,7 @@
         <!-- 3. Gifts View (Подарки Telegram) -->
         <div id="shopViewGifts" class="shop-view-section" style="display:none;">
           <div class="shop-gifts-hero telegram-gifts-hero">
-            <div class="gifts-hero-badge">🎁 TELEGRAM ПОДАРКИ</div>
+            <div class="gifts-hero-badge"><img class="sm-icon" src="/static/webapp/icons/gift.svg" alt="" /> TELEGRAM ПОДАРКИ</div>
             <h3 class="gifts-hero-title">Коллекционные подарки Telegram</h3>
             <p class="gifts-hero-desc">
               Дари мишек, букеты, ракеты и короны друзьям и симпатиям. Подарки закрепляются в профиле и видны в чате!
@@ -2119,7 +2089,7 @@
               ⚡️ Ежедневные
             </button>
             <button type="button" class="quests-subtab-btn" id="btnSubtabPermanentQuests" data-target="permanent">
-              🏆 Постоянные
+              <img class="sm-icon" src="/static/webapp/icons/rating.svg" alt="" /> Постоянные
             </button>
           </div>
 
@@ -2132,7 +2102,7 @@
                 <div style="flex:1;">
                   <div class="streak-card-title-row">
                     <h3 class="streak-card-title">Ежедневная стипендия</h3>
-                    <span class="streak-flame-badge" id="streakFlameBadge">🔥 0 дн.</span>
+                    <span class="streak-flame-badge" id="streakFlameBadge"><img class="sm-icon" src="/static/webapp/icons/streak.svg" alt="" /> 0 дн.</span>
                     <button type="button" class="streak-freeze-pill empty" id="streakFreezePill" title="Защита серии от сгорания" aria-label="Заморозка серии">
                       <span class="freeze-icon">🧊</span>
                       <span id="streakFreezeText">0 заморозок</span>
@@ -2147,7 +2117,7 @@
 
               <!-- Big tactile claim button -->
               <button type="button" id="btnClaimDailyStreak" class="btn-claim-streak">
-                <span>🎁</span>
+                <span><img class="sm-icon" src="/static/webapp/icons/gift.svg" alt="" /></span>
                 <span id="btnClaimStreakText">Забрать стипендию</span>
               </button>
             </div>
@@ -2211,10 +2181,10 @@
             <!-- Header Banner for Permanent Quests / Achievements -->
             <div class="perm-quests-banner">
               <div class="perm-quests-banner-glow"></div>
-              <div class="perm-quests-banner-icon">🏆</div>
+              <div class="perm-quests-banner-icon"><img class="sm-icon" src="/static/webapp/icons/rating.svg" alt="" /></div>
               <div>
                 <h3 class="perm-quests-banner-title">Задания кампуса и Достижения</h3>
-                <p class="perm-quests-banner-sub">Постоянные вехи за развитие профиля, серии и друзей. Награды: зачёты 🎓 и эксклюзивные титулы в профиль!</p>
+                <p class="perm-quests-banner-sub">Постоянные вехи за развитие профиля, серии и друзей. Награды: зачёты <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /> и эксклюзивные титулы в профиль!</p>
               </div>
             </div>
 
@@ -2255,7 +2225,7 @@
           <!-- Category Filter Pills -->
           <div class="shop-filter-pills" id="shopInventoryFilters">
             <button type="button" class="shop-filter-pill active" data-filter="all">Все</button>
-            <button type="button" class="shop-filter-pill" data-filter="gifts">Подарки 🎁</button>
+            <button type="button" class="shop-filter-pill" data-filter="gifts">Подарки <img class="sm-icon" src="/static/webapp/icons/gift.svg" alt="" /></button>
             <button type="button" class="shop-filter-pill" data-filter="active">Активные</button>
             <button type="button" class="shop-filter-pill" data-filter="frames">Рамки профиля</button>
             <button type="button" class="shop-filter-pill" data-filter="boosts">Расходные бусты</button>
@@ -2323,7 +2293,7 @@
       </div>
       <div class="fortune-wheel-header">
         <div class="fortune-header-title-wrap">
-          <span class="fortune-badge">🏛 СТУДЕНЧЕСКИЙ ГРАНТ</span>
+          <span class="fortune-badge"><img class="sm-icon" src="/static/webapp/icons/university.svg" alt="" /> СТУДЕНЧЕСКИЙ ГРАНТ</span>
           <h2 class="fortune-modal-title">Зачётный грант кампуса</h2>
         </div>
         <button type="button" class="fortune-close-btn" id="closeFortuneWheelBtn" aria-label="Закрыть">✕</button>
@@ -2338,7 +2308,7 @@
           <div class="wheel-outer-ring">
             <canvas id="fortuneWheelCanvas" width="320" height="320" class="fortune-canvas"></canvas>
             <div class="wheel-center-cap" id="wheelCenterCapBtn" role="button" tabindex="0">
-              <span class="wheel-cap-icon">🎓</span>
+              <span class="wheel-cap-icon"><img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
               <span class="wheel-cap-label">КРУТИТЬ</span>
             </div>
           </div>
@@ -2353,7 +2323,7 @@
         <!-- Spin Action Buttons -->
         <div class="fortune-controls-row">
           <button type="button" class="fortune-spin-action-btn free-spin-btn" id="btnSpinWheelFree">
-            <span class="spin-btn-icon">🎁</span>
+            <span class="spin-btn-icon"><img class="sm-icon" src="/static/webapp/icons/gift.svg" alt="" /></span>
             <div class="spin-btn-col">
               <span class="spin-btn-main" id="spinFreeBtnText">Получить грант</span>
               <span class="spin-btn-sub" id="spinFreeCooldownSub">1 раз в 24 часа</span>
@@ -2362,14 +2332,14 @@
           <button type="button" class="fortune-spin-action-btn paid-spin-btn" id="btnSpinWheelPaid">
             <span class="spin-btn-icon">🎟️</span>
             <div class="spin-btn-col">
-              <span class="spin-btn-main" id="spinPaidBtnText">Доп. билет: 25 🎓</span>
-              <span class="spin-btn-sub" id="spinPaidSubText">Баланс: 0 🎓</span>
+              <span class="spin-btn-main" id="spinPaidBtnText">Доп. билет: 25 <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
+              <span class="spin-btn-sub" id="spinPaidSubText">Баланс: 0 <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
             </div>
           </button>
         </div>
 
         <!-- Sectors Legend (8 Prizes) -->
-        <div class="fortune-legend-heading">🏛 Призовой фонд грантов:</div>
+        <div class="fortune-legend-heading"><img class="sm-icon" src="/static/webapp/icons/university.svg" alt="" /> Призовой фонд грантов:</div>
         <div class="fortune-sectors-legend" id="fortuneSectorsLegend">
           <!-- Dynamically filled or static items -->
         </div>
@@ -2390,9 +2360,9 @@
       </div>
       <h3 class="fortune-win-title" id="fortuneWinTitle">Грант получен!</h3>
       <p class="fortune-win-desc" id="fortuneWinDesc">Награда успешно зачислена в ваш студенческий профиль.</p>
-      <div class="fortune-win-reward-pill" id="fortuneWinRewardPill">+35 🎓 Зачётов</div>
+      <div class="fortune-win-reward-pill" id="fortuneWinRewardPill">+35 <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /> Зачётов</div>
       <button type="button" class="btn-primary fortune-win-claim-btn" id="closeFortuneWinBtn">
-        Забрать в зачётку 🎓
+        Забрать в зачётку <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" />
       </button>
     </div>
   </div>
@@ -2406,7 +2376,7 @@
       </div>
       <div class="send-gift-header">
         <div class="gift-header-title-wrap">
-          <span class="gift-badge">🎁 ПОДАРОК TELEGRAM</span>
+          <span class="gift-badge"><img class="sm-icon" src="/static/webapp/icons/gift.svg" alt="" /> ПОДАРОК TELEGRAM</span>
           <h2 class="gift-modal-title">Отправить подарок</h2>
         </div>
         <button type="button" class="gift-close-btn" id="closeSendGiftBtn" aria-label="Закрыть">✕</button>
@@ -2458,8 +2428,8 @@
       <!-- Sticky Footer CTA (Always visible above keyboard & safe area) -->
       <div class="send-gift-footer" id="sendGiftFooter">
         <button type="button" class="btn-primary gift-send-btn" id="btnSubmitSendGift">
-          <span id="btnSubmitGiftIcon">🎁</span>
-          <span id="btnSubmitGiftText">Подарить за 50 🎓</span>
+          <span id="btnSubmitGiftIcon"><img class="sm-icon" src="/static/webapp/icons/gift.svg" alt="" /></span>
+          <span id="btnSubmitGiftText">Подарить за 50 <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
         </button>
       </div>
     </div>
@@ -2472,34 +2442,34 @@
         <div class="sheet-drag-handle"></div>
       </div>
       <div class="spend-confirm-body">
-        <div class="spend-confirm-icon-box" id="spendConfirmIcon">🎓</div>
+        <div class="spend-confirm-icon-box" id="spendConfirmIcon"><img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></div>
         <h3 class="spend-confirm-title" id="spendConfirmTitle">Подтверждение списания</h3>
         <p class="spend-confirm-desc" id="spendConfirmDesc">Вы собираетесь использовать зачёты</p>
 
         <div class="spend-confirm-calc-card" id="spendConfirmCalcCard">
           <div class="spend-calc-row">
             <span class="spend-calc-label">Списание:</span>
-            <span class="spend-calc-val cost" id="spendConfirmCost">-50 🎓</span>
+            <span class="spend-calc-val cost" id="spendConfirmCost">-50 <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
           </div>
           <div class="spend-calc-divider"></div>
           <div class="spend-calc-row">
             <span class="spend-calc-label">Текущий баланс:</span>
-            <span class="spend-calc-val" id="spendConfirmCurBalance">100 🎓</span>
+            <span class="spend-calc-val" id="spendConfirmCurBalance">100 <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
           </div>
           <div class="spend-calc-row">
             <span class="spend-calc-label">Останется:</span>
-            <span class="spend-calc-val remaining" id="spendConfirmRemaining">50 🎓</span>
+            <span class="spend-calc-val remaining" id="spendConfirmRemaining">50 <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
           </div>
         </div>
 
         <!-- Insufficient Credits Shortage & Recommended Tier Box -->
         <div class="spend-confirm-shortage-box" id="spendConfirmShortageBox" style="display:none;">
           <div class="shortage-badge-row">
-            <span class="shortage-badge">⚠️ Не хватает <b id="spendConfirmDeficit">0 🎓</b></span>
+            <span class="shortage-badge">⚠️ Не хватает <b id="spendConfirmDeficit">0 <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></b></span>
           </div>
           <div class="shortage-recommendation">
             Рекомендуем тариф <b id="spendConfirmPackTitle">«Шпаргалка»</b>
-            <span class="shortage-pack-details" id="spendConfirmPackDetails">(100 🎓 за 99 ₽)</span>
+            <span class="shortage-pack-details" id="spendConfirmPackDetails">(100 <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /> за 99 ₽)</span>
           </div>
         </div>
 
@@ -2521,7 +2491,7 @@
       </div>
       <div class="streak-hub-header">
         <div class="streak-hub-header-title-wrap">
-          <span class="streak-hub-header-icon">🔥</span>
+          <span class="streak-hub-header-icon"><img class="sm-icon" src="/static/webapp/icons/streak.svg" alt="" /></span>
           <h3 class="streak-hub-header-title">Огонь активности</h3>
         </div>
         <button type="button" class="sheet-close-btn" id="closeStreakHubBtn" aria-label="Закрыть">✕</button>
@@ -2532,7 +2502,7 @@
         <div class="streak-hero-card" id="streakHeroCard">
           <div class="streak-flame-halo" id="streakFlameHalo"></div>
           <div class="streak-hero-flame-animation">
-            <span class="streak-hero-emoji" id="streakHeroEmoji">🔥</span>
+            <span class="streak-hero-emoji" id="streakHeroEmoji"><img class="sm-icon" src="/static/webapp/icons/streak.svg" alt="" /></span>
           </div>
           <div class="streak-hero-days" id="streakHubDays">0</div>
           <div class="streak-hero-title" id="streakHubTitle">Серия дней</div>
@@ -2549,7 +2519,7 @@
             </div>
           </div>
           <button type="button" class="btn-streak-repair" id="btnRepairStreak">
-            🩹 Восстановить серию (25 🎓)
+            🩹 Восстановить серию (25 <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" />)
           </button>
         </div>
 
@@ -2588,7 +2558,7 @@
             <!-- 2 slot pills -->
           </div>
           <button type="button" class="btn-buy-freeze" id="btnBuyStreakFreeze">
-            + Пополнить справку (15 🎓)
+            + Пополнить справку (15 <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" />)
           </button>
         </div>
 
@@ -2612,13 +2582,13 @@
   <div class="streak-ignite-overlay" id="streakIgniteOverlay" style="display:none;">
     <div class="streak-ignite-card">
       <div class="streak-ignite-halo"></div>
-      <div class="streak-ignite-flame-burst">🔥</div>
+      <div class="streak-ignite-flame-burst"><img class="sm-icon" src="/static/webapp/icons/streak.svg" alt="" /></div>
       <h2 class="streak-ignite-title" id="streakIgniteTitle">Огонь зажжён!</h2>
       <div class="streak-ignite-count" id="streakIgniteCount">1 день подряд</div>
-      <div class="streak-ignite-reward" id="streakIgniteReward">+4 🎓 Стипендия зачислена</div>
+      <div class="streak-ignite-reward" id="streakIgniteReward">+4 <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /> Стипендия зачислена</div>
       <p class="streak-ignite-desc">Отличный темп! Приходи завтра, чтобы не дать пламени угаснуть.</p>
       <button type="button" class="btn-streak-ignite-close" id="closeStreakIgniteBtn">
-        Продолжить 🔥
+        Продолжить <img class="sm-icon" src="/static/webapp/icons/streak.svg" alt="" />
       </button>
     </div>
   </div>
@@ -2641,7 +2611,7 @@
 
         <div class="rating-points-list">
           <div class="rating-point-item">
-            <div class="rating-point-icon">🎓</div>
+            <div class="rating-point-icon"><img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></div>
             <div class="rating-point-details">
               <div class="rating-point-title">Студенческая почта</div>
               <div class="rating-point-desc">Подтверждение почты своего вуза</div>
@@ -2650,7 +2620,7 @@
           </div>
 
           <div class="rating-point-item">
-            <div class="rating-point-icon">🏆</div>
+            <div class="rating-point-icon"><img class="sm-icon" src="/static/webapp/icons/rating.svg" alt="" /></div>
             <div class="rating-point-details">
               <div class="rating-point-title">Хакатоны и кейс-чемпионаты</div>
               <div class="rating-point-desc">Победы и призовые места в соревнованиях</div>
@@ -2659,7 +2629,7 @@
           </div>
 
           <div class="rating-point-item">
-            <div class="rating-point-icon">💼</div>
+            <div class="rating-point-icon"><img class="sm-icon" src="/static/webapp/icons/career.svg" alt="" /></div>
             <div class="rating-point-details">
               <div class="rating-point-title">Опыт и стажировки</div>
               <div class="rating-point-desc">Опыт работы в профильных компаниях</div>
@@ -2668,7 +2638,7 @@
           </div>
 
           <div class="rating-point-item">
-            <div class="rating-point-icon">🤝</div>
+            <div class="rating-point-icon"><img class="sm-icon" src="/static/webapp/icons/matches.svg" alt="" /></div>
             <div class="rating-point-details">
               <div class="rating-point-title">Волонтёрство и студсовет</div>
               <div class="rating-point-desc">Активное участие в жизни университета</div>
@@ -2774,7 +2744,7 @@
               <div class="privacy-tile-radio"></div>
             </button>
             <button type="button" class="privacy-pill privacy-tile" data-val="matches">
-              <div class="privacy-tile-icon-wrap">❤️</div>
+              <div class="privacy-tile-icon-wrap"><img class="sm-icon" src="/static/webapp/icons/likes.svg" alt="" /></div>
               <div class="privacy-tile-content">
                 <span class="privacy-tile-title">Только мэтчам</span>
                 <span class="privacy-tile-sub">Только при взаимной симпатии</span>
@@ -2796,7 +2766,7 @@
         <div class="privacy-section">
           <div class="privacy-section-header">
             <div class="privacy-icon-halo chat-halo">
-              <span class="privacy-section-icon">💬</span>
+              <span class="privacy-section-icon"><img class="sm-icon" src="/static/webapp/icons/chat.svg" alt="" /></span>
             </div>
             <div class="privacy-section-title-wrap">
               <div class="privacy-section-title">Доступ к сообщениям</div>
@@ -2805,7 +2775,7 @@
           </div>
           <div class="privacy-tiles-group" id="messagePermissionPills">
             <button type="button" class="privacy-pill privacy-tile" data-val="matches">
-              <div class="privacy-tile-icon-wrap">💬</div>
+              <div class="privacy-tile-icon-wrap"><img class="sm-icon" src="/static/webapp/icons/chat.svg" alt="" /></div>
               <div class="privacy-tile-content">
                 <span class="privacy-tile-title">Все мэтчи</span>
                 <span class="privacy-tile-sub">Каждый, с кем совпала пара</span>
@@ -2813,7 +2783,7 @@
               <div class="privacy-tile-radio"></div>
             </button>
             <button type="button" class="privacy-pill privacy-tile" data-val="verified_only">
-              <div class="privacy-tile-icon-wrap">🎓</div>
+              <div class="privacy-tile-icon-wrap"><img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></div>
               <div class="privacy-tile-content">
                 <span class="privacy-tile-title">Только вериф.</span>
                 <span class="privacy-tile-sub">Студенты с подтверждением вуза</span>
@@ -2862,7 +2832,7 @@
           <div class="privacy-toggles-card">
             <div class="privacy-toggle-row">
               <div class="privacy-toggle-left">
-                <div class="privacy-toggle-icon-badge badge-employer">💼</div>
+                <div class="privacy-toggle-icon-badge badge-employer"><img class="sm-icon" src="/static/webapp/icons/career.svg" alt="" /></div>
                 <div class="privacy-toggle-info">
                   <span class="privacy-toggle-label">Доступ работодателям (HR)</span>
                   <span class="privacy-toggle-desc">Показывать анкету компаниям для стажировок</span>
@@ -2890,7 +2860,7 @@
 
             <div class="privacy-toggle-row">
               <div class="privacy-toggle-left">
-                <div class="privacy-toggle-icon-badge badge-course">🎓</div>
+                <div class="privacy-toggle-icon-badge badge-course"><img class="sm-icon" src="/static/webapp/icons/course.svg" alt="" /></div>
                 <div class="privacy-toggle-info">
                   <span class="privacy-toggle-label">Скрывать курс</span>
                   <span class="privacy-toggle-desc">Скрыть номер курса обучения из анкеты</span>
@@ -3057,14 +3027,14 @@
             </svg>
           </div>
           <h2 class="verification-hero-title">Академическая верификация</h2>
-          <p class="verification-hero-sub">Подтвердите обучение в университете, чтобы получить знак отличия 🎓 и максимальный приоритет в поиске</p>
+          <p class="verification-hero-sub">Подтвердите обучение в университете, чтобы получить знак отличия <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /> и максимальный приоритет в поиске</p>
         </div>
 
         <div class="verification-perks-list">
           <div class="verification-perk-item">
-            <div class="verification-perk-icon">🎓</div>
+            <div class="verification-perk-icon"><img class="sm-icon" src="/static/webapp/icons/verified.svg" alt="" /></div>
             <div class="verification-perk-info">
-              <span class="verification-perk-title">Знак отличия 🎓 в профиле</span>
+              <span class="verification-perk-title">Знак отличия <img class="sm-icon" src="/static/webapp/icons/verified.svg" alt="" /> в профиле</span>
               <span class="verification-perk-desc">Выделяет вас среди студентов и подтверждает подлинность вашей анкеты.</span>
             </div>
           </div>
@@ -3076,7 +3046,7 @@
             </div>
           </div>
           <div class="verification-perk-item">
-            <div class="verification-perk-icon">🎁</div>
+            <div class="verification-perk-icon"><img class="sm-icon" src="/static/webapp/icons/gift.svg" alt="" /></div>
             <div class="verification-perk-info">
               <span class="verification-perk-title">+50 зачётов на баланс</span>
               <span class="verification-perk-desc">Бонусные зачёты сразу поступят в ваш кампус-кошелек для магазина и подарков.</span>
@@ -3105,7 +3075,7 @@
 
       <div class="verification-sheet-footer">
         <button type="button" class="btn-primary verification-submit-btn" id="btnGoToBotVerification">
-          <span>Подтвердить в Telegram-боте 🚀</span>
+          <span>Подтвердить в Telegram-боте <img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /></span>
         </button>
       </div>
     </div>
@@ -3129,13 +3099,13 @@
         <label>Имя<input id="signupName" name="name" autocomplete="given-name" placeholder="Как тебя зовут?" minlength="2" maxlength="50" required></label>
         <div class="su-row">
           <label>Возраст<input id="signupAge" name="age" type="number" inputmode="numeric" min="18" max="60" placeholder="18–60" required></label>
-          <label>Курс<select id="signupYear" name="year" required>
+          <label><span><img class="sm-icon" src="/static/webapp/icons/course.svg" alt="" /> Курс</span><select id="signupYear" name="year" required>
             <option value="">Выбери</option>
             {% for year in range(1, 7) %}<option value="{{ year }}">{{ year }} курс</option>{% endfor %}
           </select></label>
         </div>
         {{ university_picker('signupUniversity', 'Можно пропустить', 'Пропустить выбор вуза') }}
-        <label>Факультет или направление<input id="signupMajor" name="major" placeholder="Например, биология" minlength="2" maxlength="100" required></label>
+        <label><span><img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /> Факультет или направление</span><input id="signupMajor" name="major" placeholder="Например, биология" minlength="2" maxlength="100" required></label>
       </fieldset>
       <fieldset id="signupFinish" hidden>
         <p class="su-copy" id="signupSummary"></p>
@@ -3283,14 +3253,14 @@
     <div class="match-modal-content vacancy-match-modal-content">
       <div class="match-avatars-pair">
         <img src="/static/webapp/assets/default_avatar.jpg" class="pair-avatar" id="vacMatchMyAvatar" alt="You" />
-        <img src="/static/webapp/assets/icon_career.svg" class="pair-avatar" id="vacMatchPartnerAvatar" alt="Partner" />
-        <div class="pair-heart" style="background:linear-gradient(135deg,#2563EB,#1D4ED8);">💼</div>
+        <img src="/static/webapp/icons/career.svg" class="pair-avatar" id="vacMatchPartnerAvatar" alt="Partner" />
+        <div class="pair-heart" style="background:linear-gradient(135deg,#2563EB,#1D4ED8);"><img class="sm-icon" src="/static/webapp/icons/career.svg" alt="" /></div>
       </div>
       <h2 class="match-title" id="vacMatchTitle">Взаимный мэтч по вакансии!</h2>
       <p class="match-desc" id="vacMatchDesc">Теперь вы можете обсудить детали в чате и открыть контакты Telegram.</p>
       <div class="match-modal-buttons">
         <button type="button" class="btn-primary" id="vacancyMatchChatBtn" style="background:linear-gradient(135deg,#2563EB,#1D4ED8);">
-          💬 Открыть чат
+          <img class="sm-icon" src="/static/webapp/icons/chat.svg" alt="" /> Открыть чат
         </button>
         <button type="button" class="btn-secondary" id="vacancyMatchCloseBtn">
           Продолжить
@@ -3383,7 +3353,7 @@
           🎟 Привязать по инвайту
         </button>
         <button type="button" class="btn-primary" id="hrLinkRegisterSubmitBtn" style="display:none;background:linear-gradient(135deg,#2563EB,#1D4ED8);">
-          🚀 Отправить заявку на модерацию
+          <img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /> Отправить заявку на модерацию
         </button>
       </div>
     </div>
@@ -3393,7 +3363,7 @@
   <div class="modal-overlay" id="hrVacancyFormModal" style="display: none;">
     <div class="modal-card hr-vacancy-form-card">
       <div class="modal-header">
-        <h3 class="modal-title" id="hrVacFormModalTitle">💼 Новая вакансия</h3>
+        <h3 class="modal-title" id="hrVacFormModalTitle"><img class="sm-icon" src="/static/webapp/icons/career.svg" alt="" /> Новая вакансия</h3>
         <button type="button" class="modal-close" id="closeHrVacFormModalBtn">✕</button>
       </div>
       <div class="modal-body">
@@ -3500,7 +3470,7 @@
         </div>
       </div>
       <div class="modal-footer" style="display:flex;gap:8px;">
-        <button type="button" class="btn-primary" id="hrVacFormSubmitBtn" style="flex:1;background:linear-gradient(135deg,#2563EB,#1D4ED8);">🚀 Опубликовать</button>
+        <button type="button" class="btn-primary" id="hrVacFormSubmitBtn" style="flex:1;background:linear-gradient(135deg,#2563EB,#1D4ED8);"><img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /> Опубликовать</button>
         <button type="button" class="btn-secondary" id="hrVacFormDraftBtn">Черновик</button>
       </div>
     </div>

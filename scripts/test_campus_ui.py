@@ -32,6 +32,8 @@ async def mini_app(filters=None, **profile):
             return await req.fulfill(status=204)
         if url.path == "/app":
             return await req.fulfill(content_type="text/html", body=html)
+        if url.path.startswith("/static/webapp/icons/") and Path(url.path).suffix == ".svg":
+            return await req.fulfill(path=web / "static/webapp/icons" / Path(url.path).name)
         if url.path in {"/static/webapp/webapp.js", "/static/webapp/webapp.css",
                         "/static/webapp/assets/mascot_hero_3d.jpg"}:
             return await req.fulfill(path=web / url.path.lstrip("/"))
@@ -393,3 +395,30 @@ async def test_fast_course_change_never_keeps_stale_card_after_rate_limit():
                 assert not await page.locator('#cardDeck [data-user-id="1"]').count()
             await page.locator(f'#cardDeck [data-user-id="{year}"]').wait_for(timeout=3600)
         assert calls == 3
+
+
+@pytest.mark.parametrize("width, theme", [(320, "dark"), (390, "light")])
+async def test_campus_icons(width, theme):
+    async with mini_app(is_verified=True) as (page, _, _):
+        await page.set_viewport_size({"width": width, "height": 844})
+        await page.evaluate("theme => document.documentElement.dataset.theme = theme", theme)
+        for selector in (".profile-manage-btn", ".brand-header-full-logo", ".header-mode-toggle", ".header-actions"):
+            assert await page.locator(selector).evaluate_all(
+                "els => els.every(el => el.getBoundingClientRect().left >= 0 && el.getBoundingClientRect().right <= innerWidth)"
+            ), selector
+        tabs = page.locator(".nav-tab-btn img")
+        assert await tabs.count() == 4
+        assert await tabs.evaluate_all("items => items.map(i => i.src.split('/').pop())") == [
+            "feed.svg", "likes.svg", "matches.svg", "profile.svg"
+        ]
+        await page.locator('#btnMyFiltersTop').click()
+        await page.locator('#filterUniversity').wait_for()
+        assert await page.locator('#filtersModal img[src*="/icons/"]').count() >= 4
+        await page.locator('#closeFiltersBtn').click()
+        await page.locator('.nav-tab-btn[data-tab="explore"]').click()
+        icons = page.locator('img[src*="/webapp/icons/"]')
+        await icons.evaluate_all("els => Promise.all(els.map(i => i.decode()))")
+        assert await icons.evaluate_all("els => new Set(els.map(i => i.src)).size") == 16
+        assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        await page.locator('#openFiltersBtn').click()
+        await page.locator('#filterMajor').wait_for()

@@ -16934,3 +16934,58 @@ body.hr-mode .hr-role-switcher-btn {
   cursor: pointer;
   margin-top: 4px;
 }
+
+/* StudMatch Campus icons — keep tap targets on the controls, not on the artwork. */
+.sm-icon, .nav-svg-icon, .mode-pill-icon, .hall-header-trophy-img {
+  object-fit: contain;
+  flex: none;
+  pointer-events: none;
+  user-select: none;
+}
+.sm-icon {
+  display: inline-block;
+  width: 1.28em;
+  height: 1.28em;
+  vertical-align: -0.29em;
+}
+.nav-tab-btn .nav-svg-icon { width: 26px; height: 26px; }
+.nav-tab-btn:not(.active) .nav-svg-icon { opacity: .8; }
+.header-mode-toggle .mode-pill-icon { width: 19px; height: 19px; border-radius: 0; }
+.header-actions .sm-icon { width: 22px; height: 22px; }
+.header-actions .hall-header-trophy-img { width: 28px; height: 28px; }
+.campus-filter-shortcut .sm-icon { width: 31px; height: 31px; }
+.career-search-box .sm-icon, .career-filter-btn .sm-icon { width: 21px; height: 21px; }
+.story-premium-badge .sm-icon { width: 16px; height: 16px; }
+.action-btn.like .sm-icon { width: 65%; height: 65%; }
+.action-btn.like:has(.sm-icon) { background: #fff1f5; }
+.action-btn.like.career-like:has(.sm-icon) { background: #fff3d4; }
+.chat-gift-btn .sm-icon { width: 25px; height: 25px; }
+#profileModeStat .sm-icon { width: 25px; height: 25px; }
+[data-theme="dark"] :is(.sm-icon, .nav-svg-icon, .mode-pill-icon, .hall-header-trophy-img) {
+  filter: drop-shadow(0 0 1px rgba(255,255,255,.55));
+}
+@media (max-width: 360px) {
+  .header-mode-toggle .mode-pill-icon { width: 16px; height: 16px; }
+  .header-actions .sm-icon { width: 19px; height: 19px; }
+}
+
+.app-header .brand-header-full-logo { max-width: 100%; min-width: 0; object-position: left center; }
+[data-theme="dark"] .brand-header-full-logo { filter: brightness(0) invert(1); }
+.nav-tab-btn.active { background: #ede9ff; box-shadow: inset 0 0 0 1px #ded7ff; }
+.nav-tab-btn.active .nav-label { color: #4936aa; }
+.profile-verification-icon-wrap .sm-icon { width: 26px; height: 26px; }
+@media (max-width: 480px) {
+  .profile-manage-actions { padding: 0 8px; gap: 6px; }
+  .profile-manage-actions .profile-manage-btn {
+    min-width: 0; flex-direction: column; font-size: clamp(11px, 3.2vw, 13px);
+    padding: 0 2px; gap: 2px; line-height: 1.15; border-radius: 17px;
+  }
+  .profile-manage-actions .profile-manage-btn span { height: 20px; }
+  .header-mode-toggle .mode-pill-btn { padding-inline: 6px; }
+}
+@media (max-width: 375px) {
+  .header-mode-toggle .mode-pill-btn.active span { display: none; }
+}
+@media (max-width: 445px) {
+  .app-header:has(#headerStreakBtn:not([style*="display: none"]), #hrRoleSwitcherBtn:not([style*="display: none"])) .mode-pill-btn.active span { display: none; }
+}

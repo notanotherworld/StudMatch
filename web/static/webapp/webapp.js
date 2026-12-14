@@ -6,6 +6,27 @@
  */
 
 (function () {
+  // Only fixed interface assets; messages, account names and gift artwork stay untouched.
+  const campusIcons = new Map();
+  function uiIcon(name) {
+    if (!campusIcons.has(name)) {
+      const image = new Image();
+      image.className = "sm-icon";
+      image.alt = name === "verified" ? "Вуз подтверждён" : "";
+      image.src = `/static/webapp/icons/${name}.svg`;
+      campusIcons.set(name, image);
+    }
+    return campusIcons.get(name).cloneNode();
+  }
+
+  function modeIcon(mode) {
+    return uiIcon(mode === "career" ? "career" : mode === "projects" ? "projects" : "likes");
+  }
+
+  function modeName(mode) {
+    return mode === "career" ? "Карьера" : mode === "projects" ? "Проекты" : "Знакомства";
+  }
+
   const tg = window.Telegram?.WebApp;
 
   function syncViewportHeight() {
@@ -938,7 +959,7 @@
 
     const badge = s.is_premium
       ? `<div class="story-premium-badge" title="Премиум">💎</div>`
-      : (s.is_verified ? `<div class="story-premium-badge" style="background:#4834d4;" title="Студент">🎓</div>` : "");
+      : (s.is_verified ? `<div class="story-premium-badge" style="background:#4834d4;" title="Студент"><img class="sm-icon" src="/static/webapp/icons/verified.svg" alt="Вуз подтверждён" /></div>` : "");
 
     return `
       <div class="story-item" data-user-id="${s.user_id}">
@@ -1713,18 +1734,9 @@
     }
 
     // Мгновенное обновление текста и иконки режима в профиле
-    const modeLabel = document.getElementById("profileModeLabel");
-    if (modeLabel) {
-      if (targetMode === "career") modeLabel.textContent = "💼 Карьера";
-      else if (targetMode === "projects") modeLabel.textContent = "💡 Проекты";
-      else modeLabel.textContent = "💘 Знакомства";
-    }
-    const modeStat = document.getElementById("profileModeStat");
-    if (modeStat) {
-      if (targetMode === "career") modeStat.textContent = "💼";
-      else if (targetMode === "projects") modeStat.textContent = "💡";
-      else modeStat.textContent = "💘";
-    }
+    document.getElementById("profileModeLabel")?.replaceChildren(modeIcon(targetMode), " " + modeName(targetMode));
+    document.getElementById("profileModeStat")?.replaceChildren(modeIcon(targetMode));
+
 
     if (syncServer) {
       try {
@@ -1972,7 +1984,7 @@
       card.classList.add("career-card-swipe");
     }
 
-    const verifiedBadge = profile.is_verified ? '<span class="card-badge verified">🎓 ВУЗ</span>' : "";
+    const verifiedBadge = profile.is_verified ? '<span class="card-badge verified"><img class="sm-icon" src="/static/webapp/icons/verified.svg" alt="Вуз подтверждён" /> ВУЗ</span>' : "";
     const premiumBadge = profile.is_premium ? '<span class="card-badge premium">💎 VIP</span>' : "";
     const frameCode = profile.equipped_frame;
     let frameBadgeHtml = "";
@@ -1981,17 +1993,17 @@
       frameBadgeHtml = '<span class="card-badge frame-gold-badge">👑 Отличник</span>';
     } else if (frameCode === "frame_headman") {
       card.classList.add("frame-headman");
-      frameBadgeHtml = '<span class="card-badge frame-headman-badge">🎓 Староста</span>';
+      frameBadgeHtml = '<span class="card-badge frame-headman-badge"><img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /> Староста</span>';
     } else if (frameCode === "frame_neon") {
       card.classList.add("frame-neon");
       frameBadgeHtml = '<span class="card-badge frame-neon-badge">⚡ Неон</span>';
     } else if (frameCode === "frame_fire") {
       card.classList.add("frame-fire");
-      frameBadgeHtml = '<span class="card-badge frame-fire-badge">🔥 Пламя</span>';
+      frameBadgeHtml = '<span class="card-badge frame-fire-badge"><img class="sm-icon" src="/static/webapp/icons/streak.svg" alt="" /> Пламя</span>';
     }
 
     const streakBadgeHtml = (profile.is_streak_society || (profile.streak_days && profile.streak_days >= 7))
-      ? `<span class="card-badge streak-society-badge" title="Клуб ударников: серия ${profile.streak_days} дн.">🔥 ${profile.streak_days} дн.</span>`
+      ? `<span class="card-badge streak-society-badge" title="Клуб ударников: серия ${profile.streak_days} дн."><img class="sm-icon" src="/static/webapp/icons/streak.svg" alt="" /> ${profile.streak_days} дн.</span>`
       : "";
     const yearStr = profile.year ? `${profile.year} курс` : "";
     const univStr = profile.university_short || profile.university || "";
@@ -2016,7 +2028,7 @@
       careerSub = `
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:4px 0;">
           ${profile.career_work_format ? `<span class="career-badge-format">🟢 ${escapeHtml(profile.career_work_format)}</span>` : ""}
-          ${profile.major ? `<span style="font-size:12px;font-weight:700;color:#93C5FD;">💼 ${escapeHtml(profile.major)}</span>` : ""}
+          ${profile.major ? `<span style="font-size:12px;font-weight:700;color:#93C5FD;"><img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /> ${escapeHtml(profile.major)}</span>` : ""}
         </div>
       `;
       if (profile.career_custom_skills) {
@@ -2038,7 +2050,7 @@
         `;
       }
     } else if (profile.career_skills && profile.career_skills.length > 0) {
-      careerSub = `<div class="card-subtext" style="color:#A8A5FF;">💼 Карьерная анкета</div>`;
+      careerSub = `<div class="card-subtext" style="color:#A8A5FF;"><img class="sm-icon" src="/static/webapp/icons/career.svg" alt="" /> Карьерная анкета</div>`;
     }
 
     const photosMeta = profile.photos_meta || photos.map((p, i) => ({ url: p, is_private: false, index: i }));
@@ -2069,7 +2081,7 @@
           ${frameBadgeHtml}
         </div>
         <div class="card-rating-badge">
-          ⭐ <span>${profile.rating_score || 0}</span>
+          <img class="sm-icon" src="/static/webapp/icons/rating.svg" alt="" /> <span>${profile.rating_score || 0}</span>
         </div>
       </div>
 
@@ -2081,7 +2093,7 @@
         </div>
         ${careerSub}
         <div class="card-subtext">
-          ${[univStr && `🏛 ${escapeHtml(univStr)}`, yearStr].filter(Boolean).join(" • ")}
+          ${[univStr && `<img class="sm-icon" src="/static/webapp/icons/university.svg" alt="" /> ${escapeHtml(univStr)}`, yearStr].filter(Boolean).join(" • ")}
         </div>
         ${careerSkillsHtml || tagsHtml ? `<div class="card-tags">${careerSkillsHtml || tagsHtml}</div>` : ""}
         ${(profile.career_goal || profile.goal) ? `<p class="card-bio">${escapeHtml(profile.career_goal || profile.goal)}</p>` : ""}
@@ -2108,13 +2120,7 @@
             </svg>
           </button>
           <button class="action-btn like ${isCareer ? 'career-like' : ''}" data-action="like" title="${isCareer ? 'Предложить проект' : 'Нравится'} [→]" aria-label="Лайк">
-            ${isCareer 
-              ? `<svg class="action-btn-icon" width="22" height="22" viewBox="0 0 24 24" fill="white">
-                   <path d="M20 6h-4V4c0-1.11-.89-2-2-2h-4c-1.11 0-2 .89-2 2v2H4c-1.11 0-1.99.89-1.99 2L2 19c0 1.11.89 2 2 2h16c1.11 0 2-.89 2-2V8c0-1.11-.89-2-2-2zm-6 0h-4V4h4v2z"/>
-                 </svg>`
-              : `<svg class="action-btn-icon" width="24" height="24" viewBox="0 0 24 24" fill="white">
-                   <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/>
-                 </svg>`}
+            ${uiIcon(isCareer ? "career" : "likes").outerHTML}
           </button>
         </div>
       </div>
@@ -3582,7 +3588,7 @@
       careerHtml = `
         <div class="profile-card-section">
           <div class="profile-section-title-row">
-            <h4 class="profile-section-title">💼 Карьера и навыки</h4>
+            <h4 class="profile-section-title"><img class="sm-icon" src="/static/webapp/icons/career.svg" alt="" /> Карьера и навыки</h4>
           </div>
           <div class="profile-career-box">
             ${profile.career_work_format ? `<div class="profile-career-item"><b>Формат:</b> ${escapeHtml(profile.career_work_format)}</div>` : ""}
@@ -3600,7 +3606,7 @@
       projectHtml = `
         <div class="profile-card-section">
           <div class="profile-section-title-row">
-            <h4 class="profile-section-title">💡 Проекты и стартапы</h4>
+            <h4 class="profile-section-title"><img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /> Проекты и стартапы</h4>
           </div>
           <div class="profile-career-box" style="background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.2);">
             ${profile.project_role ? `<div class="profile-career-item"><b>Роль в проектах:</b> ${escapeHtml(profile.project_role)}</div>` : ""}
@@ -3662,7 +3668,7 @@
       actionButtonsHtml = `
         <div style="display:flex;flex-direction:column;gap:10px;">
           <div style="background:rgba(108,92,231,0.08);color:var(--primary, #6C5CE7);padding:12px 16px;border-radius:14px;font-size:13.5px;font-weight:700;text-align:center;">
-            👤 Это ваш профиль
+            <img class="sm-icon" src="/static/webapp/icons/profile.svg" alt="" /> Это ваш профиль
           </div>
           <button type="button" class="btn-primary" id="btnEditMyProfileFromDetails" style="width:100%;padding:14px;font-weight:700;border-radius:14px;">
             ⚙️ Редактировать анкету
@@ -3698,7 +3704,7 @@
             ✕ Пропустить
           </button>
           <button type="button" class="btn-sheet-like-accept" id="btnSheetAcceptLike">
-            ❤️ Взаимно
+            <img class="sm-icon" src="/static/webapp/icons/likes.svg" alt="" /> Взаимно
           </button>
         </div>
       `;
@@ -3720,7 +3726,7 @@
     if (!isMe) {
       additionalActionsHtml += `
         <button type="button" class="btn-send-gift" id="sheetSendGiftBtn" data-recipient-id="${targetUserId}">
-          <span class="btn-gift-icon">🎁</span>
+          <span class="btn-gift-icon"><img class="sm-icon" src="/static/webapp/icons/gift.svg" alt="" /></span>
           <span>Отправить подарок</span>
         </button>
         <button type="button" class="btn-send-rating" id="sheetSendRatingBtn" data-alias-btn="matchSendRatingBtn">
@@ -3742,7 +3748,7 @@
               ${profile.is_premium ? "💎 Снять Премиум" : "👑 Выдать Премиум (1 год)"}
             </button>
             <button class="btn-secondary" id="sheetAdminVerifyBtn" style="font-size:12px;padding:8px 12px;">
-              🎓 ${profile.is_verified ? "Снять статус" : "Верифицировать"}
+              <img class="sm-icon" src="/static/webapp/icons/verified.svg" alt="" /> ${profile.is_verified ? "Снять статус" : "Верифицировать"}
             </button>
           </div>
         </div>
@@ -3811,8 +3817,8 @@
             <div class="profile-header-left">
               <h2 class="profile-name-title">
                 ${escapeHtml(profile.name || "Студент")}${profile.age ? `, ${profile.age}` : ""}
-                ${profile.is_verified ? "🎓" : ""} ${profile.is_premium ? "💎" : ""}
-                <span class="sheet-rating-badge match-rating-badge" id="sheetRatingBadge" data-alias-badge="matchRatingBadge">⭐ <span id="sheetRatingVal">${profile.rating_score || 0}</span></span>
+                ${profile.is_verified ? uiIcon("verified").outerHTML : ""} ${profile.is_premium ? "💎" : ""}
+                <span class="sheet-rating-badge match-rating-badge" id="sheetRatingBadge" data-alias-badge="matchRatingBadge"><img class="sm-icon" src="/static/webapp/icons/rating.svg" alt="" /> <span id="sheetRatingVal">${profile.rating_score || 0}</span></span>
               </h2>
               <p class="profile-role-subtitle">${escapeHtml(subtitleText)}</p>
               ${onlineStatusHtml}
@@ -3894,7 +3900,7 @@
           <div class="profile-card-section profile-gifts-section" id="sheetProfileGiftsSection">
             <div class="profile-gifts-header">
               <div class="profile-gifts-title">
-                <span>🎁</span> Витрина подарков
+                <span><img class="sm-icon" src="/static/webapp/icons/gift.svg" alt="" /></span> Витрина подарков
               </div>
               <span class="profile-gifts-count" id="sheetGiftsCount">0</span>
             </div>
@@ -4083,7 +4089,7 @@
         profile.is_verified = !profile.is_verified;
         const btn = document.getElementById("sheetAdminVerifyBtn");
         if (btn) {
-          btn.innerHTML = `🎓 ${profile.is_verified ? "Снять статус" : "Верифицировать"}`;
+          btn.innerHTML = `<img class="sm-icon" src="/static/webapp/icons/verified.svg" alt="" /> ${profile.is_verified ? "Снять статус" : "Верифицировать"}`;
         }
         await loadStories();
       });
@@ -5177,7 +5183,7 @@
     const isHr = role === "hr";
     const avatarUrl = isHr
       ? (safeUrl(m.candidate_avatar) || DEFAULT_FALLBACK_AVATAR)
-      : (safeUrl(m.company_logo_url) || "/static/webapp/assets/icon_career.svg");
+      : (safeUrl(m.company_logo_url) || "/static/webapp/icons/career.svg");
     const titleName = isHr ? (m.candidate_name || "Кандидат") : (m.company_name || "Компания");
     const unreadBadge = m.unread_count > 0 ? `<div class="match-unread-badge">${m.unread_count}</div>` : "";
 
@@ -5194,7 +5200,7 @@
 
     const statusBadge = m.is_tg_unlocked
       ? `<span class="match-status-pill unlocked">✈️ TG</span>`
-      : `<span class="match-status-pill chat">💬 Чат</span>`;
+      : `<span class="match-status-pill chat"><img class="sm-icon" src="/static/webapp/icons/chat.svg" alt="" /> Чат</span>`;
 
     const closedBadge = m.is_vacancy_closed
       ? `<span class="match-closed-pill">Вакансия закрыта</span>`
@@ -5228,7 +5234,7 @@
             ${statusBadge}
           </div>
           <div class="match-vacancy-subtitle">
-            <span>💼 ${escapeHtml(m.vacancy_title || "Вакансия")}</span>
+            <span><img class="sm-icon" src="/static/webapp/icons/career.svg" alt="" /> ${escapeHtml(m.vacancy_title || "Вакансия")}</span>
             ${closedBadge}
             ${stagePill}
           </div>
@@ -5308,7 +5314,7 @@
       const regularHtml = regMatches
         .map((m) => {
           const photoUrl = m.photo_url || "/static/webapp/assets/default_avatar.jpg";
-          const verified = m.is_verified ? " 🎓" : "";
+          const verified = m.is_verified ? uiIcon("verified").outerHTML : "";
           const prem = m.is_premium ? " 💎" : "";
           const frameClass = getFrameMeta(m.equipped_frame).cls;
           const unreadBadge = m.unread_count > 0 ? `<div class="match-unread-badge">${m.unread_count}</div>` : "";
@@ -5337,7 +5343,7 @@
 
           const statusBadge = m.is_tg_unlocked
             ? `<span class="match-status-pill unlocked">✈️ TG</span>`
-            : `<span class="match-status-pill chat">💬 Чат</span>`;
+            : `<span class="match-status-pill chat"><img class="sm-icon" src="/static/webapp/icons/chat.svg" alt="" /> Чат</span>`;
 
           const projectPill = m.project_title
             ? `<div class="match-proj-badge" style="font-size:11.5px;color:var(--accent-projects,#eab308);font-weight:600;margin-top:2px;display:flex;align-items:center;gap:4px;">💡 ${escapeHtml(m.project_title)}</div>`
@@ -5366,14 +5372,14 @@
 
       const vacSectionHtml = vacMatches.length > 0
         ? `
-          <div class="matches-section-header">💼 Отклики и вакансии (${vacMatches.length})</div>
+          <div class="matches-section-header"><img class="sm-icon" src="/static/webapp/icons/career.svg" alt="" /> Отклики и вакансии (${vacMatches.length})</div>
           ${vacMatches.map((m) => renderVacancyMatchCardHtml(m, "candidate")).join("")}
         `
         : "";
 
       const regSectionHtml = regMatches.length > 0
         ? `
-          ${vacMatches.length > 0 ? `<div class="matches-section-header">💬 Личные чаты (${regMatches.length})</div>` : ""}
+          ${vacMatches.length > 0 ? `<div class="matches-section-header"><img class="sm-icon" src="/static/webapp/icons/chat.svg" alt="" /> Личные чаты (${regMatches.length})</div>` : ""}
           ${regularHtml}
         `
         : "";
@@ -5463,7 +5469,7 @@
     if (chatActionViewProfile) {
       chatActionViewProfile.style.display = "";
       const span = chatActionViewProfile.querySelector("span");
-      if (span) span.textContent = "👤 Открыть анкету";
+      if (span) span.replaceChildren(uiIcon("profile"), " Открыть анкету");
     }
     if (chatActionReport) chatActionReport.style.display = "";
 
@@ -5632,7 +5638,7 @@
       name: isHr ? (m.candidate_name || "Кандидат") : (m.company_name || "Компания"),
       photo_url: isHr
         ? (safeUrl(m.candidate_avatar) || DEFAULT_FALLBACK_AVATAR)
-        : (safeUrl(m.company_logo_url) || "/static/webapp/assets/icon_career.svg"),
+        : (safeUrl(m.company_logo_url) || "/static/webapp/icons/career.svg"),
       tg_username: m.partner_tg_username,
       university: m.candidate_university,
       year: m.candidate_year,
@@ -5652,7 +5658,7 @@
       chatActionViewProfile.style.display = "";
       const span = chatActionViewProfile.querySelector("span");
       if (span) {
-        span.textContent = resolvedRole === "hr" ? "👤 Открыть анкету" : "💼 О вакансии";
+        span.replaceChildren(resolvedRole === "hr" ? uiIcon("profile") : uiIcon("career"), resolvedRole === "hr" ? " Открыть анкету" : " О вакансии");
       }
     }
     if (chatActionReport) {
@@ -5968,7 +5974,7 @@
           <div class="chat-empty-dialog-state">
             <div class="chat-empty-avatar-wrap">
               <img src="${escapeHtml(pAvatar)}" class="chat-empty-avatar" alt="${escapeHtml(pName)}" onerror="this.onerror=null;this.src='${DEFAULT_FALLBACK_AVATAR}';" />
-              <span class="chat-empty-sparkle">💼</span>
+              <span class="chat-empty-sparkle"><img class="sm-icon" src="/static/webapp/icons/career.svg" alt="" /></span>
             </div>
             <h4 class="chat-empty-title">Мэтч по вакансии «${escapeHtml(vacTitle)}»</h4>
             <p class="chat-empty-subtitle">Начните диалог с ${escapeHtml(pName)} и договоритесь о следующих шагах.</p>
@@ -5990,11 +5996,11 @@
             <span class="chat-empty-sparkle">✨</span>
           </div>
           <h4 class="chat-empty-title">У вас взаимная пара с ${escapeHtml(pName)}!</h4>
-          <p class="chat-empty-subtitle">${campusContext ? `🏛 ${escapeHtml(campusContext)}` : 'Отправьте первое сообщение или студенческий айсбрейкер:'}</p>
+          <p class="chat-empty-subtitle">${campusContext ? `<img class="sm-icon" src="/static/webapp/icons/university.svg" alt="" /> ${escapeHtml(campusContext)}` : 'Отправьте первое сообщение или студенческий айсбрейкер:'}</p>
 
           <div class="chat-empty-icebreakers">
             <button type="button" class="chat-icebreaker-pill" data-msg="Привет! С какого ты факультета? 🎓">
-              🎓 С какого ты факультета?
+              <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /> С какого ты факультета?
             </button>
             <button type="button" class="chat-icebreaker-pill" data-msg="Привет! Какой твой любимый кофе на парах? ☕">
               ☕ Любимый кофе на парах?
@@ -6008,7 +6014,7 @@
           </div>
 
           <button type="button" class="chat-empty-gift-cta" id="chatEmptySendGiftCta">
-            <span>🎁 Отправить студенческий подарок</span>
+            <span><img class="sm-icon" src="/static/webapp/icons/gift.svg" alt="" /> Отправить студенческий подарок</span>
           </button>
         </div>
       `;
@@ -6101,7 +6107,7 @@
                 <div class="chat-gift-sender">${senderText}</div>
               </div>
             </div>
-            ${note ? `<div class="chat-gift-note">💬 «${escapeHtml(note)}»</div>` : ""}
+            ${note ? `<div class="chat-gift-note"><img class="sm-icon" src="/static/webapp/icons/chat.svg" alt="" /> «${escapeHtml(note)}»</div>` : ""}
             <div class="chat-bubble-footer" style="margin-top:6px;">
               <span class="chat-bubble-time">${escapeHtml(timeStr)}</span>
               ${isMine ? `<span class="chat-read-status">${checkmarks}</span>` : ""}
@@ -6593,7 +6599,7 @@
               <p class="profile-role-subtitle">${escapeHtml(subtitleText)}</p>
               <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">
                 <span class="match-stage-pill">${escapeHtml(stageLabel)}</span>
-                <span class="vacancy-skill-chip" style="color:var(--text-main);">💼 ${escapeHtml(vacTitle)}</span>
+                <span class="vacancy-skill-chip" style="color:var(--text-main);"><img class="sm-icon" src="/static/webapp/icons/career.svg" alt="" /> ${escapeHtml(vacTitle)}</span>
               </div>
             </div>
           </div>
@@ -6601,7 +6607,7 @@
           ${(skills.length > 0 || careerWorkFormat || careerGoal || portfolioUrl) ? `
             <div class="profile-card-section">
               <div class="profile-section-title-row">
-                <h4 class="profile-section-title">💼 Карьерный профиль</h4>
+                <h4 class="profile-section-title"><img class="sm-icon" src="/static/webapp/icons/career.svg" alt="" /> Карьерный профиль</h4>
               </div>
               <div class="profile-career-box">
                 ${careerWorkFormat ? `<div class="profile-career-item"><b>Формат:</b> ${escapeHtml(careerWorkFormat)}</div>` : ""}
@@ -6674,7 +6680,7 @@
     const body = document.getElementById("vacancyDetailsBody");
     if (!modal || !body) return;
 
-    const logoUrl = safeUrl(matchData.company_logo_url, true) || "/static/webapp/assets/icon_career.svg";
+    const logoUrl = safeUrl(matchData.company_logo_url, true) || "/static/webapp/icons/career.svg";
     const companyName = matchData.company_name || "Компания";
     const vacTitle = matchData.vacancy_title || "Вакансия";
     const isUnlocked = matchData.is_tg_unlocked === true;
@@ -6684,7 +6690,7 @@
 
     body.innerHTML = `
       <div class="vac-detail-hero">
-        <img src="${escapeHtml(logoUrl)}" class="vac-detail-logo" alt="${escapeHtml(companyName)}" onerror="this.onerror=null;this.src='/static/webapp/assets/icon_career.svg';" />
+        <img src="${escapeHtml(logoUrl)}" class="vac-detail-logo" alt="${escapeHtml(companyName)}" onerror="this.onerror=null;this.src='/static/webapp/icons/career.svg';" />
         <div style="min-width:0;flex:1;">
           <h3 style="margin:0;font-size:18px;font-weight:800;color:var(--text-main);">${escapeHtml(vacTitle)}</h3>
           <div style="font-size:13px;font-weight:700;color:#2563EB;margin-top:2px;">${escapeHtml(companyName)}</div>
@@ -7365,7 +7371,7 @@
           <div class="likes-empty-actions-grid">
             <div class="likes-empty-card-btn" id="likesEmptyBoostBtn">
               <div class="likes-empty-card-left">
-                <span class="likes-empty-card-icon">🚀</span>
+                <span class="likes-empty-card-icon"><img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /></span>
                 <div>
                   <div class="likes-empty-card-title">Поднять анкету в топ</div>
                   <div class="likes-empty-card-sub">Покажите свой профиль сотням студентов</div>
@@ -7387,7 +7393,7 @@
 
             <div class="likes-empty-card-btn" id="likesEmptyExploreBtn">
               <div class="likes-empty-card-left">
-                <span class="likes-empty-card-icon">🔍</span>
+                <span class="likes-empty-card-icon"><img class="sm-icon" src="/static/webapp/icons/search.svg" alt="" /></span>
                 <div>
                   <div class="likes-empty-card-title">Искать анкеты в ленте</div>
                   <div class="likes-empty-card-sub">Смотрите профили и ставьте лайки первыми</div>
@@ -7436,7 +7442,7 @@
                   <span class="like-card-lock-icon">🔒</span>
                   <div class="like-card-lock-title">Симпатия скрыта</div>
                   <button type="button" class="btn-unlock-credits" data-unlock-id="${lk.user_id}">
-                    <span>🔓 Открыть за 50 🎓</span>
+                    <span>🔓 Открыть за 50 <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
                   </button>
                 </div>
               ` : ""}
@@ -7448,14 +7454,14 @@
 
               ${(!isBlurred && lk.comment) ? `
                 <div class="like-card-quote-pill">
-                  <span>💬 «${escapeHtml(lk.comment)}»</span>
+                  <span><img class="sm-icon" src="/static/webapp/icons/chat.svg" alt="" /> «${escapeHtml(lk.comment)}»</span>
                 </div>
               ` : ""}
 
               <div class="like-card-overlay">
                 <div class="like-card-name-row">
                   <span class="like-card-name">${escapeHtml(lk.name || 'Студент')}${lk.age ? `, ${lk.age}` : ''}</span>
-                  ${lk.is_verified ? '<span class="like-card-verified-icon">🎓</span>' : ''}
+                  ${lk.is_verified ? '<span class="like-card-verified-icon"><img class="sm-icon" src="/static/webapp/icons/verified.svg" alt="Вуз подтверждён" /></span>' : ''}
                 </div>
                 <div class="like-card-sub">${escapeHtml(subText)}</div>
 
@@ -7465,7 +7471,7 @@
                       ✕
                     </button>
                     <button type="button" class="btn-card-action btn-card-like" data-card-like="${lk.user_id}" title="Взаимно">
-                      ❤️
+                      <img class="sm-icon" src="/static/webapp/icons/likes.svg" alt="" />
                     </button>
                   </div>
                 ` : ""}
@@ -7636,7 +7642,7 @@
         careerHtml = `
           <div class="profile-card-section">
             <div class="profile-section-title-row">
-              <h4 class="profile-section-title">💼 Профессиональная информация</h4>
+              <h4 class="profile-section-title"><img class="sm-icon" src="/static/webapp/icons/career.svg" alt="" /> Профессиональная информация</h4>
             </div>
             <div class="profile-career-box">
               ${u.career_work_format ? `<div class="profile-career-item"><b>Формат:</b> ${escapeHtml(u.career_work_format)}</div>` : ""}
@@ -7654,7 +7660,7 @@
         myProjectHtml = `
           <div class="profile-card-section">
             <div class="profile-section-title-row">
-              <h4 class="profile-section-title">💡 Проектный профиль</h4>
+              <h4 class="profile-section-title"><img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /> Проектный профиль</h4>
             </div>
             <div class="profile-career-box" style="background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.2);">
               ${u.project_role ? `<div class="profile-career-item"><b>Роль:</b> ${escapeHtml(u.project_role)}</div>` : ""}
@@ -7702,7 +7708,7 @@
                 <span style="font-size:16px;">✏️</span> Редактировать
               </button>
               <button class="profile-manage-btn secondary" id="btnMyFiltersTop">
-                <span style="font-size:16px;">🎯</span> Фильтры
+                <span style="font-size:16px;"><img class="sm-icon" src="/static/webapp/icons/filters.svg" alt="" /></span> Фильтры
               </button>
             </div>
 
@@ -7721,7 +7727,7 @@
               <div class="profile-header-left">
                 <h2 class="profile-name-title">
                   ${escapeHtml(u.name || "Студент")}${u.age ? `, ${u.age}` : ""}
-                  ${u.is_verified ? "🎓" : ""} ${u.is_premium ? "💎" : ""}
+                  ${u.is_verified ? uiIcon("verified").outerHTML : ""} ${u.is_premium ? "💎" : ""}
                 </h2>
                 <p class="profile-role-subtitle">${escapeHtml(subtitleText)}</p>
                 ${frameCode ? `
@@ -7744,12 +7750,9 @@
               <div class="profile-verification-left">
                 <div class="profile-verification-icon-wrap">
                   ${u.is_verified ? `
-                    <svg class="profile-verification-seal" width="22" height="22" viewBox="0 0 24 24" fill="none">
-                      <path d="M12 2L15.09 8.26L22 9.27L17 14.14L18.18 21.02L12 17.77L5.82 21.02L7 14.14L2 9.27L8.91 8.26L12 2Z" fill="#10B981"/>
-                      <path d="M9 12L11 14L15 10" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-                    </svg>
+                    <img class="sm-icon" src="/static/webapp/icons/verified.svg" alt="" />
                   ` : `
-                    <span class="profile-verification-cap">🎓</span>
+                    <span class="profile-verification-cap"><img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
                   `}
                 </div>
                 <div class="profile-verification-info">
@@ -7763,8 +7766,8 @@
                   </div>
                   <p class="profile-verification-desc">
                     ${u.is_verified 
-                      ? `Академический статус подтверждён${u.university ? ' в ' + escapeHtml(u.university) : ''}. Максимальное доверие и знак отличия 🎓.`
-                      : `Получи знак 🎓, доверие при свайпах (+40% взаимных мэтчей) и бонус +50 🎓 зачётов.`}
+                      ? `Академический статус подтверждён${u.university ? ' в ' + escapeHtml(u.university) : ''}. Максимальное доверие и знак отличия <img class="sm-icon" src="/static/webapp/icons/verified.svg" alt="" />.`
+                      : `Получи знак <img class="sm-icon" src="/static/webapp/icons/verified.svg" alt="" />, доверие при свайпах (+40% взаимных мэтчей) и бонус +50 <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /> зачётов.`}
                   </p>
                 </div>
               </div>
@@ -7782,7 +7785,7 @@
             <!-- Stats Bar -->
             <div class="profile-stats-row">
               <div class="profile-stat">
-                <span class="stat-value">⭐ ${u.rating_score || 0}</span>
+                <span class="stat-value"><img class="sm-icon" src="/static/webapp/icons/rating.svg" alt="" /> ${u.rating_score || 0}</span>
                 <span class="stat-label">Рейтинг</span>
               </div>
               <div class="profile-stat">
@@ -7790,7 +7793,7 @@
                 <span class="stat-label">Суперлайки</span>
               </div>
               <div class="profile-stat">
-                <span class="stat-value" id="profileModeStat">${u.mode === "career" ? "💼" : (u.mode === "projects" ? "💡" : "💘")}</span>
+                <span class="stat-value" id="profileModeStat">${modeIcon(u.mode).outerHTML}</span>
                 <span class="stat-label">Режим</span>
               </div>
             </div>
@@ -7798,10 +7801,10 @@
             <!-- Economy Widget (Shop & Credits) -->
             <div class="profile-economy-banner" id="profileEconomyBanner">
               <div class="profile-economy-left">
-                <span class="profile-economy-icon">🎓</span>
+                <span class="profile-economy-icon"><img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
                 <div>
                   <div class="profile-economy-title">Зачётка и Магазин</div>
-                  <div class="profile-economy-sub">Баланс: <b id="profileCreditsBadge">${u.credits_balance || 0} 🎓</b> • Серия: <b>${u.streak_days || 0} дн. 🔥</b></div>
+                  <div class="profile-economy-sub">Баланс: <b id="profileCreditsBadge">${u.credits_balance || 0} <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></b> • Серия: <b>${u.streak_days || 0} дн. <img class="sm-icon" src="/static/webapp/icons/streak.svg" alt="" /></b></div>
                 </div>
               </div>
               <button type="button" class="profile-economy-btn" id="btnProfileOpenShop">В магазин 🏪</button>
@@ -7897,11 +7900,11 @@
                 `).join("") : ""}
               </div>
               <div class="profile-menu-item" id="btnToggleProfileMode">
-                <span>Режим поиска: <b id="profileModeLabel">${u.mode === "career" ? "💼 Карьера" : (u.mode === "projects" ? "💡 Проекты" : "💘 Знакомства")}</b></span>
+                <span>Режим поиска: <b id="profileModeLabel">${modeIcon(u.mode).outerHTML} ${modeName(u.mode)}</b></span>
                 <span>⇄</span>
               </div>
               <div class="profile-menu-item" id="btnOpenSearchFilters">
-                <span>🎯 Настройки фильтров поиска</span>
+                <span><img class="sm-icon" src="/static/webapp/icons/filters.svg" alt="" /> Настройки фильтров поиска</span>
                 <span>→</span>
               </div>
               <div class="profile-menu-item" id="btnOpenPrivacySettings">
@@ -7936,7 +7939,7 @@
                 <span>→</span>
               </div>
               <div class="profile-menu-item" id="btnOpenSupport">
-                <span>💬 Поддержка и обратная связь</span>
+                <span><img class="sm-icon" src="/static/webapp/icons/chat.svg" alt="" /> Поддержка и обратная связь</span>
                 <span>→</span>
               </div>
               <div class="profile-menu-item" id="btnOpenPrivacyPolicy">
@@ -8401,7 +8404,7 @@
           const statusBadges = `
             ${u.is_banned ? '<span style="color:#E84118;font-weight:bold;">[ЗАБАНЕН]</span> ' : ''}
             ${u.is_premium ? '💎 ' : ''}
-            ${u.is_verified ? '🎓 ' : ''}
+            ${u.is_verified ? uiIcon("verified").outerHTML : ''}
           `;
 
           return `
@@ -8631,7 +8634,7 @@
           : "";
         const replyHtml = t.admin_reply
           ? `<div class="support-ticket-reply-box">
-              <div class="support-ticket-reply-title">💬 Ответ службы заботы (${escapeHtml(t.resolved_at || 'недавно')}):</div>
+              <div class="support-ticket-reply-title"><img class="sm-icon" src="/static/webapp/icons/chat.svg" alt="" /> Ответ службы заботы (${escapeHtml(t.resolved_at || 'недавно')}):</div>
               <div class="support-ticket-reply-text">${escapeHtml(t.admin_reply)}</div>
              </div>`
           : "";
@@ -8728,7 +8731,7 @@
       else alert(err);
     } finally {
       submitBtn.disabled = false;
-      submitBtn.innerHTML = '<span>🚀 Отправить в службу заботы</span>';
+      submitBtn.innerHTML = '<span><img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /> Отправить в службу заботы</span>';
     }
   }
 
@@ -9207,7 +9210,7 @@
 
     feedContainer.innerHTML = `
       <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;padding:40px 20px;color:var(--text-muted);">
-        <div style="font-size:36px;margin-bottom:12px;animation:figmaHeartPulse 1s infinite;">💼</div>
+        <div style="font-size:36px;margin-bottom:12px;animation:figmaHeartPulse 1s infinite;"><img class="sm-icon" src="/static/webapp/icons/career.svg" alt="" /></div>
         <div style="font-size:14px;font-weight:600;color:#2563EB;">Загрузка ленты StudMatch...</div>
       </div>
     `;
@@ -9226,7 +9229,7 @@
       if (!res.candidates || res.candidates.length === 0) {
         feedContainer.innerHTML = `
           <div class="career-empty-state">
-            <div class="career-empty-icon">🔍</div>
+            <div class="career-empty-icon"><img class="sm-icon" src="/static/webapp/icons/search.svg" alt="" /></div>
             <h3 class="career-empty-title">Специалисты не найдены</h3>
             <p class="career-empty-desc">
               Попробуйте изменить вуз, курс или направление в фильтрах либо очистить поиск.
@@ -9315,7 +9318,7 @@
           <div>
             <div class="career-card-name">
               ${escapeHtml(cand.name)}
-              ${cand.is_verified ? '<span class="career-badge-verified" title="Верифицирован">🎓</span>' : ''}
+              ${cand.is_verified ? '<span class="career-badge-verified" title="Верифицирован"><img class="sm-icon" src="/static/webapp/icons/verified.svg" alt="Вуз подтверждён" /></span>' : ''}
               ${cand.is_premium ? '<span title="Premium">💎</span>' : ''}
             </div>
             <div class="career-card-meta">
@@ -9703,7 +9706,7 @@
 
     feedContainer.innerHTML = `
       <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;padding:40px 20px;color:var(--text-muted);">
-        <div style="font-size:36px;margin-bottom:12px;animation:figmaHeartPulse 1s infinite;">💡</div>
+        <div style="font-size:36px;margin-bottom:12px;animation:figmaHeartPulse 1s infinite;"><img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /></div>
         <div style="font-size:14px;font-weight:600;color:#F59E0B;">Загрузка проектов и стартапов...</div>
       </div>
     `;
@@ -9722,7 +9725,7 @@
       if (!res.projects || res.projects.length === 0) {
         feedContainer.innerHTML = `
           <div class="career-empty-state">
-            <div class="career-empty-icon">💡</div>
+            <div class="career-empty-icon"><img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /></div>
             <h3 class="career-empty-title">Проекты не найдены</h3>
             <p class="career-empty-desc">
               Попробуйте изменить стадию, роль или сбросить поисковый фильтр.
@@ -10039,7 +10042,7 @@
       if (!res || !res.projects || res.projects.length === 0) {
         listContainer.innerHTML = `
           <div class="career-empty-state">
-            <div class="career-empty-icon">💡</div>
+            <div class="career-empty-icon"><img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /></div>
             <h3 class="career-empty-title">У вас пока нет проектов</h3>
             <p class="career-empty-desc">
               Создайте свой стартап, проект или команду для хакатона и найдите лучших единомышленников в StudMatch!
@@ -10172,7 +10175,7 @@
           ${cand.project_role ? `<div class="founder-candidate-badge">🎯 Роль: ${escapeHtml(cand.project_role)}</div>` : ""}
           ${cand.project_skills ? `<div class="founder-candidate-skills">💻 <b>Стек:</b> ${escapeHtml(cand.project_skills)}</div>` : ""}
           ${cand.project_bio ? `<p class="founder-candidate-bio">"${escapeHtml(cand.project_bio)}"</p>` : ""}
-          ${cand.comment ? `<div class="founder-candidate-pitch-box">💬 <b>Питч:</b> ${escapeHtml(cand.comment)}</div>` : ""}
+          ${cand.comment ? `<div class="founder-candidate-pitch-box"><img class="sm-icon" src="/static/webapp/icons/chat.svg" alt="" /> <b>Питч:</b> ${escapeHtml(cand.comment)}</div>` : ""}
 
           <div class="founder-candidate-actions">
             <button class="btn-secondary-sm" data-action="skip">✕ Пропустить</button>
@@ -10614,7 +10617,7 @@
       // Update university tab label if available
       const univLabel = document.getElementById("hallTabUnivLabel");
       if (univLabel && data.university_name) {
-        univLabel.textContent = `🎓 ${data.university_name}`;
+        univLabel.replaceChildren(uiIcon("university"), ` ${data.university_name}`);
       }
 
       // Update sticky user position
@@ -10716,7 +10719,7 @@
         list.innerHTML = '<div style="text-align:center;padding:16px;color:var(--text-muted);font-size:12px;">Пока нет других участников в списке</div>';
       } else {
         list.innerHTML = restItems.map((u) => {
-          const verified = u.is_verified ? "🎓" : "";
+          const verified = u.is_verified ? uiIcon("verified").outerHTML : "";
           const prem = u.is_premium ? "💎" : "";
           const frameCode = u.equipped_frame;
           let frameClass = "";
@@ -10741,7 +10744,7 @@
                 </div>
                 <div class="hall-card-meta">${escapeHtml(metaText)}</div>
               </div>
-              <div class="hall-card-score">⭐ ${u.rating_score}</div>
+              <div class="hall-card-score"><img class="sm-icon" src="/static/webapp/icons/rating.svg" alt="" /> ${u.rating_score}</div>
             </div>
           `;
         }).join("");
@@ -10757,7 +10760,7 @@
   }
 
   function renderPodiumCol(u, rank, medalEmoji) {
-    const verified = u.is_verified ? "🎓" : "";
+    const verified = u.is_verified ? uiIcon("verified").outerHTML : "";
     const prem = u.is_premium ? "💎" : "";
     const frameCode = u.equipped_frame;
     let frameClass = "";
@@ -10777,7 +10780,7 @@
         </div>
         <div class="podium-name">${escapeHtml(u.name)} ${verified}${prem}</div>
         <div class="podium-meta">${escapeHtml(metaText)}</div>
-        <div class="podium-score">⭐ ${u.rating_score} б.</div>
+        <div class="podium-score"><img class="sm-icon" src="/static/webapp/icons/rating.svg" alt="" /> ${u.rating_score} б.</div>
         <div class="podium-pedestal">${rank}</div>
       </div>
     `;
@@ -11182,15 +11185,15 @@
     }
     const profBadge = document.getElementById("profileCreditsBadge");
     if (profBadge) {
-      profBadge.textContent = `${credVal} 🎓`;
+      profBadge.replaceChildren(`${credVal} `, uiIcon("faculty"));
     }
     const shopBal = document.getElementById("shopBalanceDisplay");
     if (shopBal) {
-      shopBal.textContent = `${credVal} 🎓`;
+      shopBal.textContent = String(credVal);
     }
     const shopStrk = document.getElementById("shopStreakDisplay");
     if (shopStrk) {
-      shopStrk.textContent = `${strkVal} дн. 🔥`;
+      shopStrk.textContent = `${strkVal} дн.`;
     }
     if (shopState?.overview?.rewind_count !== undefined) {
       if (state.currentUser) state.currentUser.rewind_count = shopState.overview.rewind_count;
@@ -11352,7 +11355,7 @@
           </div>
           <div class="shop-item-right">
             <button type="button" class="${btnClass}" data-code="${escapeHtml(it.code)}" data-title="${escapeHtml(it.title || it.code)}" data-credits="${it.price_credits}">
-              <span>${it.price_credits} 🎓</span>
+              <span>${it.price_credits} <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
             </button>
             ${rubPrice}
           </div>
@@ -11394,7 +11397,7 @@
         limitBadge.textContent = "ТОЛЬКО 1 РАЗ НА АККАУНТ";
         btnStarter.classList.remove("claimed");
         btnStarter.disabled = false;
-        btnStarter.innerHTML = `<span>🚀 Забрать за 99 ₽</span>`;
+        btnStarter.innerHTML = `<span><img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /> Забрать за 99 ₽</span>`;
       }
     }
 
@@ -11447,7 +11450,7 @@
 
     grid.innerHTML = orderedPacks.map(p => {
       const totalCreds = (p.credits || 0) + (p.bonus || 0);
-      const bonusHtml = p.bonus ? `<span class="credit-pack-bonus">+${p.bonus} 🎓 бонус</span>` : "";
+      const bonusHtml = p.bonus ? `<span class="credit-pack-bonus">+${p.bonus} <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /> бонус</span>` : "";
       const badgeHtml = p.badge ? `<div class="credit-pack-badge">${escapeHtml(p.badge)}</div>` : "";
       const isFeatured = (hitPack && p.code === hitPack.code);
       const isSecondary = !anchorCodes.has(p.code);
@@ -11466,7 +11469,7 @@
                   </div>
                 </div>
                 <div class="credit-pack-amount-box">
-                  <span class="credit-pack-amount">${totalCreds} 🎓</span>
+                  <span class="credit-pack-amount">${totalCreds} <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
                   ${bonusHtml}
                 </div>
               </div>
@@ -11486,7 +11489,7 @@
             <span class="credit-pack-title">${escapeHtml(p.title)}</span>
           </div>
           <div class="credit-pack-amount-box">
-            <div class="credit-pack-amount">${totalCreds} 🎓</div>
+            <div class="credit-pack-amount">${totalCreds} <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></div>
             ${bonusHtml}
           </div>
           <button type="button" class="btn-buy-credit-pack" data-code="${escapeHtml(p.code)}">
@@ -11763,7 +11766,7 @@
                 <div>
                   <div class="shop-quest-title-wrap">
                     <span class="shop-quest-title">${escapeHtml(q.title || key)}</span>
-                    <span class="shop-quest-reward-pill">+${q.reward_credits} 🎓</span>
+                    <span class="shop-quest-reward-pill">+${q.reward_credits} <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
                     ${premBadgeHtml}
                   </div>
                   <div class="shop-quest-desc">${escapeHtml(q.description || "")}</div>
@@ -11882,7 +11885,7 @@
               <div style="flex:1; min-width:0;">
                 <div class="shop-quest-title-wrap" style="flex-wrap:wrap; gap:4px;">
                   <span class="shop-quest-title">${escapeHtml(q.title || key)}</span>
-                  <span class="shop-quest-reward-pill">+${q.reward_credits} 🎓</span>
+                  <span class="shop-quest-reward-pill">+${q.reward_credits} <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
                   ${premBadgeHtml}
                   ${badgeHtml}
                 </div>
@@ -12041,7 +12044,7 @@
     if (filteredInv.length === 0) {
       list.innerHTML = `
         <div class="shop-empty-state-box">
-          <div class="shop-empty-icon">🔍</div>
+          <div class="shop-empty-icon"><img class="sm-icon" src="/static/webapp/icons/search.svg" alt="" /></div>
           <div class="shop-empty-title">В этой категории пока пусто</div>
           <div class="shop-empty-desc">Попробуйте переключить категорию или загляните в Маркет за новыми предметами.</div>
           <button type="button" class="btn-empty-state-action secondary" id="btnResetInvFilter">
@@ -12104,7 +12107,7 @@
 
       let subHtml = "";
       if (isGift) {
-        const exchangePart = it.exchange_credits ? ` • Обмен: <b>${it.exchange_credits} 🎓</b>` : "";
+        const exchangePart = it.exchange_credits ? ` • Обмен: <b>${it.exchange_credits} <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></b>` : "";
         subHtml = `<span class="shop-inv-gift-desc">${escapeHtml(it.description || "Подарок Telegram")}</span>${exchangePart}`;
       } else if (isFrame) {
         subHtml = isEquippedFrame ? "Активна в анкете и ленте" : "Рамка профиля • Нажмите «Надеть» для выбора";
@@ -12787,9 +12790,9 @@
           </div>
           <h4 class="gift-card-title">${escapeHtml(g.title)}</h4>
           <p class="gift-card-desc">${escapeHtml(g.description || "")}</p>
-          <div class="gift-card-exchange-hint">Обмен при получении: <b>${exchangeCredits} 🎓</b></div>
+          <div class="gift-card-exchange-hint">Обмен при получении: <b>${exchangeCredits} <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></b></div>
           <div class="gift-card-price-row">
-            <span class="gift-card-price">${g.price_credits} 🎓</span>
+            <span class="gift-card-price">${g.price_credits} <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
             <button type="button" class="gift-card-send-btn ${isCollectible ? 'collectible-btn' : ''}" data-gift-code="${g.code}">
               Подарить 🎁
             </button>
@@ -12913,7 +12916,7 @@
             <img src="${escapeHtml(imgUrl)}" class="tg-gift-picker-img" alt="${escapeHtml(g.title)}" data-fallback-icon="${escapeHtml(g.icon || '🎁')}" onerror="this.onerror=null;this.parentElement.textContent=this.dataset.fallbackIcon||'🎁';" />
           </div>
           <div class="gift-picker-name">${escapeHtml(g.title)}</div>
-          <div class="gift-picker-price">${g.price_credits} 🎓</div>
+          <div class="gift-picker-price">${g.price_credits} <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></div>
         </div>
       `;
     }).join("");
@@ -13494,7 +13497,7 @@
       } else if (flameState === "broken_repair") {
         iconEl.textContent = "💔";
       } else {
-        iconEl.textContent = "🔥";
+        iconEl.replaceChildren(uiIcon("streak"));
       }
     }
   }
@@ -13517,7 +13520,7 @@
         emojiEl.textContent = "💔";
         if (haloEl) haloEl.style.background = "radial-gradient(circle, rgba(239, 68, 68, 0.3) 0%, rgba(185, 28, 28, 0) 70%)";
       } else {
-        emojiEl.textContent = "🔥";
+        emojiEl.replaceChildren(uiIcon("streak"));
         if (haloEl) haloEl.style.background = "radial-gradient(circle, rgba(249, 115, 22, 0.3) 0%, rgba(239, 68, 68, 0) 70%)";
       }
     }
@@ -13952,7 +13955,7 @@
     if (emptyEl) emptyEl.style.display = "none";
     deck.innerHTML = `
       <div class="deck-empty" style="display:flex;">
-        <div style="font-size:34px;margin-bottom:10px;">💼</div>
+        <div style="font-size:34px;margin-bottom:10px;"><img class="sm-icon" src="/static/webapp/icons/career.svg" alt="" /></div>
         <div style="font-size:14px;font-weight:700;color:#2563EB;">Подбираем вакансии...</div>
       </div>
     `;
@@ -14053,7 +14056,7 @@
     card.className = "swipe-card vacancy-swipe-card";
     card.dataset.vacancyId = String(vac.id);
 
-    const logoUrl = safeUrl(vac.company_logo_url) || "/static/webapp/assets/icon_career.svg";
+    const logoUrl = safeUrl(vac.company_logo_url) || "/static/webapp/icons/career.svg";
     const salaryText = formatVacancySalary(vac);
     const matchingSet = new Set((vac.matching_skills || []).map((s) => String(s).toLowerCase()));
     const skills = Array.isArray(vac.required_skills) ? vac.required_skills : [];
@@ -14088,7 +14091,7 @@
       <div class="vacancy-card-scroll">
         ${inviteHtml}
         <div class="vacancy-card-header">
-          <img src="${escapeHtml(logoUrl)}" class="vacancy-company-logo" alt="${escapeHtml(vac.company_name || "Компания")}" onerror="this.onerror=null;this.src='/static/webapp/assets/icon_career.svg';" />
+          <img src="${escapeHtml(logoUrl)}" class="vacancy-company-logo" alt="${escapeHtml(vac.company_name || "Компания")}" onerror="this.onerror=null;this.src='/static/webapp/icons/career.svg';" />
           <div class="vacancy-company-meta">
             <div class="vacancy-company-name">${escapeHtml(vac.company_name || "Компания")}</div>
             <div style="font-size:11.5px;color:#94A3B8;">${escapeHtml(VAC_DIRECTION_LABELS[vac.direction] || vac.direction || "Вакансия")}</div>
@@ -14301,7 +14304,7 @@
           role: "candidate",
           partnerName: vac.company_name || "Компания",
           vacancyTitle: vac.title || "Вакансия",
-          partnerAvatar: safeUrl(vac.company_logo_url) || "/static/webapp/assets/icon_career.svg",
+          partnerAvatar: safeUrl(vac.company_logo_url) || "/static/webapp/icons/career.svg",
         });
       }
     } catch (err) {
@@ -14348,14 +14351,14 @@
     const body = document.getElementById("vacancyDetailsBody");
     if (!modal || !body) return;
 
-    const logoUrl = safeUrl(vac.company_logo_url) || "/static/webapp/assets/icon_career.svg";
+    const logoUrl = safeUrl(vac.company_logo_url) || "/static/webapp/icons/career.svg";
     const companySite = safeUrl(vac.company_website, false);
     const matchingSet = new Set((vac.matching_skills || []).map((s) => String(s).toLowerCase()));
     const skills = Array.isArray(vac.required_skills) ? vac.required_skills : [];
 
     body.innerHTML = `
       <div class="vac-detail-hero">
-        <img src="${escapeHtml(logoUrl)}" class="vac-detail-logo" alt="${escapeHtml(vac.company_name || "Компания")}" onerror="this.onerror=null;this.src='/static/webapp/assets/icon_career.svg';" />
+        <img src="${escapeHtml(logoUrl)}" class="vac-detail-logo" alt="${escapeHtml(vac.company_name || "Компания")}" onerror="this.onerror=null;this.src='/static/webapp/icons/career.svg';" />
         <div style="min-width:0;flex:1;">
           <h3 style="margin:0;font-size:18px;font-weight:800;color:var(--text-main);">${escapeHtml(vac.title || "Вакансия")}</h3>
           <div style="font-size:13px;font-weight:700;color:#2563EB;margin-top:2px;">${escapeHtml(vac.company_name || "Компания")}</div>
@@ -15082,7 +15085,7 @@
     if (filtered.length === 0) {
       container.innerHTML = `
         <div style="text-align:center;padding:34px 16px;color:var(--text-muted);">
-          <div style="font-size:38px;margin-bottom:8px;">💼</div>
+          <div style="font-size:38px;margin-bottom:8px;"><img class="sm-icon" src="/static/webapp/icons/career.svg" alt="" /></div>
           <div style="font-weight:800;font-size:15px;color:var(--text-main);margin-bottom:4px;">Вакансий пока нет</div>
           <div style="font-size:13px;">Создайте вакансию, чтобы искать подходящих студентов</div>
         </div>
@@ -15107,7 +15110,7 @@
           ${v.moderation_note ? `<div class="hr-vac-moderation-note">Модерация: ${escapeHtml(v.moderation_note)}</div>` : ""}
           <div class="hr-vac-metrics-row">
             <span>📩 Отклики: ${escapeHtml(String(Number(v.responses_count) || 0))}</span>
-            <span>❤️ Лайки: ${escapeHtml(String(Number(v.hr_likes_count) || 0))}</span>
+            <span><img class="sm-icon" src="/static/webapp/icons/likes.svg" alt="" /> Лайки: ${escapeHtml(String(Number(v.hr_likes_count) || 0))}</span>
             <span>🤝 Мэтчи: ${escapeHtml(String(Number(v.matches_count) || 0))}</span>
           </div>
           <div class="hr-vac-actions-row">
@@ -15679,7 +15682,7 @@
 
       <div class="card-top-bar" style="margin-top:${photos.length > 1 ? "14px" : "0"};">
         <div class="card-tags-top">
-          ${cand.is_verified ? '<span class="card-badge verified">🎓 ВУЗ</span>' : ""}
+          ${cand.is_verified ? '<span class="card-badge verified"><img class="sm-icon" src="/static/webapp/icons/verified.svg" alt="Вуз подтверждён" /> ВУЗ</span>' : ""}
           ${cand.is_premium ? '<span class="card-badge premium">💎 VIP</span>' : ""}
           ${candMatchScoreText ? `<span class="card-badge" style="background:rgba(37,99,235,0.85);">⚡ ${candMatchScoreText}%</span>` : ""}
         </div>
@@ -15693,7 +15696,7 @@
           ${candAgeText ? `<span class="card-age">${candAgeText}</span>` : ""}
         </div>
         <div class="card-subtext">
-          ${cand.university ? `🏛 ${escapeHtml(cand.university)}` : ""}
+          ${cand.university ? `<img class="sm-icon" src="/static/webapp/icons/university.svg" alt="" /> ${escapeHtml(cand.university)}` : ""}
           ${candYearText ? ` • ${candYearText} курс` : ""}
           ${cand.major ? ` • ${escapeHtml(cand.major)}` : ""}
         </div>
@@ -15986,7 +15989,7 @@
       if (items.length === 0) {
         container.innerHTML = `
           <div style="text-align:center;padding:40px 20px;">
-            <div style="font-size:42px;margin-bottom:10px;">💬</div>
+            <div style="font-size:42px;margin-bottom:10px;"><img class="sm-icon" src="/static/webapp/icons/chat.svg" alt="" /></div>
             <h3 style="font-size:17px;font-weight:800;margin-bottom:4px;">Пока нет мэтчей</h3>
             <p style="font-size:13px;color:var(--text-muted);">Свайпайте кандидатов или отвечайте на отклики</p>
           </div>
