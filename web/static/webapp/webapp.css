@@ -16989,3 +16989,80 @@ body.hr-mode .hr-role-switcher-btn {
 @media (max-width: 445px) {
   .app-header:has(#headerStreakBtn:not([style*="display: none"]), #hrRoleSwitcherBtn:not([style*="display: none"])) .mode-pill-btn.active span { display: none; }
 }
+
+/* Compact Campus pictograms follow their label, not the size of the tap target. */
+img.sm-icon.sm-symbol {
+  display: inline-block;
+  width: 1.24em;
+  height: 1.24em;
+  max-width: 100%;
+  object-fit: contain;
+  vertical-align: -.25em;
+  pointer-events: none;
+}
+:is(.modal-close, .modal-close-btn, .sheet-close-circle-btn, .sheet-close-btn, .fortune-close-btn) img.sm-symbol {
+  width: 20px;
+  height: 20px;
+  vertical-align: middle;
+}
+.story-premium-badge img.sm-symbol, .shop-frame-badge img.sm-symbol, .theme-option-check img.sm-symbol {
+  width: 100%; height: 100%;
+}
+
+/* Native pickers use plain labels; decorate only the selected value. */
+select:has(> option[data-symbol]:checked) {
+  padding-left: 35px;
+  background-image: var(--campus-choice), url("/static/webapp/icons/down.svg");
+  background-repeat: no-repeat;
+  background-size: 19px 19px, 13px 13px;
+  background-position: left 10px center, right 10px center;
+}
+select:has(> option[data-symbol="analytics"]:checked) { --campus-choice: url("/static/webapp/icons/analytics.svg"); }
+select:has(> option[data-symbol="call"]:checked) { --campus-choice: url("/static/webapp/icons/call.svg"); }
+select:has(> option[data-symbol="career"]:checked) { --campus-choice: url("/static/webapp/icons/career.svg"); }
+select:has(> option[data-symbol="close"]:checked) { --campus-choice: url("/static/webapp/icons/close.svg"); }
+select:has(> option[data-symbol="company"]:checked) { --campus-choice: url("/static/webapp/icons/company.svg"); }
+select:has(> option[data-symbol="credits"]:checked) { --campus-choice: url("/static/webapp/icons/credits.svg"); }
+select:has(> option[data-symbol="design"]:checked) { --campus-choice: url("/static/webapp/icons/design.svg"); }
+select:has(> option[data-symbol="faculty"]:checked) { --campus-choice: url("/static/webapp/icons/faculty.svg"); }
+select:has(> option[data-symbol="growth"]:checked) { --campus-choice: url("/static/webapp/icons/growth.svg"); }
+select:has(> option[data-symbol="idea"]:checked) { --campus-choice: url("/static/webapp/icons/idea.svg"); }
+select:has(> option[data-symbol="idle"]:checked) { --campus-choice: url("/static/webapp/icons/idle.svg"); }
+select:has(> option[data-symbol="laptop"]:checked) { --campus-choice: url("/static/webapp/icons/laptop.svg"); }
+select:has(> option[data-symbol="law"]:checked) { --campus-choice: url("/static/webapp/icons/law.svg"); }
+select:has(> option[data-symbol="new"]:checked) { --campus-choice: url("/static/webapp/icons/new.svg"); }
+select:has(> option[data-symbol="note"]:checked) { --campus-choice: url("/static/webapp/icons/note.svg"); }
+select:has(> option[data-symbol="ok"]:checked) { --campus-choice: url("/static/webapp/icons/ok.svg"); }
+select:has(> option[data-symbol="online"]:checked) { --campus-choice: url("/static/webapp/icons/online.svg"); }
+select:has(> option[data-symbol="projects"]:checked) { --campus-choice: url("/static/webapp/icons/projects.svg"); }
+select:has(> option[data-symbol="rating"]:checked) { --campus-choice: url("/static/webapp/icons/rating.svg"); }
+select:has(> option[data-symbol="sparkles"]:checked) { --campus-choice: url("/static/webapp/icons/sparkles.svg"); }
+select:has(> option[data-symbol="sprout"]:checked) { --campus-choice: url("/static/webapp/icons/sprout.svg"); }
+select:has(> option[data-symbol="timer"]:checked) { --campus-choice: url("/static/webapp/icons/timer.svg"); }
+select:has(> option[data-symbol="tools"]:checked) { --campus-choice: url("/static/webapp/icons/tools.svg"); }
+select:has(> option[data-symbol="views"]:checked) { --campus-choice: url("/static/webapp/icons/views.svg"); }
+
+/* Only profile photos are img elements inside a gallery cell. */
+.sm-gallery-star { background: url("/static/webapp/icons/star.svg") center / contain no-repeat; }
+.sm-gallery-lock { background: url("/static/webapp/icons/lock.svg") center / contain no-repeat; }
+.super-day .streak-day-reward { display: grid; justify-items: center; gap: 1px; }
+.super-day .streak-day-reward img.sm-symbol { width: 11px; height: 11px; }
+.super-day .streak-day-status-icon .sm-icon { width: 12px; height: 12px; }
+[data-theme="dark"] :is(.shop-modal-title, .shop-section-heading) { color: #f3f2ff; }
+[data-theme="dark"] .shop-tab-btn.active { color: #c9c1ff; }
+[data-theme="dark"] .streak-card { background: #2a293c; }
+[data-theme="dark"] .streak-card-title { color: #fff; }
+[data-theme="dark"] .streak-card-subtitle { color: #d3d1e4; }
+
+.privacy-photo-status-badge::before, .privacy-photo-action-btn .photo-btn-icon::before {
+  content: "";
+  display: inline-block;
+  width: 1.15em;
+  height: 1.15em;
+  vertical-align: -.2em;
+  background: url("/static/webapp/icons/eye.svg") center / contain no-repeat;
+}
+.privacy-photo-status-badge.main::before { background-image: url("/static/webapp/icons/star.svg"); }
+.privacy-photo-status-badge.locked::before, .privacy-photo-action-btn.is-locked .photo-btn-icon::before {
+  background-image: url("/static/webapp/icons/lock.svg");
+}

@@ -418,7 +418,65 @@ async def test_campus_icons(width, theme):
         await page.locator('.nav-tab-btn[data-tab="explore"]').click()
         icons = page.locator('img[src*="/webapp/icons/"]')
         await icons.evaluate_all("els => Promise.all(els.map(i => i.decode()))")
-        assert await icons.evaluate_all("els => new Set(els.map(i => i.src)).size") == 16
+        loaded = await icons.evaluate_all("els => Array.from(new Set(els.map(i => i.src.split('/').pop())))")
+        assert {"feed.svg", "likes.svg", "matches.svg", "profile.svg", "filters.svg", "gift.svg",
+                "career.svg", "projects.svg", "faculty.svg", "rating.svg", "verified.svg", "streak.svg",
+                "search.svg", "university.svg", "course.svg", "chat.svg"}.issubset(loaded)
+        assert {"premium.svg", "woman.svg", "man.svg", "lock.svg", "ticket.svg", "shield.svg"}.issubset(loaded)
         assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         await page.locator('#openFiltersBtn').click()
         await page.locator('#filterMajor').wait_for()
+
+
+async def test_ui_icons_keep_gifts_and_user_content():
+    async with mini_app(name="Анна ⭐") as (page, _, _):
+        assert await page.locator("#closeFiltersBtn img[src$='/close.svg']").count() == 1
+        assert await page.locator("#closeFiltersBtn img").get_attribute("alt") == "Закрыть"
+        assert await page.locator("#sendGiftModal .gift-anon-title").text_content() == "🤫 Скрыть моё имя (Анонимно)"
+        assert await page.locator("#filtersModal .gender-pill[data-gender=female] img[src$='/woman.svg']").count() == 1
+        assert await page.locator("#profileModeStat img").count() == 1
+        assert await page.get_by_text("Анна ⭐", exact=False).count() > 0
+        assert await page.locator("option img, textarea img").count() == 0
+        direction = page.locator('#vacFilterDirection')
+        await direction.evaluate("el => { el.value = 'it'; }")
+        assert 'laptop.svg' in await direction.evaluate('el => getComputedStyle(el).backgroundImage')
+        await page.locator('#openShopBtn').click()
+        await page.locator('#shopModal').wait_for(timeout=2500)
+        await page.locator('#tabShopGifts').click()
+        await page.locator('#shopViewGifts').wait_for(timeout=2500)
+        assert await page.locator('#shopViewGifts .gifts-soon-pill').text_content() == '⚡️ Скоро'
+
+
+async def test_seeded_interest_icons():
+    # Catalog entries from alembic/versions/001_seed.py, plus an unknown icon.
+    interests = [
+        ("IT", "💻", "laptop"), ("Бизнес", "💼", "career"), ("Спорт", "⚽", "sport"),
+        ("Музыка", "🎵", "music"), ("Кино", "🎬", "cinema"), ("Игры", "🎮", "dice"),
+        ("Наука", "🔬", "science"), ("Медицина", "🏥", "med"), ("Право", "⚖️", "law"),
+        ("Дизайн", "🎨", "design"), ("Путешествия", "✈️", "travel"), ("Кулинария", "🍳", "cooking"),
+        ("Языки", "🌍", "globe"), ("Экология", "🌿", "sprout"), ("Финансы", "📈", "growth"),
+        ("Новое 🎵", "🪁", "tag"),
+    ]
+    tags = [dict(id=i, name=name, emoji=emoji) for i, (name, emoji, _) in enumerate(interests, 1)]
+    async with mini_app(tags=tags) as (page, _, _):
+        pills = page.locator(".profile-interest-pill")
+        assert await pills.evaluate_all("""els => els.map(el => [
+            el.textContent.trim(), el.querySelector(':scope > img.sm-symbol')?.getAttribute('src')
+        ])""") == [[name, f"/static/webapp/icons/{icon}.svg"] for name, _, icon in interests]
+
+
+async def test_campus_svg_library_decodes():
+    icons_dir = Path(__file__).resolve().parents[1] / "web/static/webapp/icons"
+    names = sorted(asset.name for asset in icons_dir.glob("*.svg"))
+    assert "gift.svg" in names  # Existing navigation icon, not the gift catalog.
+    async with mini_app() as (page, _, _):
+        broken = await page.evaluate("""async names => {
+            const failures = [];
+            await Promise.all(names.map(async name => {
+                const image = new Image();
+                image.src = '/static/webapp/icons/' + name;
+                try { await image.decode(); } catch { failures.push(name); }
+            }));
+            return failures;
+        }""", names)
+        assert not broken
