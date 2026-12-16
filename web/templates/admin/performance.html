@@ -1,0 +1,38 @@
+{% extends 'admin/base.html' %}
+{% block title %}Производительность · StudMatch{% endblock %}
+{% block extra_head %}<style>
+.perf{display:grid;gap:18px;min-width:0}.perf .card{padding:20px;min-width:0;overflow:auto}.perf h2{font-size:17px;margin:0 0 12px}.perf p,.perf small{color:var(--muted);line-height:1.55}.perf .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}.perf strong{display:block;font-size:23px;margin-top:8px;font-variant-numeric:tabular-nums}.perf td,.perf th{white-space:nowrap;text-align:right;padding:10px;font-variant-numeric:tabular-nums}.perf td:first-child,.perf th:first-child{text-align:left}.perf table{width:100%}.perf .OK{color:#16b990}.perf .WARN{color:#df980f}.perf .ERROR{color:#ec556d}.perf .bars{display:flex;height:110px;gap:3px;align-items:end;margin:16px 0}.perf .bars i{background:currentColor;flex:1;min-width:1px;max-width:22px;border-radius:4px 4px 0 0}.perf a{color:inherit;text-decoration:underline}
+</style>{% endblock %}
+{% block content %}
+<section class="perf">
+<header><h1>Производительность бота</h1><p>Обновление раз в минуту · время UTC · <a href="/admin/performance">Обновить</a> · <a href="/admin/health">Диагностика</a></p></header>
+{% if perf.unavailable %}<div class="card WARN">Нет связи с Redis. Показатели временно недоступны.</div>
+{% else %}
+{% set last = perf.latest %}
+{% if perf.stale %}<div class="card WARN">Нет свежих проверок. Проверьте процесс бота и Redis.</div>{% endif %}
+<div class="stats">
+<div class="card"><small>Telegram · getMe</small><strong class="{{ last.state if last and not perf.stale else '' }}">{{ last.state if last and not perf.stale else 'Нет данных' }}</strong>{{ last.date if last else 'Ожидание запуска' }}</div>
+{% if perf.total %}{% set t = perf.total %}
+<div class="card"><small>Обработано</small><strong>{{ t.n }}</strong>действий</div>
+<div class="card"><small>P95 обработки</small><strong>{{ t.pct[1] }} мс</strong>включая ожидание API</div>
+<div class="card"><small>Ошибки обработчиков</small><strong>{{ (100*t.failures/t.n)|round(1) }}%</strong>Повторов API: {{ t.retries }}</div>
+{% endif %}</div>
+{% if last and last.cpu is defined %}
+<div class="stats">
+{% for label,field,unit in [('БД · SELECT 1','db','мс'),('Redis · PING','redis','мс'),('Задержка цикла','lag','мс'),('CPU бота · 1 ядро','cpu','%'),('Память бота · RSS','rss','МиБ')] %}
+<div class="card"><small>{{ label }}</small><strong>{{ last[field] ~ ' ' ~ unit if last[field] is not none else '—' }}</strong></div>
+{% endfor %}</div>{% endif %}
+{% if perf.probes %}<div class="card"><h2>Telegram · последние {{ perf.probes|length }} проверок</h2>
+<small>Длительность с повторами · <span class="OK">норма</span> / <span class="WARN">предупреждение</span> / <span class="ERROR">сбой</span></small>
+{% set peak = [1, perf.probes|map(attribute='ms')|max]|max %}
+<div class="bars">{% for x in perf.probes %}<i class="{{ x.state }}" style="height:{{ [5,100*x.ms/peak]|max }}%" title="{{ x.date }} · {{ x.ms }} мс · {{ x.state }}"></i>{% endfor %}</div>
+<small>{{ perf.probes[0].date }} → {{ last.date }} · последняя: {{ last.ms }} мс · максимум: {{ perf.probes|map(attribute='ms')|max }} мс</small></div>{% endif %}
+<div class="card"><h2>Команды и кнопки · по времени P95</h2><p>Последние 5 000 вызовов. Время в мс от входа в обработку до завершения, без фоновых задач и ожидания получения события. P95 — время, в которое укладывается 95% вызовов.</p>
+<table><thead><tr><th>Обработчик</th><th>Вызовы</th><th>P50</th><th>P95</th><th>P99</th><th>Ошибки</th><th>Повторы API</th></tr></thead><tbody>
+{% for x in perf.commands %}<tr><td>{{ x.name }}</td><td>{{ x.n }}</td>{% for v in x.pct %}<td>{{ v }}</td>{% endfor %}<td>{{ x.failures }}</td><td>{{ x.retries }}</td></tr>{% else %}<tr><td colspan="7">Пока нет обработанных действий.</td></tr>{% endfor %}</tbody></table></div>
+<div class="card"><h2>История инцидентов · Telegram</h2><p>Предупреждение после первой ошибки или ответа от 2 с. Критический статус после трёх ошибок подряд.</p>
+<table><thead><tr><th>Дата и время</th><th>Событие</th><th>Проверка</th><th>Длительность эпизода</th></tr></thead><tbody>
+{% for e in perf.events %}<tr><td>{{ e.date }}</td><td class="{{ e.state }}">{{ {'OK':'Восстановлено','WARN':'Предупреждение','ERROR':'Критический сбой'}[e.state] }} · {{ e.error or 'getMe' }}</td><td>{{ e.ms }} мс</td><td>{{ e.duration }} с</td></tr>{% else %}<tr><td colspan="4">Инцидентов не зарегистрировано.</td></tr>{% endfor %}</tbody></table></div>
+{% endif %}</section>
+<script>setInterval(()=>{if(!document.hidden) location.reload()},60000)</script>
+{% endblock %}

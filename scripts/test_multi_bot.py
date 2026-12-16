@@ -217,7 +217,8 @@ async def test_send_message_to_user_web_mode_temp_sessions_and_fallback(db_sessi
     multi_bot.clear_running_bots()
     created_bots: list = []
 
-    def fake_bot_factory(token: str):
+    def fake_bot_factory(token: str, *, session):
+        assert session is not None
         b = MagicMock()
         b.token = token
         b.id = int(token.split(":")[0])

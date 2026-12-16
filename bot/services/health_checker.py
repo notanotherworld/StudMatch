@@ -173,8 +173,10 @@ async def check_telegram_bot(bot) -> Dict[str, Any]:
             from aiogram import Bot
             from bot.utils.multi_bot import extract_bot_id
 
+            from bot.middlewares.retry import create_resilient_bot_session
+
             for tok in extra_tokens:
-                extra_bot = Bot(token=tok)
+                extra_bot = Bot(token=tok, session=create_resilient_bot_session())
                 try:
                     m_me = await extra_bot.get_me()
                     ok_mirrors.append(f"@{m_me.username}")
@@ -228,6 +230,9 @@ async def check_telegram_bot(bot) -> Dict[str, Any]:
 async def check_smtp() -> Dict[str, Any]:
     """Проверка сетевой доступности SMTP-сервера верификации."""
     start_time = time.perf_counter()
+    if not all((settings.SMTP_HOST, settings.SMTP_USER.strip(), settings.SMTP_PASSWORD)):
+        return dict(name="SMTP Mailer (Email)", status="SKIP", latency_ms=None,
+                    details="Почта не настроена · проверка отключена", error=None)
     host = settings.SMTP_HOST
     port = settings.SMTP_PORT
     try:
@@ -447,7 +452,9 @@ async def hourly_health_monitor(bot) -> None:
     while True:
         try:
             diag = await run_full_diagnostics(bot)
-            if diag["overall_status"] == "ERROR":
+            failed_list = [s for s in diag["services"]
+                           if s["status"] == "ERROR" and s["name"] != "Telegram Bot API"]
+            if failed_list:
                 logger.error(f"🚨 ОБНАРУЖЕН СБОЙ СИСТЕМЫ: {diag}")
 
                 # Находим суперадминов в БД с обязательным fallback на settings.admin_ids (если БД упала!)
@@ -468,7 +475,6 @@ async def hourly_health_monitor(bot) -> None:
                 except Exception as db_err:
                     logger.warning(f"Could not query Admin IDs from DB during outage, using settings.admin_ids: {db_err}")
 
-                failed_list = [s for s in diag["services"] if s["status"] == "ERROR"]
                 failed_str = "\n".join(
                     f"• <b>{html.escape(str(s.get('name', '')))}</b>: {html.escape(str(s.get('error', '')))}"
                     for s in failed_list

@@ -1,107 +1,96 @@
-"""
-Middleware повторных попыток запросов к Telegram Bot API (Auto-Retry on Network Timeout).
-Обеспечивает устойчивость бота к временным сетевым сбоям, лагам VPS и Flood Control от Telegram.
-"""
+"""Bounded Telegram transport. Never replay a possibly delivered write."""
 import asyncio
 import logging
 import socket
-from typing import Any
+from contextvars import ContextVar
 
-from aiogram import Bot
+import aiohttp
 from aiogram.client.session.aiohttp import AiohttpSession
-from aiogram.client.session.middlewares.base import BaseRequestMiddleware, NextRequestMiddlewareType
-from aiogram.exceptions import TelegramNetworkError, TelegramRetryAfter
-from aiogram.methods.base import TelegramMethod, TelegramType, Response
+from aiogram.client.session.middlewares.base import BaseRequestMiddleware
+from aiogram.exceptions import TelegramNetworkError, TelegramRetryAfter, TelegramServerError
 
 logger = logging.getLogger(__name__)
 
+retries = ContextVar('telegram_retries', default=0)
+
+TOTALS = {
+    'AnswerCallbackQuery': 3, 'AnswerPreCheckoutQuery': 3, 'GetMe': 5,
+    'SendMessage': 8, 'EditMessageText': 5, 'EditMessageReplyMarkup': 5,
+    'DeleteMessage': 5, 'SendPhoto': 15, 'SendMediaGroup': 25,
+    'SendVideo': 45, 'SendDocument': 45, 'GetFile': 8,
+}
+
+
+class TelegramSession(AiohttpSession):
+    async def make_request(self, bot, method, timeout=None):
+        name = type(method).__name__
+        # aiogram adds the session default to polling_timeout. Keep the
+        # server-side wait plus headroom, not the ordinary request budget.
+        if name == 'GetUpdates':
+            total = (method.timeout or 0) + 10
+        else:
+            total = min(self.timeout, TOTALS.get(name, 15))
+        if timeout is not None and timeout > 0:
+            total = min(total, timeout)
+        budget = aiohttp.ClientTimeout(total=total, connect=3, sock_connect=3)
+        return await super().make_request(bot, method, timeout=budget)
+
+
+def before_send(error):
+    # aiogram wraps aiohttp exceptions using implicit exception chaining.
+    cause = error.__cause__ or error.__context__
+    if isinstance(cause, aiohttp.ClientSSLError):
+        return False
+    # Older aiohttp lacks a distinct connect timeout: fail closed there.
+    return isinstance(cause, aiohttp.ClientConnectorError) or isinstance(
+        cause, getattr(aiohttp, "ConnectionTimeoutError", ())
+    )
+
 
 class RetryRequestMiddleware(BaseRequestMiddleware):
-    """
-    Автоматически повторяет запрос к Telegram Bot API при сетевых таймаутах
-    или временном ограничении частоты запросов (Flood Control / TelegramRetryAfter).
-    """
-
-    def __init__(self, max_retries: int = 3, delay: float = 1.0):
-        self.max_retries = max_retries
+    def __init__(self, max_retries: int = 2, delay: float = 0.25):
+        self.max_retries = max(0, max_retries)
         self.delay = delay
 
-    async def __call__(
-        self,
-        make_request: NextRequestMiddlewareType[TelegramType],
-        bot: Bot,
-        method: TelegramMethod[TelegramType],
-    ) -> Response[TelegramType]:
-        method_name = method.__class__.__name__
-
-        for attempt in range(self.max_retries + 1):
+    async def __call__(self, make_request, bot, method):
+        name = type(method).__name__
+        polling = name == 'GetUpdates'
+        read = name.startswith('Get')
+        limit = min(self.max_retries, 2 if read else 1)
+        if name in ('AnswerCallbackQuery', 'AnswerPreCheckoutQuery'):
+            limit = 0
+        for attempt in range(limit + 1):
+            if attempt:
+                retries.set(retries.get() + 1)
             try:
                 return await make_request(bot, method)
-            except TelegramRetryAfter as e:
-                if attempt < self.max_retries:
-                    wait_sec = e.retry_after + 0.5
-                    logger.warning(
-                        "Telegram FloodControl on %s. Sleeping %.1fs (attempt %d/%d)...",
-                        method_name,
-                        wait_sec,
-                        attempt + 1,
-                        self.max_retries,
-                    )
-                    await asyncio.sleep(wait_sec)
-                else:
-                    logger.error(
-                        "Telegram FloodControl on %s exceeded retries (%d): %s",
-                        method_name,
-                        self.max_retries,
-                        e,
-                    )
+            except TelegramRetryAfter as exc:
+                # Explicit rejection, not an ambiguous delivery. Polling must
+                # also respect the cooldown before dispatcher reconnects.
+                if polling:
+                    await asyncio.sleep(exc.retry_after + 0.5)
                     raise
-            except TelegramNetworkError as e:
-                if attempt < self.max_retries:
-                    sleep_time = self.delay * (1.5 ** attempt)
-                    # Для GetUpdates кратковременные разрывы (Errno 104, таймаут ожидания)
-                    # на первой попытке являются штатной частью long-polling цикла в Telegram.
-                    if method_name == "GetUpdates" and attempt == 0:
-                        logger.debug(
-                            "Telegram long-polling cycle reconnect on %s (%s). Reconnecting in %.1fs...",
-                            method_name,
-                            e.message or e,
-                            sleep_time,
-                        )
-                    else:
-                        logger.warning(
-                            "Telegram network glitch (%s) on %s. Retrying in %.1fs (attempt %d/%d)...",
-                            e.message or e,
-                            method_name,
-                            sleep_time,
-                            attempt + 1,
-                            self.max_retries,
-                        )
-                    await asyncio.sleep(sleep_time)
-                else:
-                    logger.error(
-                        "Telegram network error on %s failed after %d attempts: %s",
-                        method_name,
-                        self.max_retries + 1,
-                        e,
-                    )
+                if attempt >= limit or exc.retry_after > 2:
                     raise
+                await asyncio.sleep(exc.retry_after + 0.5)
+            except (TelegramNetworkError, TelegramServerError) as exc:
+                if polling:
+                    logger.debug('Telegram long-polling cycle reconnect via dispatcher')
+                    raise
+                if attempt >= limit or not (read or before_send(exc)):
+                    logger.warning('Telegram %s stopped after %d attempt(s): %s',
+                                   name, attempt + 1, type(exc).__name__)
+                    raise
+                logger.warning('Telegram network glitch on %s; retry %d/%d', name, attempt + 1, limit)
+                await asyncio.sleep(self.delay * (2 ** attempt))
 
 
-def create_resilient_bot_session(timeout: float = 60.0, max_retries: int = 3) -> AiohttpSession:
-    """
-    Создает устойчивую сессию aiohttp для aiogram:
-    1. Устанавливает явный таймаут запроса (по умолчанию 60 секунд).
-    2. Принудительно задает семейство адресов IPv4 (AF_INET), устраняя задержки и зависания
-       aiohappyeyeballs при отсутствии IPv6-маршрутизации в Docker/VPS.
-    3. Задает keepalive_timeout=30.0 и enable_cleanup_closed=True в TCPConnector для
-       предотвращения зависаний и сброса TCP соединений (Errno 104: Connection reset by peer).
-    4. Подключает RetryRequestMiddleware с экспоненциальной задержкой.
-    """
-    session = AiohttpSession(timeout=timeout)
-    # Принудительно используем IPv4 для надежного резолва и коннекта к api.telegram.org в Docker
-    session._connector_init["family"] = socket.AF_INET
-    session._connector_init["keepalive_timeout"] = 30.0
-    session._connector_init["enable_cleanup_closed"] = True
-    session.middleware(RetryRequestMiddleware(max_retries=max_retries, delay=1.0))
+def create_resilient_bot_session(timeout: float = 60.0, max_retries: int = 2) -> AiohttpSession:
+    session = TelegramSession(timeout=timeout)
+    session._connector_init.update(family=socket.AF_INET, keepalive_timeout=30.0, enable_cleanup_closed=True)
+    session.middleware(RetryRequestMiddleware(max_retries=max_retries))
     return session
+
+
+# Do not route a possibly accepted write through a different bot or format.
+STOP_FALLBACK = (TelegramNetworkError, TelegramServerError, TelegramRetryAfter)

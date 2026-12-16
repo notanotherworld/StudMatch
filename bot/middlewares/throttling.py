@@ -4,6 +4,7 @@ Throttling middleware — прогрессивная защита от спам�
 динамический таймер обратного отсчёта и фиксацию нарушителей в базе данных.
 """
 import asyncio
+from bot.services.interactive import mark_active, spawn
 import logging
 from typing import Callable, Awaitable, Any, Tuple
 from aiogram import BaseMiddleware
@@ -144,6 +145,7 @@ class ThrottlingMiddleware(BaseMiddleware):
             r = get_redis()
 
             # 1. Проверяем, находится ли пользователь в бане
+            spawn(mark_active, limited=False)
             ban_ttl = await r.ttl(f"temp_ban:{user_id}")
             if ban_ttl > 0:
                 # Троттлим предупреждение об активном бане (максимум 1 раз в 4 секунды)
@@ -218,6 +220,7 @@ class CallbackThrottlingMiddleware(BaseMiddleware):
             r = get_redis()
 
             # 1. Проверяем бан
+            spawn(mark_active, limited=False)
             ban_ttl = await r.ttl(f"temp_ban:{user_id}")
             if ban_ttl > 0:
                 time_str = format_ban_ttl(ban_ttl)
@@ -230,11 +233,11 @@ class CallbackThrottlingMiddleware(BaseMiddleware):
             # 2. Проверяем частоту кликов
             is_strict = await get_system_setting("anti_flood_strict", "false")
             strict_on = is_strict.lower() in ("true", "1", "yes", "on")
-            limit_sec = 2 if strict_on else 1
+            limit_ms = 2000 if strict_on else max(1, round(self.rate_limit * 1000))
             max_cb_viols = 5 if strict_on else 8
 
             key = f"cb_throttle:{user_id}"
-            if await r.exists(key):
+            if not await r.set(key, "1", nx=True, px=limit_ms):
                 viol_key = f"cb_viols:{user_id}"
                 viols = await r.incr(viol_key)
                 await r.expire(viol_key, 10)
@@ -257,7 +260,6 @@ class CallbackThrottlingMiddleware(BaseMiddleware):
                     pass
                 return
 
-            await r.setex(key, limit_sec, "1")
         except Exception as e:
             logger.debug(f"CallbackThrottlingMiddleware error: {e}")
 

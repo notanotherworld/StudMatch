@@ -7,6 +7,7 @@
 import os
 import json
 import asyncio
+from bot.services.interactive import yield_to_users
 import logging
 import uuid
 from datetime import datetime, timezone, timedelta
@@ -172,6 +173,7 @@ async def execute_broadcast_delivery(bot: Bot, broadcast_id: uuid.UUID) -> dict:
 
     try:
         for uid, src_bot_id in recipients:
+            await yield_to_users()
             try:
                 ok_res = None
                 if photo_input:
@@ -321,6 +323,7 @@ async def streak_reminders_loop(bot: Bot) -> None:
                         recipients_1800.append((uid, src_bot_id, s_days, max(1, 5 - swipes_today)))
 
                 for uid, src_bot_id, s_days, needed in recipients_1800:
+                    await yield_to_users()
                     kb = InlineKeyboardMarkup(inline_keyboard=[[
                         InlineKeyboardButton(text="🔥 Зажечь огонёк (лента)", web_app=WebAppInfo(url=settings.webapp_url))
                     ]])
@@ -372,6 +375,7 @@ async def streak_reminders_loop(bot: Bot) -> None:
                         recipients_2230.append((uid, src_bot_id, s_days, max(1, 5 - swipes_today)))
 
                 for uid, src_bot_id, s_days, needed in recipients_2230:
+                    await yield_to_users()
                     kb = InlineKeyboardMarkup(inline_keyboard=[[
                         InlineKeyboardButton(text="⚡️ Спасти стрик прямо сейчас", web_app=WebAppInfo(url=settings.webapp_url))
                     ]])
@@ -402,6 +406,7 @@ async def streak_reminders_loop(bot: Bot) -> None:
 
                 # Уведомляем тех, кого спасла заморозка
                 for uid, streak in res_dict.get("frozen", []):
+                    await yield_to_users()
                     kb = InlineKeyboardMarkup(inline_keyboard=[[
                         InlineKeyboardButton(text="🔥 Открыть StudMatch", web_app=WebAppInfo(url=settings.webapp_url))
                     ]])
@@ -418,6 +423,7 @@ async def streak_reminders_loop(bot: Bot) -> None:
 
                 # Уведомляем тех, у кого серия прервалась, но доступна отработка 48ч
                 for uid, streak in res_dict.get("broken", []):
+                    await yield_to_users()
                     kb = InlineKeyboardMarkup(inline_keyboard=[[
                         InlineKeyboardButton(text="🩹 Отработать пропуск (25 🎓)", web_app=WebAppInfo(url=settings.webapp_url))
                     ]])

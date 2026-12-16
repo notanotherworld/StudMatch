@@ -6,6 +6,7 @@
 """
 import os
 import asyncio
+from bot.services.interactive import yield_to_users
 import logging
 from typing import Optional, List, Dict, Any
 from aiogram import Bot
@@ -59,6 +60,7 @@ async def send_update_announcement(bot: Bot, custom_text: Optional[str] = None) 
     from bot.utils.multi_bot import send_message_to_user
 
     for uid, src_bot_id in recipients:
+        await yield_to_users()
         try:
             ok_res = await send_message_to_user(
                 uid,

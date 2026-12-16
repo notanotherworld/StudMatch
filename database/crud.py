@@ -14,7 +14,7 @@ from sqlalchemy import select, update, and_, or_, func, case, exists, Float
 from sqlalchemy.sql import expression
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import selectinload, contains_eager
 
 logger = logging.getLogger(__name__)
 MSK_TZ = timezone(timedelta(hours=3))
@@ -495,6 +495,7 @@ async def get_next_profile(
     viewer_id: int,
     mode: Optional[ModeEnum] = None,
     exclude_ids: Optional[Collection[int]] = None,
+    *, prepared: Optional[list[int]] = None,
 ) -> Optional[Profile]:
     """
     Умный бесконечный алгоритм выдачи анкет:
@@ -711,11 +712,18 @@ async def get_next_profile(
         *search_filters,
     ]
 
+    # Hints affect only tie-breaking. Eligibility, incoming likes and paid
+    # priority are recomputed on every request; no profile data is cached.
+    hints = []
+    if prepared:
+        hints.append(case({uid: rank for rank, uid in enumerate(prepared[:2])},
+                          value=Profile.user_id, else_=2))
+        prepared.clear()
     base_query = (
         select(Profile)
         .options(
-            selectinload(Profile.user).selectinload(User.university),
-            selectinload(Profile.user).selectinload(User.privacy),
+            contains_eager(Profile.user).joinedload(User.university),
+            contains_eager(Profile.user).joinedload(User.privacy),
         )
         .join(User, Profile.user_id == User.id)
         .order_by(
@@ -723,6 +731,7 @@ async def get_next_profile(
             case((and_(User.boost_until.is_not(None), User.boost_until > now), 1), else_=0).desc(),
             case((and_(User.premium_until.is_not(None), User.premium_until > now), 1), else_=0).desc(),
             User.email_verified.desc(),
+            *hints,
             # Взвешенный джиттер для свежих анкет (priority == 2): рейтинг дает преимущество, но с рандомизацией
             case(
                 (priority == 2, Profile.rating_score * 0.7 + (random_normalized() * 35.0)),
@@ -754,8 +763,12 @@ async def get_next_profile(
         )
 
     q1 = base_query.where(and_(*q1_conds))
-    result = await db.execute(q1)
-    candidate = result.scalar_one_or_none()
+    if prepared is not None:
+        rows = (await db.execute(q1.limit(3))).scalars().all()
+        prepared.extend(row.user_id for row in rows[1:])
+        candidate = rows[0] if rows else None
+    else:
+        candidate = (await db.execute(q1)).scalar_one_or_none()
     if candidate:
         return candidate
 

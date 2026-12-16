@@ -397,7 +397,7 @@ async def cmd_health(message: Message, user: User, db: AsyncSession, state: FSMC
 
     lines = []
     for s in diag["services"]:
-        icon = "✅" if s["status"] == "OK" else ("⚠️" if s["status"] == "WARN" else "❌")
+        icon = {"OK": "✅", "WARN": "⚠️", "SKIP": "➖"}.get(s["status"], "❌")
         lat = f" <code>({s['latency_ms']} ms)</code>" if s["latency_ms"] is not None else ""
         safe_name = html.escape(str(s.get("name", "")))
         safe_details = html.escape(str(s.get("details", "")))

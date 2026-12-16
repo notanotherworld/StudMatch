@@ -14,6 +14,7 @@ import logging
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from aiogram import Bot
+from bot.middlewares.retry import STOP_FALLBACK, create_resilient_bot_session
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -218,7 +219,7 @@ async def _deliver_to_user(
         owns_session = False
         try:
             if is_token:
-                bot_obj = Bot(token=candidate)
+                bot_obj = Bot(token=candidate, session=create_resilient_bot_session())
                 owns_session = True
             else:
                 bot_obj = candidate
@@ -231,6 +232,10 @@ async def _deliver_to_user(
                 await _persist_user_source_bot_id(user_id, succeeded_bot_id, db=db)
 
             return result
+        except STOP_FALLBACK:
+            if method_name == "send_photo":
+                raise  # caller must not resend as text
+            return None
         except (TelegramForbiddenError, TelegramBadRequest) as exc:
             logger.debug(
                 "Multi-bot %s to user %s failed via bot %s: %s",

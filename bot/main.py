@@ -116,6 +116,9 @@ async def main() -> None:
     dp = Dispatcher(storage=storage)
 
     # Middleware (порядок важен: антифлуд ПЕРЕД maintenance, чтобы щит не вызывал само-DoS)
+    from bot.services.performance import Timing, Monitor
+    dp.message.middleware(Timing())
+    dp.callback_query.middleware(Timing())
     dp.message.middleware(MediaGroupMiddleware())
     dp.message.middleware(ThrottlingMiddleware(rate_limit=1.0))
     dp.message.middleware(MaintenanceMiddleware())
@@ -195,15 +198,21 @@ async def main() -> None:
     # Запускаем фоновый мониторинг здоровья системы (раз в час)
     from bot.services.health_checker import hourly_health_monitor
     _spawn(hourly_health_monitor(primary_bot))
+    performance_task = _spawn(Monitor().run(primary_bot))
 
     try:
         await dp.start_polling(
             *active_bots,
             polling_timeout=20,
+            close_bot_session=False,
             allowed_updates=["message", "callback_query"],
         )
 
     finally:
+        from bot.services.interactive import drain
+        performance_task.cancel()
+        await asyncio.gather(performance_task, return_exceptions=True)
+        await drain()
         clear_running_bots()
         for active_bot in active_bots:
             try:

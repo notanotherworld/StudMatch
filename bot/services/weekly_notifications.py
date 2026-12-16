@@ -4,6 +4,7 @@
 Неделя B: 📢 Карьерный челлендж недели (+60 бонусных баллов)
 """
 import asyncio
+from bot.services.interactive import yield_to_users
 import html
 import math
 import logging
@@ -63,6 +64,7 @@ async def run_weekly_rank_notifications(bot: Bot) -> dict:
         if not profile.user or not profile.user.is_active:
             continue
 
+        await yield_to_users()
         user_id = profile.user_id
         src_bot_id = getattr(profile.user, "source_bot_id", None)
         score = profile.rating_score or 0.0
@@ -133,6 +135,7 @@ async def run_weekly_challenge_notifications(bot: Bot) -> dict:
     from bot.utils.multi_bot import send_message_to_user
 
     for uid, src_bot_id in recipients:
+        await yield_to_users()
         try:
             ok_res = await send_message_to_user(
                 uid,

@@ -506,7 +506,7 @@ async def test_bot_fixes_routing_throttling_and_health():
 
     fake_redis = MagicMock()
     fake_redis.ttl = AsyncMock(return_value=-2)
-    fake_redis.exists = AsyncMock(side_effect=[0, 1])
+    fake_redis.set = AsyncMock(side_effect=lambda key, *a, **kw: (handler.call_count == 0) if key.startswith("cb_throttle:") else True)
     fake_redis.setex = AsyncMock()
     fake_redis.incr = AsyncMock(return_value=1)
     fake_redis.expire = AsyncMock()

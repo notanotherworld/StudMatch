@@ -5,7 +5,11 @@
 import html
 import uuid
 from typing import Optional
+import asyncio
+from bot.services.interactive import spawn
+from collections import OrderedDict
 from aiogram import Router, F
+from bot.middlewares.retry import STOP_FALLBACK
 from aiogram.filters import StateFilter
 from aiogram.types import Message, CallbackQuery, WebAppInfo
 from aiogram.fsm.context import FSMContext
@@ -334,6 +338,9 @@ def _safe_media_caption(caption: str, max_len: int = 1024) -> str:
     return candidate + closing + suffix
 
 
+_prepared = OrderedDict()
+
+
 async def send_next_card(
     bot,
     chat_id: int,
@@ -376,6 +383,8 @@ async def send_next_card(
                     reply_markup=kb,
                 )
                 return
+            except STOP_FALLBACK:
+                raise
             except Exception as pe:
                 logger.warning(f"send_photo failed for project {project.id}: {pe}")
 
@@ -387,7 +396,13 @@ async def send_next_card(
         )
         return
 
-    profile = await get_next_profile(db, viewer_id=user.id, mode=user.mode)
+    key = (user.id, user.mode)
+    hints = _prepared.pop(key, [])
+    profile = await get_next_profile(db, viewer_id=user.id, mode=user.mode, prepared=hints)
+    if hints:
+        _prepared[key] = hints
+        if len(_prepared) > 1024:
+            _prepared.popitem(last=False)
 
     if not profile:
         from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -479,7 +494,9 @@ async def send_next_card(
 
     # Скрытие приватных фото до взаимного мэтча
     from database.crud import get_or_create_user_privacy
-    cand_privacy = await get_or_create_user_privacy(db, profile.user_id)
+    cand_privacy = getattr(cand_user, "__dict__", {}).get("privacy")
+    if cand_privacy is None:
+        cand_privacy = await get_or_create_user_privacy(db, profile.user_id)
     priv_photos = set(cand_privacy.private_photos or [])
     if priv_photos and len(photos) > 1:
         has_match = bool(await get_match_between_users(db, user.id, profile.user_id, mode=user.mode))
@@ -524,6 +541,8 @@ async def send_next_card(
                     reply_markup=kb,
                 )
                 return
+            except STOP_FALLBACK:
+                raise
             except Exception as me:
                 logger.warning(f"send_media_group failed: {me}, fallback to single photo")
 
@@ -540,6 +559,8 @@ async def send_next_card(
                     reply_markup=kb,
                 )
                 return
+            except STOP_FALLBACK:
+                raise
             except Exception as pe:
                 logger.warning(f"send_photo failed with input {p_input}: {pe}")
 
@@ -555,6 +576,8 @@ async def send_next_card(
                     reply_markup=kb,
                 )
                 return
+            except STOP_FALLBACK:
+                raise
             except Exception as ve:
                 logger.warning(f"send_video failed: {ve}")
 
@@ -689,6 +712,8 @@ async def open_user_profile(callback: CallbackQuery, user: User, db: AsyncSessio
                     reply_markup=reply_kb,
                 )
                 return
+            except STOP_FALLBACK:
+                raise
             except Exception as pe:
                 logger.warning(f"send_photo failed: {pe}, trying fallback send_message")
 
@@ -1206,6 +1231,31 @@ async def show_how_to_top(callback: CallbackQuery):
     await callback.message.answer(HOW_TO_TOP_TEXT, parse_mode="HTML")
 
 
+async def _deliver_like(bot, sender_id, target_id, mode, action, letter=None):
+    from database.session import AsyncSessionLocal
+    async with AsyncSessionLocal() as db:
+        sender = await get_user(db, sender_id)
+        if not sender or not sender.is_active or sender.mode != mode:
+            return
+        if await get_match_between_users(db, sender_id, target_id, mode=mode):
+            return
+        await send_like_notification(bot=bot, from_user=sender, target_user_id=target_id,
+                                     action=action, db=db, letter_text=letter)
+
+
+async def _clear_card(message):
+    try:
+        await message.delete()
+    except Exception:
+        await message.edit_reply_markup(reply_markup=None)
+
+
+async def _ack(callback):
+    # Start the acknowledgement now without blocking on Telegram's response.
+    spawn(callback.answer, limited=False)
+    await asyncio.sleep(0)
+
+
 async def send_like_notification(
     bot,
     target_user_id: int,
@@ -1327,6 +1377,8 @@ async def send_like_notification(
                         reply_markup=kb,
                     )
                     return
+                except STOP_FALLBACK:
+                    return
                 except Exception as e:
                     logger.warning(f"send_like_notification media group failed: {e}")
 
@@ -1346,6 +1398,8 @@ async def send_like_notification(
                 )
                 if sent_photo is not None:
                     return
+            except STOP_FALLBACK:
+                return
             except Exception as e:
                 logger.warning(f"send_like_notification photo failed: {e}")
 
@@ -1378,9 +1432,10 @@ async def process_incoming_like(callback: CallbackQuery, user: User, db: AsyncSe
         except ValueError:
             like_mode = user.mode
 
+    await _ack(callback)
     target = await get_user(db, target_id)
     if not target or not target.is_active or not target.profile:
-        await callback.answer("Анкета больше не найдена.", show_alert=True)
+        await callback.message.answer("Анкета больше не найдена.")
         return
 
     is_match = await create_swipe(db, from_id=user.id, to_id=target_id, action=SwipeAction.like, mode=like_mode)
@@ -1397,7 +1452,7 @@ async def process_incoming_like(callback: CallbackQuery, user: User, db: AsyncSe
         match_id = m.id if m else None
 
         # Уведомляем текущего пользователя
-        await callback.message.answer(
+        spawn(callback.message.answer,
             f"🎉 <b>Это взаимно!</b>\n\n"
             f"Ты и <b>{html.escape(target_name)}</b> понравились друг другу!\n\n"
             f"💬 Начните общение во встроенном чате приложения. Прямой контакт в Telegram откроется только по обоюдному согласию.",
@@ -1406,23 +1461,17 @@ async def process_incoming_like(callback: CallbackQuery, user: User, db: AsyncSe
         )
 
         # Уведомляем инициатора первого лайка
-        try:
-            from bot.utils.multi_bot import send_message_to_user
-            await send_message_to_user(
+        from bot.utils.multi_bot import send_message_to_user
+        spawn(send_message_to_user,
                 target_id,
                 f"🎉 <b>Это взаимно!</b>\n\n"
                 f"<b>{html.escape(my_name)}</b> ответил(а) взаимностью на твой лайк!\n\n"
                 f"💬 Начните общение во встроенном чате приложения. Прямой контакт в Telegram откроется только по обоюдному согласию.",
-                db=db,
                 default_bot=callback.bot,
                 reply_markup=match_keyboard(match_id=match_id),
             )
-        except Exception:
-            pass
-
-        await callback.answer("🎉 Это взаимно!")
     else:
-        await callback.answer("❤️ Лайк отправлен!")
+
         await callback.message.answer(
             "❤️ <i>Симпатия сохранена! Если пользователь ответит взаимностью, ты сразу получишь уведомление.</i>",
             parse_mode="HTML",
@@ -1446,6 +1495,7 @@ async def process_incoming_skip(callback: CallbackQuery, user: User, db: AsyncSe
         except ValueError:
             like_mode = user.mode
 
+    await _ack(callback)
     await create_swipe(db, from_id=user.id, to_id=target_id, action=SwipeAction.skip, mode=like_mode)
 
     try:
@@ -1453,7 +1503,6 @@ async def process_incoming_skip(callback: CallbackQuery, user: User, db: AsyncSe
     except Exception:
         pass
 
-    await callback.answer("Пропущено")
     await callback.message.answer(
         "⏭ <i>Анкета пропущена. Ты всегда можешь продолжить поиск в меню «🔍 Смотреть анкеты».</i>",
         parse_mode="HTML",
@@ -1538,6 +1587,9 @@ async def prompt_letter(callback: CallbackQuery, state: FSMContext, user: User, 
 
 
 # ─── Обработка свайпов (Callback) ─────────────────────────────
+_pending_swipes = set()
+
+
 @router.callback_query(F.data.startswith("swipe:"))
 async def swipe_callback(callback: CallbackQuery, user: User, db: AsyncSession):
     """
@@ -1567,6 +1619,20 @@ async def swipe_callback(callback: CallbackQuery, user: User, db: AsyncSession):
         await callback.answer("Нельзя свайпать свой профиль!", show_alert=True)
         return
 
+    # Per-process guard also covers a missing Redis or a slow commit past TTL.
+    key = (user.id, user.mode, target_id)
+    if key in _pending_swipes:
+        await _ack(callback)
+        return
+    _pending_swipes.add(key)
+    try:
+        await _ack(callback)
+        await _save_and_advance(callback, user, db, action_str, target_id)
+    finally:
+        _pending_swipes.discard(key)
+
+
+async def _save_and_advance(callback, user, db, action_str, target_id):
     # Проверяем существующий свайп ДО списания суперлайка и трекинга дейликов (BOT-H13)
     existing_swipe = await db.scalar(
         select(Swipe)
@@ -1581,7 +1647,7 @@ async def swipe_callback(callback: CallbackQuery, user: User, db: AsyncSession):
         .limit(1)
     )
     if existing_swipe and existing_swipe.action in (SwipeAction.like, SwipeAction.superlike):
-        await callback.answer("Ты уже оценил(а) эту анкету.")
+        await callback.message.answer("Ты уже оценил(а) эту анкету.")
         try:
             await callback.message.delete()
         except Exception:
@@ -1600,7 +1666,6 @@ async def swipe_callback(callback: CallbackQuery, user: User, db: AsyncSession):
             builder.button(text="⭐️ 5 суперлайков — 65 🎓", callback_data="shop:buy:superlike_5")
             builder.button(text="🏪 В магазин", callback_data="shop:main")
             builder.adjust(1)
-            await callback.answer("⭐ У тебя закончились суперлайки!", show_alert=True)
             await callback.message.answer(
                 "⭐ <b>Закончились суперлайки?</b>\n\n"
                 "Ты можешь мгновенно приобрести суперлайк за накопленные 🎓 «Зачёты» или оформить Премиум в Магазине:",
@@ -1610,7 +1675,7 @@ async def swipe_callback(callback: CallbackQuery, user: User, db: AsyncSession):
             return
         ok = await deduct_superlike(db, user.id)
         if not ok:
-            await callback.answer("Нет суперлайков!", show_alert=True)
+            await callback.message.answer("Нет суперлайков!")
             return
         action = SwipeAction.superlike
     elif action_str == "like":
@@ -1635,7 +1700,7 @@ async def swipe_callback(callback: CallbackQuery, user: User, db: AsyncSession):
         match_id = m.id if m else None
 
         # Уведомляем инициатора
-        await callback.message.answer(
+        spawn(callback.message.answer,
             f"🎉 <b>Это взаимно!</b>\n\n"
             f"Ты и <b>{html.escape(target_name)}</b> понравились друг другу!\n\n"
             f"💬 Начните общение во встроенном чате приложения. Прямой контакт в Telegram откроется только по обоюдному согласию.",
@@ -1644,47 +1709,20 @@ async def swipe_callback(callback: CallbackQuery, user: User, db: AsyncSession):
         )
 
         # Уведомляем вторую сторону
-        try:
-            from bot.utils.multi_bot import send_message_to_user
-            await send_message_to_user(
+        from bot.utils.multi_bot import send_message_to_user
+        spawn(send_message_to_user,
                 target_id,
                 f"🎉 <b>Это взаимно!</b>\n\n"
                 f"<b>{html.escape(my_name)}</b> и ты понравились друг другу!\n\n"
                 f"💬 Начните общение во встроенном чате приложения. Прямой контакт в Telegram откроется только по обоюдному согласию.",
-                db=db,
                 default_bot=callback.bot,
                 reply_markup=match_keyboard(match_id=match_id),
             )
-        except Exception:
-            pass
+    elif action in (SwipeAction.like, SwipeAction.superlike):
+        spawn(_deliver_like, callback.bot, user.id, target_id, user.mode, action)
 
-        await callback.answer("🎉 Это взаимно!")
-    else:
-        # Если лайк или суперлайк (не скип) — отправляем красивое уведомление с анкетой
-        if action in (SwipeAction.like, SwipeAction.superlike):
-            try:
-                await send_like_notification(
-                    bot=callback.bot,
-                    target_user_id=target_id,
-                    from_user=user,
-                    action=action,
-                    db=db,
-                )
-            except Exception as e:
-                logger.warning(f"Failed to send like notification: {e}")
-
-        icons = {"like": "❤️ Лайк", "superlike": "⭐ Суперлайк", "skip": "⏭ Скип", "dislike": "⏭ Скип"}
-        await callback.answer(icons.get(action_str, "✅"))
-
-    # Удаляем или очищаем текущую карточку
-    try:
-        await callback.message.delete()
-    except Exception:
-        try:
-            await callback.message.edit_reply_markup(reply_markup=None)
-        except Exception:
-            pass
-
+    # Prepare the next eligible card while Telegram removes the previous one.
+    spawn(_clear_card, callback.message, limited=False)
     # Автоматически отправляем СЛЕДУЮЩУЮ анкету!
     await send_next_card(callback.bot, callback.message.chat.id, user, db)
 
@@ -1880,7 +1918,7 @@ async def pswipe_superlike_callback(callback: CallbackQuery, user: User, db: Asy
 
     ok = await deduct_superlike(db, user.id)
     if not ok:
-        await callback.answer("Нет суперлайков!", show_alert=True)
+        await callback.message.answer("Нет суперлайков!")
         return
 
     if existing_proj_swipe is None:
@@ -2173,42 +2211,26 @@ async def send_letter(message: Message, state: FSMContext, user: User, db: Async
         m = await get_match_between_users(db, user.id, target_id, mode=user.mode)
         match_id = m.id if m else None
 
-        await message.answer(
+        spawn(message.answer,
             f"🎉 <b>Это взаимно!</b>\n\n"
             f"Ты и <b>{html.escape(target_name)}</b> понравились друг другу!\n\n"
             f"💬 Начните общение во встроенном чате приложения. Прямой контакт в Telegram откроется только по обоюдному согласию.",
             parse_mode="HTML",
             reply_markup=match_keyboard(match_id=match_id),
         )
-        try:
-            from bot.utils.multi_bot import send_message_to_user
-            await send_message_to_user(
+        from bot.utils.multi_bot import send_message_to_user
+        spawn(send_message_to_user,
                 target_id,
                 f"🎉 <b>Это взаимно!</b>\n\n"
                 f"<b>{html.escape(my_name)}</b> и ты понравились друг другу!\n\n"
                 f"💬 Начните общение во встроенном чате приложения. Прямой контакт в Telegram откроется только по обоюдному согласию.",
-                db=db,
                 default_bot=message.bot,
                 reply_markup=match_keyboard(match_id=match_id),
             )
-        except Exception:
-            pass
     else:
-        # Отправляем карточку с прикреплённым письмом и кнопками
-        try:
-            await send_like_notification(
-                bot=message.bot,
-                target_user_id=target_id,
-                from_user=user,
-                action=SwipeAction.like,
-                letter_text=text,
-                db=db,
-            )
-        except Exception as e:
-            logger.warning(f"Failed to send letter notification: {e}")
-
+        spawn(_deliver_like, message.bot, user.id, target_id, user.mode, SwipeAction.like, text)
         await message.answer(
-            f"✅ <b>Письмо отправлено для {html.escape(target_name)}!</b>",
+            f"✅ <b>Письмо сохранено для {html.escape(target_name)}!</b>",
             parse_mode="HTML",
         )
 

@@ -24,7 +24,9 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 from aiogram import Bot
 from aiogram.types import Message, User as TgUser
-from aiogram.methods import SendMessage
+from aiogram.methods import SendMessage, GetMe
+import pytest
+import aiohttp
 from aiogram.exceptions import TelegramNetworkError
 from contextlib import contextmanager
 import logging
@@ -61,7 +63,7 @@ def test_retry_on_network_error():
     async def _run():
         middleware = RetryRequestMiddleware(max_retries=2, delay=0.01)
         bot = MagicMock(spec=Bot)
-        method = SendMessage(chat_id=123, text="Test")
+        method = GetMe()
 
         # Имитируем: 1-я попытка — ошибка сети (таймаут), 2-я попытка — успех
         mock_make_request = AsyncMock(side_effect=[
@@ -82,7 +84,7 @@ def test_retry_exhausted_raises():
     async def _run():
         middleware = RetryRequestMiddleware(max_retries=2, delay=0.01)
         bot = MagicMock(spec=Bot)
-        method = SendMessage(chat_id=123, text="Test")
+        method = GetMe()
 
         mock_make_request = AsyncMock(side_effect=TelegramNetworkError(method=method, message="Permanent timeout"))
 
@@ -126,7 +128,9 @@ def test_retry_getupdates_logging():
                 TelegramNetworkError(method=get_updates_method, message="Request timeout error"),
                 MagicMock(status="ok", result=[])
             ])
-            await middleware(mock_make_request, bot, get_updates_method)
+            with pytest.raises(TelegramNetworkError):
+                await middleware(mock_make_request, bot, get_updates_method)
+            assert mock_make_request.await_count == 1
             # Убеждаемся, что debug был вызван, а warning НЕ был вызван на attempt 0 для GetUpdates
             assert any("Telegram long-polling cycle reconnect" in msg for msg in mock_log["debug"])
             assert not any("Request timeout error" in msg for msg in mock_log["warning"])
@@ -134,10 +138,10 @@ def test_retry_getupdates_logging():
         # 2. Обычный запрос (SendMessage): на первой же ошибке должен быть залогирован в WARNING
         send_msg_method = SendMessage(chat_id=123, text="Hi")
         with unittest_mock_logger() as mock_log:
-            mock_make_request = AsyncMock(side_effect=[
-                TelegramNetworkError(method=send_msg_method, message="Request timeout error"),
-                MagicMock(status="ok", result=MagicMock())
-            ])
+            connect_error = TelegramNetworkError(method=send_msg_method, message="connect")
+            connect_error.__context__ = aiohttp.ConnectionTimeoutError()
+            mock_make_request = AsyncMock()
+            mock_make_request.side_effect = [connect_error, True]
             await middleware(mock_make_request, bot, send_msg_method)
             assert any("Telegram network glitch" in msg for msg in mock_log["warning"])
 
