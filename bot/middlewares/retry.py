@@ -21,6 +21,16 @@ TOTALS = {
 }
 
 
+class TelegramConnector(aiohttp.TCPConnector):
+    async def _resolve_host(self, host, port, traces=None):
+        # aiohttp rotates cached DNS results. Prefer IPv6 even on cache hits,
+        # retaining every IPv4 candidate for Happy Eyeballs.
+        addresses = await super()._resolve_host(host, port, traces=traces)
+        if host == 'api.telegram.org':
+            return sorted(addresses, key=lambda a: a['family'] != socket.AF_INET6)
+        return addresses
+
+
 class TelegramSession(AiohttpSession):
     async def make_request(self, bot, method, timeout=None):
         name = type(method).__name__
@@ -87,7 +97,15 @@ class RetryRequestMiddleware(BaseRequestMiddleware):
 
 def create_resilient_bot_session(timeout: float = 60.0, max_retries: int = 2) -> AiohttpSession:
     session = TelegramSession(timeout=timeout)
-    session._connector_init.update(family=socket.AF_INET, keepalive_timeout=30.0, enable_cleanup_closed=True)
+    session._connector_type = TelegramConnector
+    # Race TCP connections, not HTTP requests. Only the winning socket sends the method.
+    session._connector_init.update(
+        family=socket.AF_UNSPEC,
+        happy_eyeballs_delay=0.25,
+        interleave=1,
+        keepalive_timeout=180.0,
+        enable_cleanup_closed=True,
+    )
     session.middleware(RetryRequestMiddleware(max_retries=max_retries))
     return session
 

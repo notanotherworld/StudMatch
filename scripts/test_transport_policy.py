@@ -113,3 +113,67 @@ async def test_real_disconnect_after_post_is_not_replayed():
             with pytest.raises(TelegramNetworkError):
                 await bot.send_message(1, 'sample')
     assert len(received) == 1 and b'sample' in received[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('address', ['127.0.0.1', '::1'])
+async def test_family_fallback_and_reuse(address):
+    import socket
+    from aiohttp import web
+    from aiogram import Bot
+    from aiogram.client.telegram import TelegramAPIServer
+
+    transports = []
+    families = []
+
+    async def get_me(request):
+        transports.append(request.transport)
+        return web.json_response({'ok': True, 'result': {'id': 123456, 'is_bot': True, 'first_name': 'Test'}})
+
+    class Resolver(aiohttp.abc.AbstractResolver):
+        async def resolve(self, host, port=0, family=socket.AF_INET):
+            families.append(family)
+            other = '::1' if address == '127.0.0.1' else '127.0.0.1'
+            return [dict(hostname=host, host=ip, port=port, proto=socket.IPPROTO_TCP,
+                         family=socket.AF_INET6 if ':' in ip else socket.AF_INET, flags=0)
+                    for ip in (other, address)]
+
+        async def close(self):
+            pass
+
+    app = web.Application()
+    app.router.add_post('/{token}/getMe', get_me)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    try:
+        site = web.TCPSite(runner, address, 0)
+        try:
+            await site.start()
+        except OSError:
+            if address == '::1':
+                pytest.skip('IPv6 loopback unavailable')
+            raise
+        port = runner.addresses[0][1]
+        session = create_resilient_bot_session(max_retries=0)
+        session._connector_init['resolver'] = Resolver()
+        session.api = TelegramAPIServer.from_base(f'http://telegram.test:{port}')
+        async with Bot('123456:TEST_TRANSPORT', session=session) as bot:
+            await bot.get_me()
+            await bot.get_me()
+            assert len(transports) == 2 and transports[0] is transports[1]
+            assert families == [socket.AF_UNSPEC]
+    finally:
+        await runner.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_telegram_prefers_ipv6_after_dns_cache_rotation():
+    import socket
+    session = create_resilient_bot_session()
+    v4 = dict(family=socket.AF_INET, host='127.0.0.1')
+    v6 = dict(family=socket.AF_INET6, host='::1')
+    async with session._connector_type(**session._connector_init) as connector:
+        with patch.object(aiohttp.TCPConnector, '_resolve_host', new_callable=AsyncMock) as lookup:
+            lookup.side_effect = [[v4, v6], [v6, v4], [v4]]
+            for expected in [[v6, v4], [v6, v4], [v4]]:
+                assert await connector._resolve_host('api.telegram.org', 443) == expected

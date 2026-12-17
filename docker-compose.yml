@@ -79,6 +79,10 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: studmatch-bot
+    networks:
+      default: {}
+      telegram:
+        gw_priority: 1
     restart: unless-stopped
     command: python3 -m bot.main
     env_file: .env
@@ -108,6 +112,11 @@ services:
         condition: service_started
     volumes:
       - .:/app
+
+networks:
+  telegram:
+    driver: bridge
+    enable_ipv6: true
 
 volumes:
   postgres_data:

@@ -2,7 +2,7 @@
 Тестирование отказоустойчивости сетевого слоя бота и обработки сетевых ошибок (Network Resilience Tests):
 1. RetryRequestMiddleware — автоматический повтор при TelegramNetworkError.
 2. RetryRequestMiddleware — обработка FloodControl (TelegramRetryAfter).
-3. create_resilient_bot_session — принудительный IPv4 (AF_INET) и конфигурация таймаутов.
+3. create_resilient_bot_session — IPv4/IPv6 (AF_UNSPEC) и конфигурация таймаутов.
 4. MaintenanceMiddleware — безопасный перехват TelegramNetworkError без падения пайплайна бота.
 """
 import asyncio
@@ -101,15 +101,15 @@ def test_retry_exhausted_raises():
     asyncio.run(_run())
 
 
-def test_resilient_session_ipv4():
-    """Проверка параметров сессии: явный таймаут, AF_INET (IPv4) и keepalive/cleanup."""
+def test_resilient_session_dual_stack():
+    """Проверка параметров сессии: явный таймаут, AF_UNSPEC и keepalive/cleanup."""
     session = create_resilient_bot_session(timeout=25.0, max_retries=2)
     assert session.timeout == 25.0
-    assert session._connector_init.get("family") == socket.AF_INET
-    assert session._connector_init.get("keepalive_timeout") == 30.0
+    assert session._connector_init.get("family") == socket.AF_UNSPEC
+    assert session._connector_init.get("keepalive_timeout") == 180.0
     assert session._connector_init.get("enable_cleanup_closed") is True
     assert len(session.middleware._middlewares) == 1
-    print("  ✅ [3] create_resilient_bot_session настраивает IPv4, keepalive и middleware: УСПЕШНО")
+    print("  ✅ [3] create_resilient_bot_session настраивает IPv4/IPv6, keepalive и middleware: УСПЕШНО")
 
 
 def test_retry_getupdates_logging():
@@ -189,7 +189,7 @@ if __name__ == "__main__":
     print("=" * 70)
     test_retry_on_network_error()
     test_retry_exhausted_raises()
-    test_resilient_session_ipv4()
+    test_resilient_session_dual_stack()
     test_retry_getupdates_logging()
     test_maintenance_middleware_network_error_safety()
     print("=" * 70)
