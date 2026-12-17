@@ -23,14 +23,14 @@
 <div class="card"><small>{{ label }}</small><strong>{{ last[field] ~ ' ' ~ unit if last[field] is not none else '—' }}</strong></div>
 {% endfor %}</div>{% endif %}
 {% if perf.probes %}<div class="card"><h2>Telegram · последние {{ perf.probes|length }} проверок</h2>
-<small>Длительность с повторами · <span class="OK">норма</span> / <span class="WARN">предупреждение</span> / <span class="ERROR">сбой</span></small>
+<small>{% if last.policy == 2 %}За 10 мин: {{ last.bad }} из {{ last.count }} проблемных, отказов: {{ last.errors }} · {% endif %}Длительность с повторами · <span class="OK">норма</span> / <span class="WARN">предупреждение</span> / <span class="ERROR">сбой</span></small>
 {% set peak = [1, perf.probes|map(attribute='ms')|max]|max %}
-<div class="bars">{% for x in perf.probes %}<i class="{{ x.state }}" style="height:{{ [5,100*x.ms/peak]|max }}%" title="{{ x.date }} · {{ x.ms }} мс · {{ x.state }}"></i>{% endfor %}</div>
+<div class="bars">{% for x in perf.probes %}<i class="{{ x.sample|default(x.state) }}" style="height:{{ [5,100*x.ms/peak]|max }}%" title="{{ x.date }} · {{ x.ms }} мс · {{ x.sample|default(x.state) }}"></i>{% endfor %}</div>
 <small>{{ perf.probes[0].date }} → {{ last.date }} · последняя: {{ last.ms }} мс · максимум: {{ perf.probes|map(attribute='ms')|max }} мс</small></div>{% endif %}
 <div class="card"><h2>Команды и кнопки · по времени P95</h2><p>Последние 5 000 вызовов. Время в мс от входа в обработку до завершения, без фоновых задач и ожидания получения события. P95 — время, в которое укладывается 95% вызовов.</p>
 <table><thead><tr><th>Обработчик</th><th>Вызовы</th><th>P50</th><th>P95</th><th>P99</th><th>Ошибки</th><th>Повторы API</th></tr></thead><tbody>
 {% for x in perf.commands %}<tr><td>{{ x.name }}</td><td>{{ x.n }}</td>{% for v in x.pct %}<td>{{ v }}</td>{% endfor %}<td>{{ x.failures }}</td><td>{{ x.retries }}</td></tr>{% else %}<tr><td colspan="7">Пока нет обработанных действий.</td></tr>{% endfor %}</tbody></table></div>
-<div class="card"><h2>История инцидентов · Telegram</h2><p>Предупреждение после первой ошибки или ответа от 2 с. Критический статус после трёх ошибок подряд.</p>
+<div class="card"><h2>История инцидентов · Telegram</h2><p>За 10 мин: 5 медленных ответов (от 2 с) или отказов суммарно — предупреждение, не чаще раза в час. 3 отказа подряд — критический сбой. Восстановление — 5 быстрых ответов подряд.</p>
 <table><thead><tr><th>Дата и время</th><th>Событие</th><th>Проверка</th><th>Длительность эпизода</th></tr></thead><tbody>
 {% for e in perf.events %}<tr><td>{{ e.date }}</td><td class="{{ e.state }}">{{ {'OK':'Восстановлено','WARN':'Предупреждение','ERROR':'Критический сбой'}[e.state] }} · {{ e.error or 'getMe' }}</td><td>{{ e.ms }} мс</td><td>{{ e.duration }} с</td></tr>{% else %}<tr><td colspan="4">Инцидентов не зарегистрировано.</td></tr>{% endfor %}</tbody></table></div>
 {% endif %}</section>

@@ -90,7 +90,7 @@ LABELS = {'WARN': '⚠️ Telegram API: предупреждение', 'ERROR': 
           'OK': '✅ Telegram API: связь восстановлена'}
 
 
-async def notify(bot, row):
+async def send_admins(bot, text):
     from database.models import Admin
     from database.session import AsyncSessionLocal
     from sqlalchemy import select
@@ -102,8 +102,6 @@ async def notify(bot, row):
             ids.update(result.all())
     except Exception:
         logger.warning('Using configured alert recipients')
-    text = (f"{LABELS[row['state']]}\n{utc(row['ts'])} UTC · {row['ms']} мс"
-            f"\nНеудачных проверок: {row['failures'] or row['preceding_failures']} · Эпизод: {row['duration']} с")
     async def deliver(uid):
         try:
             await bot.send_message(uid, text)
@@ -112,11 +110,47 @@ async def notify(bot, row):
     await asyncio.gather(*(deliver(uid) for uid in ids))
 
 
+async def notify(bot, row):
+    await send_admins(bot, (
+        f"{LABELS[row['state']]}\n{utc(row['ts'])} UTC · {row['ms']} мс\n"
+        f"За 10 мин: {row['bad']} из {row['count']} проблемных, отказов: {row['errors']}\n"
+        f"Длительность эпизода: {row['duration']} с"
+    ))
+
+
+async def daily(bot, now):
+    # First available tick during 09:00–09:59 Moscow time. Claim before
+    # sending: never replay an ambiguous Telegram delivery after restart.
+    dt = datetime.fromtimestamp(now, timezone.utc)
+    if dt.hour != 6:
+        return
+    client = get_redis()
+    key = PREFIX + 'daily:' + dt.date().isoformat()
+    if not await client.set(key, '1', nx=True, ex=90000):
+        return
+    raw = await client.lrange(PREFIX + 'probes', 0, LIMITS['probes'] - 1)
+    rows = [v for v in map(json.loads, raw) if now-86400 < v['ts'] <= now]
+    if not rows:
+        return
+    good = sorted(v['ms'] for v in rows if not v['error'])
+    n = len(rows)
+    speed = (f'P50: {good[(len(good)-1)//2]} мс · P95: {good[math.ceil(.95*len(good))-1]} мс'
+             if good else 'Нет успешных ответов')
+    await send_admins(bot, (
+        f'📊 StudMatch · Telegram API за последние 24 ч\nПроверок: {n} · успешно: {100*len(good)/n:.1f}%\n'
+        f'Отказов: {n-len(good)} · медленных успешных: {sum(v >= 2000 for v in good)}\n'
+        f'{speed} (успешные)'
+    ))
+
+
 class Monitor:
     def __init__(self):
         self.state = 'OK'
         self.failures = 0
         self.since = 0
+        self.window = []
+        self.last_warn = 0
+        self.announced = False
         self.clock = time.monotonic()
         self.cpu = time.process_time()
 
@@ -152,6 +186,47 @@ class Monitor:
         db, redis = await asyncio.gather(timed(db_ping), timed(lambda: get_redis().ping()))
         return dict(cpu=cpu, rss=rss, lag=lag, db=db, redis=redis)
 
+    def observe(self, now, ms, error):
+        old = self.state
+        if self.window and now - self.window[-1][0] > 150:
+            self.window.clear()
+        bad = bool(error) or ms >= 2000
+        self.window = [p for p in self.window if now-600 < p[0] <= now]
+        self.window.append((now, bad, bool(error)))
+        problems = sum(p[1] for p in self.window)
+        errors = sum(p[2] for p in self.window)
+        self.failures = 0
+        for point in reversed(self.window):
+            if not point[2]:
+                break
+            self.failures += 1
+        recovered = len(self.window) >= 5 and not any(p[1] for p in self.window[-5:])
+        alert = False
+        if self.failures >= 3:
+            self.state = 'ERROR'
+            alert = old != 'ERROR'
+        elif recovered and old != 'OK':
+            self.state = 'OK'
+            alert = self.announced
+            self.announced = False
+        elif old == 'ERROR' and not error:
+            # Keep the incident open until recovery is confirmed.
+            self.state = 'WARN'
+        elif old == 'OK' and bad and problems >= 5:
+            self.state = 'WARN'
+            alert = not self.last_warn or now - self.last_warn >= 3600
+            if alert:
+                self.last_warn = now
+        if old == 'OK':
+            self.since = next((p[0] for p in self.window if p[1]), now)
+        if alert and self.state != 'OK':
+            self.announced = True
+        return dict(ts=now, ms=ms, state=self.state, error=error, failures=self.failures,
+                    duration=max(0, now-self.since), since=self.since, bad=problems,
+                    errors=errors, count=len(self.window), alert=alert, last_warn=self.last_warn,
+                    announced=self.announced, policy=2,
+                    sample='ERROR' if error else 'WARN' if bad else 'OK')
+
     async def tick(self, bot):
         start = time.monotonic()
         error = None
@@ -161,28 +236,30 @@ class Monitor:
             error = type(exc).__name__
         ms = round((time.monotonic() - start) * 1000)
         now = int(time.time())
-        previous_failures = self.failures
-        self.failures = self.failures + 1 if error else 0
-        state = 'ERROR' if self.failures >= 3 else 'WARN' if error or ms >= 2000 else 'OK'
-        if self.state == 'OK':
-            self.since = now
-        row = dict(ts=now, ms=ms, state=state, error=error, failures=self.failures,
-                   preceding_failures=previous_failures,
-                   duration=max(0, now - self.since), since=self.since)
+        old = self.state
+        row = self.observe(now, ms, error)
         row.update(await self.resources())
         await record('probes', row)
-        if state != self.state:
-            self.state = state
+        if self.state != old:
             await record('events', row)
-            logger.info('Telegram probe transition: %s (%d ms)', state, ms)
+            logger.info('Telegram probe transition: %s (%d ms)', self.state, ms)
+        if row['alert']:
             await notify(bot, row)
+        if datetime.fromtimestamp(now, timezone.utc).hour == 6:
+            spawn(daily, bot, now)
+
+    async def restore(self):
+        last = await asyncio.wait_for(get_redis().lrange(PREFIX + 'probes', 0, 9), 1)
+        for row in map(json.loads, reversed(last)):
+            if row.get('policy') != 2:
+                continue
+            self.window.append((row['ts'], row['sample'] != 'OK', bool(row['error'])))
+            self.state, self.since = row['state'], row['since']
+            self.last_warn, self.announced = row['last_warn'], row['announced']
 
     async def run(self, bot):
         try:
-            last = await asyncio.wait_for(get_redis().lrange(PREFIX + 'probes', 0, 0), 1)
-            if last:
-                row = json.loads(last[0])
-                self.state, self.since, self.failures = row['state'], row['since'], row['failures']
+            await self.restore()
         except Exception:
             logger.warning('No previous monitoring state available')
         while True:
