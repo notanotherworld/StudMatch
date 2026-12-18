@@ -2,7 +2,8 @@
 Все модели SQLAlchemy для СтудМэч.
 """
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
+from sqlalchemy import event, inspect
 from typing import Optional, List
 
 from sqlalchemy import (
@@ -373,6 +374,7 @@ class Profile(Base):
 
     # Видимость в топе
     is_visible: Mapped[bool] = mapped_column(Boolean, default=True)
+    first_completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     is_complete: Mapped[bool] = mapped_column(Boolean, default=False)  # Анкета знакомств заполнена
 
     # Профессиональная анкета (Карьера)
@@ -403,6 +405,16 @@ class Profile(Base):
 # ─────────────────────────────────────────────────────────────
 # Проекты и стартапы студентов
 # ─────────────────────────────────────────────────────────────
+@event.listens_for(Profile, "before_insert")
+@event.listens_for(Profile, "before_update")
+def _stamp_first_completion(mapper, connection, profile):
+    if profile.first_completed_at is not None:
+        return
+    history = inspect(profile).attrs.is_complete.history
+    if profile.is_complete and history.has_changes():
+        profile.first_completed_at = datetime.now(timezone.utc)
+
+
 class Project(Base):
     __tablename__ = "projects"
     __table_args__ = (
@@ -507,6 +519,8 @@ class Swipe(Base):
     to_project_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=True, index=True)
     mode: Mapped[ModeEnum] = mapped_column(Enum(ModeEnum), default=ModeEnum.dating, server_default="dating", nullable=False)
     action: Mapped[SwipeAction] = mapped_column(Enum(SwipeAction))
+    # Only meaningful for skip; pre-migration skips count as the first pass.
+    skip_count: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -1310,3 +1324,44 @@ class EmployerPayment(Base):
 
 
 
+
+
+class DeckDelivery(Base):
+    """Unique candidate delivered to a viewer, not a confirmed screen view."""
+    __tablename__ = 'deck_deliveries'
+    viewer_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    mode: Mapped[str] = mapped_column(String(16), primary_key=True)
+    candidate_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    __table_args__ = (Index('ix_deck_reach', 'candidate_id', 'mode'),)
+
+
+class CardView(Base):
+    __tablename__ = 'card_views'
+    __table_args__ = (Index('ix_card_views_mode_time', 'mode', 'seen_at'),)
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    viewer_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('users.id', ondelete='CASCADE'))
+    candidate_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('users.id', ondelete='CASCADE'))
+    mode: Mapped[str] = mapped_column(String(16))
+    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class FirstMatch(Base):
+    __tablename__ = 'first_matches'
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    mode: Mapped[str] = mapped_column(String(16), primary_key=True)
+    matched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+@event.listens_for(Match, 'after_insert')
+def _first_match(mapper, connection, match):
+    if match.project_id or match.mode not in (ModeEnum.dating, ModeEnum.career):
+        return
+    if connection.dialect.name == 'sqlite':
+        from sqlalchemy.dialects.sqlite import insert
+    else:
+        from sqlalchemy.dialects.postgresql import insert
+    stamp = match.created_at or datetime.now(timezone.utc)
+    for uid in sorted({match.user1_id, match.user2_id}):
+        stmt = insert(FirstMatch).values(user_id=uid, mode=ModeEnum(match.mode).value, matched_at=stamp)
+        connection.execute(stmt.on_conflict_do_update(index_elements=['user_id', 'mode'],
+            set_={'matched_at': stamp}, where=FirstMatch.matched_at > stamp))

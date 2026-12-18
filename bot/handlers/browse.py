@@ -8,6 +8,7 @@ from typing import Optional
 import asyncio
 from bot.services.interactive import spawn
 from collections import OrderedDict
+from time import monotonic
 from aiogram import Router, F
 from bot.middlewares.retry import STOP_FALLBACK
 from aiogram.filters import StateFilter
@@ -341,6 +342,48 @@ def _safe_media_caption(caption: str, max_len: int = 1024) -> str:
 _prepared = OrderedDict()
 
 
+_reviews = OrderedDict()
+
+
+@router.callback_query(F.data == "deck:review")
+async def review_skipped(callback: CallbackQuery, user: User, db: AsyncSession):
+    p = user.profile
+    if user.mode == ModeEnum.projects or not p or not (
+        p.career_is_complete if user.mode == ModeEnum.career else p.is_complete
+    ):
+        await callback.answer("Открой актуальную ленту из меню.", show_alert=True)
+        return
+    await callback.answer()
+    key = (user.id, user.mode)
+    if key in _reviews and monotonic() < _reviews[key][0]:
+        return
+    _reviews[key] = (monotonic() + 1800, set())
+    _reviews.move_to_end(key)
+    if len(_reviews) > 1024:
+        _reviews.popitem(last=False)
+    try:
+        await callback.message.delete()
+    except Exception:
+        pass
+    await send_next_card(callback.bot, callback.message.chat.id, user, db)
+
+
+async def _deck_candidate(db, user, hints):
+    key = (user.id, user.mode)
+    review = _reviews.get(key)
+    if not review or monotonic() >= review[0]:
+        _reviews.pop(key, None)
+        return await get_next_profile(db, viewer_id=user.id, mode=user.mode, prepared=hints), False
+    seen = review[1]
+    profile = await get_next_profile(db, viewer_id=user.id, mode=user.mode,
+                                     skipped_only=True, exclude_ids=seen.copy())
+    if profile:
+        seen.add(profile.user_id)
+    else:
+        _reviews.pop(key, None)
+    return profile, True
+
+
 async def send_next_card(
     bot,
     chat_id: int,
@@ -398,7 +441,7 @@ async def send_next_card(
 
     key = (user.id, user.mode)
     hints = _prepared.pop(key, [])
-    profile = await get_next_profile(db, viewer_id=user.id, mode=user.mode, prepared=hints)
+    profile, reviewing = await _deck_candidate(db, user, hints)
     if hints:
         _prepared[key] = hints
         if len(_prepared) > 1024:
@@ -408,16 +451,38 @@ async def send_next_card(
         from aiogram.utils.keyboard import InlineKeyboardBuilder
         b = InlineKeyboardBuilder()
         b.button(text="⚙️ Изменить фильтры поиска", callback_data="settings:filters")
+        if reviewing:
+            b.button(text="🔍 Вернуться в ленту", callback_data="top:swipe_next")
+        else:
+            b.button(text="↩️ Посмотреть пропущенные", callback_data="deck:review")
+        b.button(text="🤝 Пригласить друга", callback_data="settings:ref_link")
+        b.button(text="💡 Смотреть проекты", callback_data="preview:projects:0")
         b.button(text="🏠 Главное меню", callback_data="settings:main_menu")
         b.adjust(1)
         await bot.send_message(
             chat_id,
-            "🔍 <b>По твоим фильтрам сейчас нет подходящих анкет</b>\n\n"
-            "Попробуй расширить диапазон возраста, курса или факультетов, чтобы увидеть больше студентов! 😉",
+            "Все пропущенные анкеты по этим фильтрам просмотрены." if reviewing else
+            "🔍 <b>Новых анкет по твоим фильтрам пока нет</b>\n\n"
+            "Загляни позже, расширь поиск или посмотри пропущенные анкеты. "
+            "В обычной ленте они не пойдут по кругу.",
             parse_mode="HTML",
             reply_markup=b.as_markup(),
         )
         return
+
+    async def delivered():
+        if reviewing:
+            return
+        from database.feed_rank import record_delivery
+        try:
+            await record_delivery(db, user.id, user.mode or ModeEnum.dating, [profile.user_id])
+        except Exception:
+            # A stats write must never trigger Telegram's photo/text fallback.
+            logger.warning("Could not record deck delivery")
+            try:
+                await db.rollback()
+            except Exception:
+                logger.warning("Deck delivery rollback failed")
 
     # Загружаем теги интересов
     tags_map: dict[int, InterestTag] = {}
@@ -540,6 +605,7 @@ async def send_next_card(
                     parse_mode="HTML",
                     reply_markup=kb,
                 )
+                await delivered()
                 return
             except STOP_FALLBACK:
                 raise
@@ -558,6 +624,7 @@ async def send_next_card(
                     parse_mode="HTML",
                     reply_markup=kb,
                 )
+                await delivered()
                 return
             except STOP_FALLBACK:
                 raise
@@ -575,6 +642,7 @@ async def send_next_card(
                     parse_mode="HTML",
                     reply_markup=kb,
                 )
+                await delivered()
                 return
             except STOP_FALLBACK:
                 raise
@@ -587,6 +655,7 @@ async def send_next_card(
         parse_mode="HTML",
         reply_markup=kb,
     )
+    await delivered()
 
 
 async def show_mode_preview(message: Message, user: User, db: AsyncSession, mode: ModeEnum, offset: int = 0):
@@ -641,6 +710,7 @@ async def start_swiping(message: Message, user: User, db: AsyncSession, state: F
         await message.answer("Сначала заполни анкету. Продолжить — /start.")
         return
 
+    _reviews.pop((user.id, user.mode), None)
     await send_next_card(message.bot, message.chat.id, user, db)
 
 

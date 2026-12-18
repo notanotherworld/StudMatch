@@ -490,31 +490,57 @@ async def get_top_profiles(
     return list(result.scalars().all())
 
 
+SKIP_DELAYS = tuple(timedelta(days=d) for d in (1, 3, 7, 30))
+
+
 async def get_next_profile(
     db: AsyncSession,
     viewer_id: int,
     mode: Optional[ModeEnum] = None,
     exclude_ids: Optional[Collection[int]] = None,
     *, prepared: Optional[list[int]] = None,
+    skipped_only: bool = False,
+    deck_offset: int = 0,
 ) -> Optional[Profile]:
+    rows = await _select_profiles(db, viewer_id, mode, exclude_ids, prepared=prepared,
+                                  skipped_only=skipped_only, deck_offset=deck_offset)
+    return rows[0] if rows else None
+
+
+async def get_profile_batch(db, viewer_id, mode=None, exclude_ids=None, *, skipped_only=False):
+    return await _select_profiles(db, viewer_id, mode, exclude_ids, skipped_only=skipped_only, batch=True)
+
+
+async def _select_profiles(db, viewer_id, mode, exclude_ids, *, prepared=None, skipped_only=False,
+                           deck_offset=0, batch=False):
     """
-    Умный бесконечный алгоритм выдачи анкет:
-    1. Исключаем: самого пользователя, жалобы (Report), положительные свайпы (like/superlike),
-       активные мэтчи в этом режиме, а также скользящий буфер недавно свайпнутых анкет.
-    2. Приоритеты (4-уровневый водопад):
-       - Tier 1: Входящий суперлайк (приоритет 4) и входящий лайк (приоритет 3).
-         Если пропущенный кандидат лайкнул пользователя — сразу всплывает на 1-е место!
-       - Tier 2: Свежие непросмотренные анкеты (приоритет 2).
-       - Tier 3: Ресайкл пропусков старше 48 часов (приоритет 1).
-       - Tier 4: Fallback ресайкл самых давних пропусков (FIFO) для бесконечной ленты (приоритет 0).
-    3. Сортировка: Приоритет → Буст → Премиум → Верификация → (FIFO для ресайкла / Рейтинг для свежих).
+    В обычной ленте пропуски возвращаются через 1/3/7/30 дней или после нового лайка.
+    При ручном пересмотре показываем только пропуски без ожидания, сохраняя фильтры.
     """
     now = datetime.now(timezone.utc)
     current_mode = mode or ModeEnum.dating
-    cooldown_threshold = now - timedelta(hours=48)
-
-    # 1. Загружаем профиль смотрящего для фильтрации
-    viewer_profile = await get_profile(db, viewer_id)
+    from .feed_policy import setting, decode, delays
+    from sqlalchemy import literal
+    # One round trip even for a missing profile.
+    anchor = select(literal(viewer_id, type_=User.id.type).label('uid')).subquery()
+    viewer_profile, raw = (await db.execute(select(Profile, setting().scalar_subquery())
+                           .select_from(anchor).outerjoin(Profile, Profile.user_id == anchor.c.uid))).one()
+    policy = decode(raw)
+    rotation = tuple(policy[f'slot{i}'] for i in range(10))
+    intervals = delays(policy)
+    cutoff = case(
+        *((Swipe.skip_count <= n, now - delay)
+          for n, delay in enumerate(intervals[:-1], start=1)),
+        else_=now - intervals[-1],
+    )
+    cooling_down = exists(select(1).where(
+        Swipe.from_user_id == viewer_id,
+        Swipe.to_user_id == Profile.user_id,
+        Swipe.to_project_id.is_(None),
+        or_(Swipe.mode == current_mode, Swipe.mode.is_(None)),
+        Swipe.action == SwipeAction.skip,
+        Swipe.created_at > cutoff,
+    ))
 
     # Фильтры для режима Знакомств (гендер)
     gender_filters = []
@@ -581,6 +607,7 @@ async def get_next_profile(
             and_(
                 Swipe.from_user_id == viewer_id,
                 Swipe.to_user_id == Profile.user_id,
+                Swipe.to_project_id.is_(None),
                 or_(Swipe.mode == current_mode, Swipe.mode.is_(None)),
                 Swipe.action.in_([SwipeAction.like, SwipeAction.superlike]),
             )
@@ -606,6 +633,7 @@ async def get_next_profile(
         .where(
             Swipe.from_user_id == Profile.user_id,
             Swipe.to_user_id == viewer_id,
+            Swipe.to_project_id.is_(None),
             or_(Swipe.mode == current_mode, Swipe.mode.is_(None)),
             Swipe.action.in_([SwipeAction.superlike, SwipeAction.like]),
         )
@@ -619,6 +647,7 @@ async def get_next_profile(
         .where(
             Swipe.from_user_id == Profile.user_id,
             Swipe.to_user_id == viewer_id,
+            Swipe.to_project_id.is_(None),
             or_(Swipe.mode == current_mode, Swipe.mode.is_(None)),
             Swipe.action.in_([SwipeAction.superlike, SwipeAction.like]),
         )
@@ -634,6 +663,7 @@ async def get_next_profile(
         .where(
             Swipe.from_user_id == viewer_id,
             Swipe.to_user_id == Profile.user_id,
+            Swipe.to_project_id.is_(None),
             or_(Swipe.mode == current_mode, Swipe.mode.is_(None)),
         )
         .order_by(Swipe.created_at.desc())
@@ -646,6 +676,7 @@ async def get_next_profile(
         .where(
             Swipe.from_user_id == viewer_id,
             Swipe.to_user_id == Profile.user_id,
+            Swipe.to_project_id.is_(None),
             or_(Swipe.mode == current_mode, Swipe.mode.is_(None)),
         )
         .order_by(Swipe.created_at.desc())
@@ -664,33 +695,13 @@ async def get_next_profile(
     # Вычисление уровней приоритета (Priority Tiers):
     # Tier 1: Активный входящий superlike (4) / like (3)
     # Tier 2: Свежие непросмотренные анкеты (2)
-    # Tier 3: Ресайкл пропусков старше 48ч (1)
-    # Tier 4: Fallback ресайкл недавних пропусков (0)
+    # Tier 3: Доступные для повторного просмотра пропуски (1)
     priority = case(
         (and_(is_active_incoming, incoming_action == SwipeAction.superlike), 4),
         (and_(is_active_incoming, incoming_action == SwipeAction.like), 3),
         (viewer_swipe_action.is_(None), 2),
-        (
-            and_(
-                viewer_swipe_action == SwipeAction.skip,
-                viewer_swipe_time < cooldown_threshold,
-            ),
-            1,
-        ),
-        else_=0,
+        else_=1,
     )
-
-    # Получаем последние 60 свайпов пользователя для скользящего буфера
-    recent_swipes_res = await db.execute(
-        select(Swipe.to_user_id)
-        .where(
-            Swipe.from_user_id == viewer_id,
-            or_(Swipe.mode == current_mode, Swipe.mode.is_(None)),
-        )
-        .order_by(Swipe.created_at.desc())
-        .limit(60)
-    )
-    recent_swiped_ids = list(recent_swipes_res.scalars().all())
 
     # Базовые условия выборки (исключаем анкеты-пустышки без фото, без имени или с дефолтным "Студент")
     base_conditions = [
@@ -708,6 +719,7 @@ async def get_next_profile(
         ~reported_subq,
         ~liked_subq,
         ~matched_subq,
+        viewer_swipe_action == SwipeAction.skip if skipped_only else or_(is_active_incoming, ~cooling_down),
         *gender_filters,
         *search_filters,
     ]
@@ -719,6 +731,15 @@ async def get_next_profile(
         hints.append(case({uid: rank for rank, uid in enumerate(prepared[:2])},
                           value=Profile.user_id, else_=2))
         prepared.clear()
+    from .feed_rank import personal_score, rotation_order, delivery_count
+    ordering = [priority.desc()]
+    if not skipped_only and current_mode != ModeEnum.projects:
+        position = await delivery_count(db, viewer_id, current_mode) + deck_offset
+        ordering = rotation_order(position, current_mode, now, priority, random_normalized(), rotation)
+    relevance = await personal_score(db, viewer_profile, now, policy)
+    # Keep popularity bounded: no total rating can outweigh a strong match.
+    rating = func.coalesce(Profile.rating_score, 0)
+    popularity = case((rating <= 0, 0), (rating >= 100, 100), else_=rating) * (policy['rating'] / 100)
     base_query = (
         select(Profile)
         .options(
@@ -727,78 +748,37 @@ async def get_next_profile(
         )
         .join(User, Profile.user_id == User.id)
         .order_by(
-            priority.desc(),
-            case((and_(User.boost_until.is_not(None), User.boost_until > now), 1), else_=0).desc(),
-            case((and_(User.premium_until.is_not(None), User.premium_until > now), 1), else_=0).desc(),
+            *ordering,
+            (relevance + popularity).desc(),
             User.email_verified.desc(),
             *hints,
-            # Взвешенный джиттер для свежих анкет (priority == 2): рейтинг дает преимущество, но с рандомизацией
-            case(
-                (priority == 2, Profile.rating_score * 0.7 + (random_normalized() * 35.0)),
-                else_=None,
-            ).desc().nulls_last(),
-            # Случайный порядок для ресайкла скипов (priority <= 1), ломающий зацикленный круг FIFO
-            case(
-                (priority <= 1, random_normalized()),
-                else_=None,
-            ).desc().nulls_last(),
+            random_normalized().desc(),
             Profile.rating_score.desc(),
         )
         .limit(1)
     )
 
-    # Проход 1: Со скользящим буфером (исключаем последние 50 свайпов, кроме активных входящих лайков)
-    client_exclude: Set[int] = set(exclude_ids or ())
-    recent_buffer: Set[int] = set(recent_swiped_ids[:50])
-
-    q1_conds = list(base_conditions)
-    if client_exclude:
-        q1_conds.append(Profile.user_id.not_in(client_exclude))
-    if recent_buffer:
-        q1_conds.append(
-            or_(
-                is_active_incoming,
-                Profile.user_id.not_in(recent_buffer),
-            )
-        )
-
-    q1 = base_query.where(and_(*q1_conds))
-    if prepared is not None:
-        rows = (await db.execute(q1.limit(3))).scalars().all()
-        prepared.extend(row.user_id for row in rows[1:])
-        candidate = rows[0] if rows else None
-    else:
-        candidate = (await db.execute(q1)).scalar_one_or_none()
-    if candidate:
-        return candidate
-
-    # Проход 2: Fallback при маленьком пуле анкет (без жесткого буфера, но исключая самую последнюю карточку)
-    q2_conds = list(base_conditions)
-    if client_exclude:
-        q2_conds.append(Profile.user_id.not_in(client_exclude))
-    if recent_swiped_ids:
-        q2_conds.append(
-            or_(
-                is_active_incoming,
-                Profile.user_id != recent_swiped_ids[0],
-            )
-        )
-
-    q2 = base_query.where(and_(*q2_conds))
-    result2 = await db.execute(q2)
-    candidate2 = result2.scalar_one_or_none()
-    if candidate2:
-        return candidate2
-
-    # Проход 3: Ultimate Fallback (если пул <= 1 или все доступные анкеты в recent_swiped_ids[0])
-    # Убираем ограничение на recent_swiped_ids[0], сохраняя только client_exclude
-    q3_conds = list(base_conditions)
-    if client_exclude:
-        q3_conds.append(Profile.user_id.not_in(client_exclude))
-
-    q3 = base_query.where(and_(*q3_conds))
-    result3 = await db.execute(q3)
-    return result3.scalar_one_or_none()
+    if exclude_ids:
+        base_conditions.append(Profile.user_id.not_in(set(exclude_ids)))
+    query = base_query.where(*base_conditions)
+    if batch:
+        if skipped_only or current_mode == ModeEnum.projects:
+            return (await db.execute(query.limit(10))).scalars().all()
+        from .feed_rank import batch_ids
+        ids = await batch_ids(db, viewer_id, current_mode, now, position, priority,
+                              relevance + popularity, base_conditions, random_normalized(), rotation)
+        if not ids:
+            return []
+        # Revalidate filters, privacy and exclusions after ranking, including on cache hits.
+        select_rows = query.order_by(None).limit(None).where(Profile.user_id.in_(ids))
+        rows = (await db.execute(select_rows)).scalars().all()
+        by_id = {p.user_id: p for p in rows}
+        return [by_id[uid] for uid in ids if uid in by_id]
+    if prepared is None:
+        return (await db.execute(query)).scalars().all()
+    rows = (await db.execute(query.limit(3))).scalars().all()
+    prepared.extend(row.user_id for row in rows[1:])
+    return rows
 
 
 async def update_career_profile(
@@ -831,7 +811,7 @@ async def create_swipe(
     """
     Сохранить свайп с учётом режима (Dating / Career / Projects).
     Возвращает True если это взаимный лайк (мэтч).
-    При повторном свайпе (даже skip) обновляет created_at для корректной работы кулдауна.
+    Повторный пропуск во время ожидания без нового лайка не меняет таймер.
     """
     try:
         now = datetime.now(timezone.utc)
@@ -860,6 +840,28 @@ async def create_swipe(
                 existing_swipe.to_project_id = to_project_id
             if existing_swipe.action == action and action in (SwipeAction.like, SwipeAction.superlike):
                 return False
+            if existing_swipe.action == action == SwipeAction.skip:
+                count = min(max(existing_swipe.skip_count, 1), len(SKIP_DELAYS))
+                # SQLite returns naive UTC; PostgreSQL preserves the timezone.
+                last = existing_swipe.created_at
+                if last.tzinfo is None:
+                    last = last.replace(tzinfo=timezone.utc)
+                from .feed_policy import setting, decode, delays
+                intervals = SKIP_DELAYS if to_project_id else delays(decode(await db.scalar(setting())))
+                if not to_project_id and now < last + intervals[count - 1]:
+                    newer_like = exists(select(1).where(
+                        Swipe.from_user_id == to_id,
+                        Swipe.to_user_id == from_id,
+                        Swipe.to_project_id.is_(None),
+                        or_(Swipe.mode == current_mode, Swipe.mode.is_(None)),
+                        Swipe.action.in_([SwipeAction.like, SwipeAction.superlike]),
+                        Swipe.created_at > last,
+                    ))
+                    if not await db.scalar(select(newer_like)):
+                        return False
+                existing_swipe.skip_count = min(count + 1, len(SKIP_DELAYS))
+            else:
+                existing_swipe.skip_count = int(action == SwipeAction.skip)
             existing_swipe.action = action
             existing_swipe.created_at = now
             if comment is not None:
@@ -874,6 +876,7 @@ async def create_swipe(
                             to_project_id=to_project_id,
                             mode=current_mode,
                             action=action,
+                            skip_count=int(action == SwipeAction.skip),
                             comment=comment,
                             created_at=now,
                         )
@@ -884,13 +887,15 @@ async def create_swipe(
                     select(Swipe).where(match_cond).order_by(Swipe.created_at.desc()).limit(1)
                 )
                 existing_swipe = existing.scalar_one_or_none()
-                if existing_swipe:
-                    if existing_swipe.action == action and action in (SwipeAction.like, SwipeAction.superlike):
-                        return False
-                    existing_swipe.action = action
-                    existing_swipe.created_at = now
-                    if comment is not None:
-                        existing_swipe.comment = comment
+                if not existing_swipe:
+                    raise
+                if existing_swipe.action == action:
+                    return False
+                existing_swipe.skip_count = int(action == SwipeAction.skip)
+                existing_swipe.action = action
+                existing_swipe.created_at = now
+                if comment is not None:
+                    existing_swipe.comment = comment
 
         # Если отправлен суперлайк — начисляем получателю +1 балл к рейтингу
         if action == SwipeAction.superlike:

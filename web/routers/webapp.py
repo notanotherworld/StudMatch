@@ -43,7 +43,7 @@ from database.models import (
     Report, ReportStatus, UserPrivacy, SupportTicket, TicketStatus, Project, UserInventoryItem,
 )
 from database.crud import (
-    get_user, get_profile, get_or_create_profile, get_next_profile, create_swipe,
+    get_user, get_profile, get_or_create_profile, get_profile_batch, create_swipe,
     get_user_matches, get_incoming_likes, get_incoming_likes_count,
     get_unlocked_like_target_ids, spend_user_credits,
     deduct_superlike, get_match_by_id, get_chat_messages, create_chat_message,
@@ -506,6 +506,8 @@ async def webapp_logout(response: Response):
 async def webapp_feed(
     student: User = Depends(get_current_student),
     db: AsyncSession = Depends(get_db),
+    exclude_ids: str = "",
+    skipped_only: bool = False,
 ):
     """
     Возвращает список анкет кандидатов для свайпов в WebApp.
@@ -516,28 +518,18 @@ async def webapp_feed(
     mode = student.mode or ModeEnum.dating
 
     # Получаем пачку до 10 кандидатов
-    candidates = []
-    seen_ids = set()
+    # Keep swipe history in the requested mode even when its pool is empty.
+    raw_ids = exclude_ids.split(",") if exclude_ids else []
+    if len(raw_ids) > 100 or any(
+        not v.isascii() or not v.isdecimal() or len(v) > 19 or not 0 < int(v) < 2**63
+        for v in raw_ids
+    ):
+        raise HTTPException(status_code=422, detail="Некорректный список исключений")
+    seen_ids = {int(v) for v in raw_ids}
 
-    for _ in range(10):
-        cand_profile = await get_next_profile(
-            db, viewer_id=student.id, mode=mode, exclude_ids=seen_ids
-        )
-        if not cand_profile:
-            break
-        seen_ids.add(cand_profile.user_id)
-        candidates.append(cand_profile)
-
-    # Если в режиме Карьеры пока нет анкет с заполненной карьерой — показываем общие студенческие анкеты
-    if not candidates and mode == ModeEnum.career:
-        for _ in range(10):
-            cand_profile = await get_next_profile(
-                db, viewer_id=student.id, mode=ModeEnum.dating, exclude_ids=seen_ids
-            )
-            if not cand_profile:
-                break
-            seen_ids.add(cand_profile.user_id)
-            candidates.append(cand_profile)
+    candidates = await get_profile_batch(
+        db, viewer_id=student.id, mode=mode, exclude_ids=seen_ids, skipped_only=skipped_only,
+    )
 
     # Загружаем теги интересов
     all_tag_ids = set()
@@ -624,10 +616,30 @@ async def webapp_feed(
             "career_work_format": p.career_work_format if mode == ModeEnum.career else None,
         })
 
+    if mode != ModeEnum.projects:
+        from database.deck_metrics import ticket
+        for item in result:
+            item['view_token'] = ticket(settings.SECRET_KEY, student.id, item['user_id'], mode)
+    if result and not skipped_only and mode != ModeEnum.projects:
+        from database.feed_rank import record_delivery
+        await record_delivery(db, student.id, mode, [item['user_id'] for item in result])
     return {"status": "ok", "count": len(result), "profiles": result}
 
 
 # ─── API: Свайп карточки ─────────────────────────────────────
+class CardViewRequest(BaseModel):
+    token: str
+
+
+@router.post('/api/webapp/card-view')
+async def record_card_view(payload: CardViewRequest, student: User = Depends(get_current_student),
+                           db: AsyncSession = Depends(get_db)):
+    from database.deck_metrics import register
+    if len(payload.token) > 200 or not await register(db, settings.SECRET_KEY, student.id, payload.token):
+        raise HTTPException(403, 'Недействительная карточка')
+    return {'status': 'ok'}
+
+
 class WebAppSwipeRequest(BaseModel):
     target_id: int
     action: str  # like, skip, superlike

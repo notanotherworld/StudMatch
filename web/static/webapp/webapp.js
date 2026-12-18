@@ -1900,109 +1900,138 @@
     return isCurrent() ? apiFetch(url) : null;
   }
 
-  async function loadFeed() {
-    const reqSeq = ++feedRequestSeq;
-    isFetchingMore = false;  // Подгрузка прежней выдачи больше не блокирует новую.
-    try {
-      console.log("[StudMatch] Loading feed profiles/projects...");
-      const isProjectsMode = state.currentUser?.mode === "projects";
-      const feedUrl = isProjectsMode ? "/api/webapp/projects/feed" : "/api/webapp/feed";
-      const data = await fetchFeedPage(feedUrl, () => reqSeq === feedRequestSeq);
-      if (reqSeq !== feedRequestSeq) return;
-      console.log("[StudMatch] Feed received:", data);
+  const reviewSkippedBtn = document.getElementById("reviewSkippedBtn");
+  reviewSkippedBtn.addEventListener("click", () => loadFeed(true));
+  document.getElementById("projectsDeckBtn").onclick = () => setMode("projects");
+  document.getElementById("inviteDeckBtn").onclick = () => {
+    const query = new URLSearchParams({url: location.origin, text: "Присоединяйся к StudMatch!"});
+    const link = `https://t.me/share/url?${query}`;
+    if (window.Telegram?.WebApp?.openTelegramLink) window.Telegram.WebApp.openTelegramLink(link);
+    else window.open(link, "_blank", "noopener");
+  };
+  const viewedIds = new Set();
+  let reviewingSkipped = false;
 
-      if (!data || data.httpStatus === 429 || data._httpOk === false || data.status === "error") {
-        const msg = data?.httpStatus === 429
-          ? "⏳ Слишком быстрое переключение — попробуйте через секунду"
-          : (data?.detail || data?.message || "Не удалось загрузить ленту");
-        showAppToast(msg);
-        if (!state.feed.length && deckContainer) {
-          const retry = document.createElement("button");
-          retry.className = "btn-secondary";
-          retry.textContent = "Загрузить ещё раз";
-          retry.addEventListener("click", () => { retry.disabled = true; loadFeed(); });
-          deckContainer.replaceChildren(retry);
-        }
-        return;
-      }
+  function invalidateDeck() {
+    feedRequestSeq++;
+    isFetchingMore = false;
+    state.isSwiping = false;
+    activeCardDragAbortController?.abort();
+    deckContainer.replaceChildren();
+    deckEmpty.style.display = "none";
+  }
 
-      const items = isProjectsMode
-        ? (data?.projects || []).map((p) => ({ ...p, is_project: true }))
-        : (data?.profiles || []);
+  function loadFeed(review = false) {
+    invalidateDeck();
+    reviewingSkipped = review && state.currentUser?.mode !== "projects";
+    viewedIds.clear();
+    state.feed = [];
+    state.currentCardIndex = 0;
+    return fetchMoreCards();
+  }
 
-      state.feed = items;
-      state.currentCardIndex = 0;
-      if (state.feed.length === 0) {
-        if (activeCardDragAbortController) {
-          try { activeCardDragAbortController.abort(); } catch (e) {}
-          activeCardDragAbortController = null;
-        }
-        if (deckContainer) deckContainer.innerHTML = "";
-        if (deckEmpty) deckEmpty.style.display = "flex";
-      } else {
-        renderCardStack();
-      }
-    } catch (err) {
-      if (reqSeq !== feedRequestSeq) return;
-      console.error("[StudMatch] Feed error:", err);
-      deckContainer.innerHTML = `
-        <div class="deck-empty" style="display:flex;">
-          <div class="deck-empty-icon">${uiIcon("warning").outerHTML}</div>
-          <h2 class="deck-empty-title">Ошибка ленты</h2>
-          <p class="deck-empty-desc">Не удалось загрузить анкеты. Проверьте соединение.</p>
-          <button class="btn-primary" onclick="location.reload()" style="max-width: 220px; margin: 0 auto;">
-            ${uiIcon("refresh").outerHTML} Обновить
-          </button>
-        </div>
-      `;
-    }
+  function showDeckEnd(projects) {
+    reviewSkippedBtn.hidden = projects || reviewingSkipped;
+    document.getElementById("projectsDeckBtn").hidden = projects;
+    document.getElementById("resetSwipesDeckBtn").hidden = !projects;
+    deckEmpty.querySelector(".deck-empty-title").textContent = projects ? "Проекты закончились"
+      : reviewingSkipped ? "Пропущенных анкет больше нет" : "Все анкеты просмотрены!";
+    deckEmpty.style.display = "flex";
   }
 
   async function fetchMoreCards() {
     if (isFetchingMore) return;
-    const reqSeq = feedRequestSeq;
+    const seq = feedRequestSeq;
+    const mode = state.currentUser?.mode;
+    const projects = mode === "projects";
+    const current = () => seq === feedRequestSeq && mode === state.currentUser?.mode;
+    const index = state.currentCardIndex;
+    const params = new URLSearchParams();
+    if (reviewingSkipped) params.set("skipped_only", "true");
+    if (!projects) {
+      const queuedIds = state.feed.slice(index).map(item => String(item.user_id));
+      const excluded = [...new Set([...viewedIds, ...queuedIds])].slice(-100);
+      if (excluded.length) params.set("exclude_ids", excluded.join(","));
+    }
+    const url = projects ? "/api/webapp/projects/feed" : "/api/webapp/feed" + (params.size ? `?${params}` : "");
     isFetchingMore = true;
     try {
-      console.log("[StudMatch] Prefetching more cards for infinite swipe stream...");
-      const isProjectsMode = state.currentUser?.mode === "projects";
-      const feedUrl = isProjectsMode ? "/api/webapp/projects/feed" : "/api/webapp/feed";
-      const data = await apiFetch(feedUrl);
-      if (reqSeq !== feedRequestSeq) return;
-
-      const incomingList = isProjectsMode
-        ? (data?.projects || []).map((p) => ({ ...p, is_project: true }))
-        : (data?.profiles || []);
-
-      if (Array.isArray(incomingList) && incomingList.length > 0) {
-        // Отрезаем уже свайпнутые карточки для экономии памяти
-        const remaining = state.feed.slice(state.currentCardIndex);
-        const remainingIds = new Set(remaining.map((p) => (p.is_project ? p.id : p.user_id)));
-
-        // Добавляем только новые карточки, которых еще нет в остатке колоды
-        const freshProfiles = incomingList.filter((p) => !remainingIds.has(p.is_project ? p.id : p.user_id));
-
-        if (freshProfiles.length > 0) {
-          state.feed = remaining.concat(freshProfiles);
-          state.currentCardIndex = 0;
-          renderCardStack();
-        } else if (remaining.length === 0) {
-          // Если колода была пуста (например, при малом пуле анкет 1-2 человека)
-          state.feed = incomingList;
-          state.currentCardIndex = 0;
-          renderCardStack();
-        }
-      } else if (state.feed.slice(state.currentCardIndex).length === 0) {
-        deckEmpty.style.display = "flex";
+      const data = await fetchFeedPage(url, current);
+      if (!current()) return;
+      const items = projects ? data?.projects : data?.profiles;
+      if (!Array.isArray(items) || data._httpOk === false || data.status === "error") {
+        throw new Error(data?.detail || data?.message || "Не удалось загрузить ленту");
+      }
+      // Recheck the live queue: a swipe may have finished during this read.
+      const key = item => String(projects ? item.id : item.user_id);
+      const remaining = state.feed.slice(state.currentCardIndex);
+      const queued = new Set(remaining.map(key));
+      const fresh = items.filter(item => {
+        const id = key(item);
+        if (queued.has(id) || viewedIds.has(id)) return false;
+        queued.add(id);
+        return true;
+      });
+      if (fresh.length) {
+        state.feed.push(...(projects ? fresh.map(p => ({ ...p, is_project: true })) : fresh));
+        // Never replace a live card mid-drag or during its exit animation.
+        if (!remaining.length) renderCardStack();
+      } else if (!remaining.length && index === state.currentCardIndex) {
+        showDeckEnd(projects);
       }
     } catch (err) {
-      if (reqSeq !== feedRequestSeq) return;
-      console.warn("[StudMatch] Error prefetching feed cards:", err);
-      if (state.feed.slice(state.currentCardIndex).length === 0) {
-        deckEmpty.style.display = "flex";
-      }
+      if (!current() || state.currentCardIndex < state.feed.length) return;
+      showAppToast(err.message || "Не удалось загрузить ленту");
+      const retry = document.createElement("button");
+      retry.className = "btn-secondary";
+      retry.textContent = "Загрузить ещё раз";
+      retry.onclick = () => { retry.remove(); fetchMoreCards(); };
+      deckContainer.replaceChildren(retry);
     } finally {
-      if (reqSeq === feedRequestSeq) isFetchingMore = false;
+      if (current()) {
+        isFetchingMore = false;
+        if (index !== state.currentCardIndex && state.currentCardIndex === state.feed.length) fetchMoreCards();
+      }
     }
+  }
+
+  function observeTopCard(card, item, signal) {
+    if (!item.view_token || item.viewSent || signal.aborted) return;
+    let since = null, last = 0;
+    const reset = () => { since = null; };
+    document.addEventListener('visibilitychange', reset, {signal});
+    const timer = setInterval(() => {
+      if (!card.isConnected || item.viewSent) { clearInterval(timer); return; }
+      const now = performance.now();
+      if (now - last > 350) reset();
+      last = now;
+      if (document.hidden || state.isSwiping || state.activeTab !== 'explore' ||
+          card !== deckContainer.lastElementChild || window.Telegram?.WebApp?.isActive === false) return reset();
+      const box = card.getBoundingClientRect();
+      if (!box.width || !box.height) return reset();
+      // A majority of sample points must be visible, not covered by a sheet or tutorial.
+      let visible = 0;
+      for (const x of [.2, .5, .8]) for (const y of [.2, .5, .8]) {
+        if (card.contains(document.elementFromPoint(box.left + x * box.width, box.top + y * box.height))) visible++;
+      }
+      if (visible < 5) return reset();
+      since ??= now;
+      if (now - since < 1000) return;
+      clearInterval(timer);
+      item.viewSent = true;
+      const report = async () => {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const res = await apiFetch('/api/webapp/card-view', {method:'POST', keepalive:true,
+              body: JSON.stringify({token:item.view_token})});
+            if (res?.status === 'ok' || res?.httpStatus === 403) return;
+          } catch (_) { /* Retry only the idempotent view event. */ }
+          if (!attempt) await new Promise(resolve => setTimeout(resolve, 1200));
+        }
+      };
+      void report();
+    }, 100);
+    signal.addEventListener('abort', () => clearInterval(timer), {once:true});
   }
 
   function renderCardStack() {
@@ -2032,6 +2061,7 @@
 
       if (isTop) {
         initCardDrag(cardEl, item);
+        if (activeCardDragAbortController) observeTopCard(cardEl, item, activeCardDragAbortController.signal);
       }
     });
   }
@@ -2385,17 +2415,28 @@
 
     triggerHaptic(action === "superlike" ? "heavy" : "medium");
 
-    setTimeout(() => {
+    const seq = feedRequestSeq;
+    const mode = state.currentUser?.mode;
+    const project = profile.is_project || mode === "projects";
+    const write = project ? sendProjectSwipe(profile.id, action, comment, profile)
+      : sendSwipe(profile.user_id, action, comment, profile);
+    setTimeout(async () => {
       card.remove();
-      state.currentCardIndex++;
+      const saved = await write;
+      if (seq !== feedRequestSeq || mode !== state.currentUser?.mode) return;
       state.isSwiping = false;
-
-      renderCardStack();
-      if (profile.is_project || state.currentUser?.mode === "projects") {
-        sendProjectSwipe(profile.id, action, comment, profile);
-      } else {
-        sendSwipe(profile.user_id, action, comment, profile);
+      if (!project && !saved) {
+        showAppToast("Не удалось подтвердить свайп. Проверьте соединение.");
+        renderCardStack();
+        return;
       }
+      viewedIds.add(String(project ? profile.id : profile.user_id));
+      state.currentCardIndex++;
+      if (state.currentCardIndex >= 20 && !isFetchingMore) {
+        state.feed = state.feed.slice(state.currentCardIndex);
+        state.currentCardIndex = 0;
+      }
+      renderCardStack();
 
       // Фоновая подгрузка следующих анкет, когда в стеке осталось мало карточек
       const remainingCount = state.feed.length - state.currentCardIndex;
@@ -2884,8 +2925,10 @@
       if (res && res.streak_event) {
         handleStreakEvent(res.streak_event);
       }
+      return !!res && res._httpOk !== false && !res.detail && res.status !== "error" && res.status !== "failed";
     } catch (e) {
       console.error("Swipe API error:", e);
+      return false;
     } finally {
       pendingSwipeIds.delete(targetId);
     }

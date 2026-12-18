@@ -1045,6 +1045,9 @@
       <span class="nav-icon">⚙️</span>
       <span class="nav-text">Настройки</span>
     </a>
+    <a href="/admin/recommendations" {% if '/recommendations' in request.url.path %}class="active"{% endif %} title="Алгоритм рекомендаций">
+      <span class="nav-icon">◎</span><span class="nav-text">Рекомендации</span>
+    </a>
     <a href="/admin/performance" {% if '/performance' in request.url.path %}class="active"{% endif %} title="Производительность">
       <span class="nav-icon">📈</span><span class="nav-text">Производительность</span>
     </a>
@@ -1193,6 +1196,7 @@
         <div class="cmd-item-left"><span>⚙️</span> <span>Настройки платформы</span></div>
         <span class="cmd-item-category">Система</span>
       </a>
+      <a href="/admin/recommendations" class="cmd-item" data-keywords="свайпы лента алгоритм smart match">◎ Алгоритм рекомендаций</a>
       <a href="/admin/performance" class="cmd-item" data-keywords="производительность скорость latency">📈 Производительность</a>
       <a href="/admin/health" class="cmd-item" data-keywords="диагностика health redis postgres minio статус">
         <div class="cmd-item-left"><span>🏥</span> <span>Диагностика системы</span></div>

@@ -353,9 +353,10 @@
             <div class="deck-empty-mascot-wrap">
               <img src="/static/webapp/assets/mascot_hero_3d.jpg?v=20260904_29" class="deck-empty-mascot-img" alt="StudMatch Mascots" />
             </div>
-            <h2 class="deck-empty-title">Все анкеты просмотрены!</h2>
-            <p class="deck-empty-desc">Вы просмотрели всех кандидатов по текущим фильтрам. Сброс вернёт пропущенные анкеты в ленту (ваши мэтчи и чаты сохранятся).</p>
-            <div style="display:flex;flex-direction:column;gap:10px;width:100%;max-width:260px;margin:0 auto;">
+            <h2 class="deck-empty-title" aria-live="polite">Все анкеты просмотрены!</h2>
+            <p class="deck-empty-desc">Загляните позже или измените фильтры.</p>
+            <div class="deck-end-actions">
+              <button class="btn-primary" id="reviewSkippedBtn">Посмотреть пропущенные</button>
               <button class="btn-primary" id="rewindDeckEmptyBtn" style="background: linear-gradient(135deg, #8B5CF6, #6366F1); display: inline-flex; align-items: center; justify-content: center; gap: 8px;">
                 <img class="sm-icon sm-symbol" src="/static/webapp/icons/undo.svg" alt="" /> Откатить свайп («Шпора») <span class="rewind-badge-count" id="emptyRewindCount" style="margin-left: 4px; padding: 2px 7px; background: rgba(255,255,255,0.25); border-radius: 9999px; font-size: 11px; font-weight: 700;">0</span>
               </button>
@@ -365,6 +366,8 @@
               <button class="btn-secondary" id="changeFiltersDeckBtn">
                 <img class="sm-icon" src="/static/webapp/icons/filters.svg" alt="" /> Настроить фильтры
               </button>
+              <button class="btn-secondary" id="inviteDeckBtn">Пригласить друзей</button>
+              <button class="btn-secondary" id="projectsDeckBtn">Перейти к проектам</button>
             </div>
           </div>
         </div>

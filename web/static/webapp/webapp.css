@@ -713,6 +713,20 @@ body {
   50% { transform: translateY(-8px); }
 }
 
+#deckEmpty {
+  overflow-y: auto;
+  justify-content: safe center;
+  padding: 16px;
+}
+
+.deck-end-actions {
+  display: grid;
+  gap: 10px;
+  width: min(100%, 290px);
+}
+
+.deck-end-actions [hidden] { display: none !important; }
+
 .deck-empty-mascot-wrap {
   width: 104px;
   height: 104px;
