@@ -4838,15 +4838,43 @@
       }
     });
 
-    document.getElementById("btnGoToBotVerification")?.addEventListener("click", () => {
-      triggerHaptic("medium");
-      modal?.classList.remove("active");
-      if (window.Telegram?.WebApp?.openTelegramLink) {
-        const botUser = window.BOT_USERNAME || "studmatch_bot";
-        window.Telegram.WebApp.openTelegramLink(`https://t.me/${botUser}?start=verify`);
-      } else {
-        showAppToast("Перейдите в чат с ботом и отправьте /verify 🎓");
+    const form = document.getElementById('studentProofForm');
+    const file = document.getElementById('proofFile');
+    const status = document.getElementById('proofStatus');
+    const send = document.getElementById('sendProof');
+    file?.addEventListener('change', () => { status.textContent = ''; });
+    form?.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (send.disabled || !file.files.length) return;
+      if (file.files[0].size > 10 * 1024 * 1024) {
+        status.textContent = 'Выберите файл до 10 МБ.';
+        return;
       }
+      const body = new FormData();
+      body.append('document', file.files[0]);
+      send.disabled = file.disabled = true;
+      status.textContent = 'Отправляем документ…';
+      try {
+        const result = await apiFetch('/api/webapp/verification', {method:'POST', body});
+        if (result?.status !== 'pending' || !result.id) throw new Error(result?.detail || 'Не удалось отправить документ.');
+        form.reset();
+        status.textContent = '';
+        modal.classList.remove('active');
+        const banner = document.getElementById('profileVerificationBanner');
+        if (banner) {
+          banner.id = 'proofPending';
+          banner.textContent = 'Документ на проверке';
+        }
+        showAppToast('Документ отправлен на проверку');
+      } catch (error) {
+        status.textContent = error.message || 'Ошибка отправки. Попробуйте ещё раз.';
+      } finally {
+        send.disabled = file.disabled = false;
+      }
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && state.activeTab === 'profile' && !send?.disabled && !modal?.classList.contains('active') &&
+          (document.getElementById('proofPending') || document.getElementById('profileVerificationBanner'))) loadProfile();
     });
   }
 
@@ -7864,42 +7892,17 @@
               </button>
             </div>
 
-            <!-- Academic Verification Banner (DESIGN.md Screen D) -->
-            <div class="profile-verification-banner ${u.is_verified ? 'verified' : 'unverified'}" id="profileVerificationBanner">
-              <div class="profile-verification-left">
-                <div class="profile-verification-icon-wrap">
-                  ${u.is_verified ? `
-                    <img class="sm-icon" src="/static/webapp/icons/verified.svg" alt="" />
-                  ` : `
-                    <span class="profile-verification-cap"><img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
-                  `}
-                </div>
-                <div class="profile-verification-info">
-                  <div class="profile-verification-title-row">
-                    <span class="profile-verification-title">
-                      ${u.is_verified ? "Студент подтверждён" : "Статус студента"}
-                    </span>
-                    <span class="profile-verification-badge-pill ${u.is_verified ? 'verified' : 'unverified'}">
-                      ${symbolHTML(u.is_verified ? "✓ Подтверждён" : "Не подтверждён")}
-                    </span>
-                  </div>
-                  <p class="profile-verification-desc">
-                    ${u.is_verified 
-                      ? `Академический статус подтверждён${u.university ? ' в ' + escapeHtml(u.university) : ''}. Максимальное доверие и знак отличия <img class="sm-icon" src="/static/webapp/icons/verified.svg" alt="" />.`
-                      : `Получи знак <img class="sm-icon" src="/static/webapp/icons/verified.svg" alt="" />, доверие при свайпах (+40% взаимных мэтчей) и бонус +50 <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /> зачётов.`}
-                  </p>
-                </div>
+            ${u.is_verified ? '' : u.verification_pending ? `
+              <div id="proofPending" class="profile-verification-banner">Документ на проверке</div>
+            ` : `
+              <div class="profile-verification-banner unverified" id="profileVerificationBanner">
+                <div class="profile-verification-left"><div>
+                  <span class="profile-verification-title">Статус студента</span>
+                  <p class="profile-verification-desc">Подтвердите обучение, чтобы получить отметку в профиле.</p>
+                </div></div>
+                <button type="button" class="profile-verification-action-btn" id="btnStartVerification">Подтвердить</button>
               </div>
-              ${!u.is_verified ? `
-                <button type="button" class="profile-verification-action-btn" id="btnStartVerification">
-                  Пройти ${uiIcon("projects").outerHTML}
-                </button>
-              ` : `
-                <button type="button" class="profile-verification-info-btn" id="btnVerificationDetails" title="Подробнее о верификации">
-                  ℹ️
-                </button>
-              `}
-            </div>
+            `}
 
             <!-- Stats Bar -->
             <div class="profile-stats-row">
@@ -8223,10 +8226,6 @@
       // Academic Verification Banner button listeners
       document.getElementById("btnStartVerification")?.addEventListener("click", () => {
         triggerHaptic("medium");
-        document.getElementById("studentVerificationModal")?.classList.add("active");
-      });
-      document.getElementById("btnVerificationDetails")?.addEventListener("click", () => {
-        triggerHaptic("light");
         document.getElementById("studentVerificationModal")?.classList.add("active");
       });
 

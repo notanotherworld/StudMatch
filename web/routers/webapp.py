@@ -31,6 +31,7 @@ import html
 import uuid
 
 from bot.config import settings
+from database.models import StudentProof
 from database.session import AsyncSessionLocal
 from database.campuses import (
     aliases_for, clean_major, education_filters, encode_years, search_universities,
@@ -1998,6 +1999,8 @@ async def webapp_profile(
             "id": student.id,
             "username": student.tg_username,
             "is_verified": student.is_verified,
+            "verification_pending": not student.is_verified and bool(await db.scalar(
+                select(StudentProof.id).where(StudentProof.user_id == student.id))),
             "is_premium": student.is_premium,
             "superlike_balance": student.superlike_balance,
             "mode": student.mode.value if student.mode else "dating",
@@ -4070,6 +4073,38 @@ def _diploma_extension(data: bytes) -> Optional[str]:
             return "jpg" if image.format == "JPEG" else "png"
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
         return None
+
+
+@router.post('/api/webapp/verification')
+async def submit_student_proof(document: UploadFile = File(...), student: User = Depends(get_current_student),
+                               db: AsyncSession = Depends(get_db)):
+    from sqlalchemy.exc import IntegrityError
+    if not student.consent_given or not student.profile or not student.profile.is_complete:
+        raise HTTPException(403, 'Сначала заполните анкету в приложении.')
+    if student.is_verified:
+        raise HTTPException(409, 'Статус уже подтверждён.')
+    await check_webapp_rate_limit(student.id, 'student_proof', limit=5, window_seconds=60)
+    limit = 10 * 1024 * 1024
+    data = await document.read(limit + 1)
+    if len(data) > limit:
+        raise HTTPException(413, 'Максимальный размер — 10 МБ.')
+    ext = await asyncio.to_thread(_diploma_extension, data)
+    if not ext:
+        raise HTTPException(400, 'Выберите читаемый JPG, PNG или PDF.')
+    verified, school = (await db.execute(select(User.email_verified, User.university_id)
+        .where(User.id == student.id).with_for_update())).one()
+    if verified or await db.scalar(select(StudentProof.id).where(StudentProof.user_id == student.id)):
+        raise HTTPException(409, 'Статус уже подтверждён или заявка на проверке.')
+    proof = StudentProof(user_id=student.id, university_id=school, ext=ext, content=data)
+    db.add(proof)
+    try:
+        await db.flush()
+        proof_id = proof.id
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(409, 'Обновите профиль и проверьте статус заявки.') from None
+    return {'status': 'pending', 'id': proof_id}
 
 
 @router.post("/api/webapp/achievements/upload")

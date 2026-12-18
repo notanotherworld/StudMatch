@@ -20,6 +20,17 @@
 </div>
 {% endif %}
 
+{% if proofs %}
+<section class="card" style="padding:18px;margin-bottom:18px">
+<h2>Подтверждение статуса студента · {{ proofs|length }}</h2>
+{% for p in proofs %}
+<form action="/admin/student-proofs/{{p.id}}" method="post" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 0;border-top:1px solid var(--border)">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<a href="/admin/users/{{p.user_id}}">Анкета №{{p.user_id}}</a> {{p.school or 'Вуз не указан'}} · {{p.created_at.strftime('%d.%m %H:%M')}} UTC
+<a href="/admin/student-proofs/{{p.id}}" target="_blank" rel="noopener noreferrer">{{ 'Скачать PDF' if p.ext=='pdf' else 'Открыть фото' }}</a>
+<button class="btn btn-primary" name="decision" value="approve">Подтвердить</button>
+<button class="btn btn-danger" name="decision" value="reject">Отклонить</button>
+</form>{% endfor %}</section>{% endif %}
 <!-- Фильтр статуса -->
 <div style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap;align-items:center;">
   <a href="?status=pending" class="btn {% if current_status == 'pending' %}btn-primary{% else %}btn-ghost{% endif %}">

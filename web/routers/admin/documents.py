@@ -1,5 +1,5 @@
 """Верификация документов модератором."""
-from fastapi import APIRouter, Request, Depends, Form, Response
+from fastapi import HTTPException, APIRouter, Request, Depends, Form, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -8,7 +8,7 @@ from sqlalchemy.orm import selectinload
 
 from web.dependencies import get_db, get_current_admin, require_superadmin, check_csrf
 from bot.utils.minio_client import get_object_data
-from database.models import Achievement, VerifiedStatus
+from database.models import Achievement, VerifiedStatus, StudentProof, AdminAuditLog, User, University
 from database.crud import approve_achievement, reject_achievement, ACHIEVEMENT_LABELS
 from web.utils.audit import log_admin_action
 
@@ -32,6 +32,10 @@ async def list_documents(
         .order_by(Achievement.created_at.desc())
     )
     achievements = result.scalars().all()
+    proofs = (await db.execute(select(StudentProof.id, StudentProof.user_id, StudentProof.created_at,
+                                      University.name.label('school'), StudentProof.ext)
+        .outerjoin(University, University.id == StudentProof.university_id)
+        .order_by(StudentProof.created_at))).all() if status_enum == VerifiedStatus.pending else []
 
     from web.dependencies import generate_csrf_token
     token_str = generate_csrf_token(request.cookies.get("admin_token", ""))
@@ -42,6 +46,7 @@ async def list_documents(
             "request": request,
             "admin": admin,
             "achievements": achievements,
+            "proofs": proofs,
             "current_status": status,
             "csrf_token": token_str,
         },
@@ -288,3 +293,38 @@ async def batch_reject_docs(
                 pass
 
     return RedirectResponse("/admin/documents", status_code=302)
+
+
+@router.get('/student-proofs/{proof_id}')
+async def private_student_document(proof_id: str, admin=Depends(get_current_admin), db=Depends(get_db)):
+    file = (await db.execute(select(StudentProof.ext, StudentProof.content)
+                            .where(StudentProof.id == proof_id))).first()
+    if not file:
+        raise HTTPException(404, 'Заявка не найдена')
+    mime = {'jpg': 'image/jpeg', 'png': 'image/png', 'pdf': 'application/pdf'}[file.ext]
+    display = 'attachment' if file.ext == 'pdf' else 'inline'
+    return Response(file.content, media_type=mime, headers={
+        'Content-Disposition': f'{display}; filename="student.{file.ext}"',
+        'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; sandbox"})
+
+
+@router.post('/student-proofs/{proof_id}', dependencies=[Depends(check_csrf)])
+async def moderate_student_document(proof_id: str, decision: str = Form(...),
+                                    admin=Depends(get_current_admin), db=Depends(get_db)):
+    if decision not in ('approve', 'reject'):
+        raise HTTPException(422, 'Неизвестное решение')
+    user = await db.scalar(select(User).where(User.id == select(StudentProof.user_id).where(
+        StudentProof.id == proof_id).scalar_subquery()).with_for_update())
+    proof = await db.get(StudentProof, proof_id, with_for_update=True)
+    if not user or not proof:
+        raise HTTPException(404, 'Заявка уже обработана')
+    if decision == 'approve':
+        if proof.university_id != user.university_id:
+            raise HTTPException(409, 'Вуз изменился. Отклоните заявку для повторной подачи.')
+        user.email_verified = True
+    db.add(AdminAuditLog(admin_id=admin.id, admin_login=admin.login, action='student_proof_' + decision,
+                         target_type='user', target_id=str(user.id)))
+    await db.delete(proof)
+    await db.commit()
+    return RedirectResponse('/admin/documents', status_code=303)

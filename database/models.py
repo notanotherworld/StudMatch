@@ -1365,3 +1365,14 @@ def _first_match(mapper, connection, match):
         stmt = insert(FirstMatch).values(user_id=uid, mode=ModeEnum(match.mode).value, matched_at=stamp)
         connection.execute(stmt.on_conflict_do_update(index_elements=['user_id', 'mode'],
             set_={'matched_at': stamp}, where=FirstMatch.matched_at > stamp))
+
+
+class StudentProof(Base):
+    """Private pending applications; remove proof bytes on moderation."""
+    __tablename__ = 'student_proofs'
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uuid.uuid4().hex)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('users.id', ondelete='CASCADE'), unique=True)
+    university_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    ext: Mapped[str] = mapped_column(String(4))
+    content: Mapped[bytes] = mapped_column(deferred=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

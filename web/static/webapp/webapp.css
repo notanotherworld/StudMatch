@@ -17090,3 +17090,9 @@ select:has(> option[data-symbol="views"]:checked) { --campus-choice: url("/stati
 .privacy-photo-status-badge.locked::before, .privacy-photo-action-btn.is-locked .photo-btn-icon::before {
   background-image: url("/static/webapp/icons/lock.svg");
 }
+
+#studentProofForm { display:grid; gap:12px; font-size:14px; padding-bottom:12px; }
+#proofFile { box-sizing:border-box; width:100%; min-width:0; font:inherit; }
+#proofFile::file-selector-button { border:0; border-radius:12px; padding:12px; margin-right:10px; color:#047857; background:#d1fae5; font-weight:700; }
+#proofStatus:empty { display:none; }
+#sendProof:disabled { opacity:.6; }

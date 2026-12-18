@@ -3033,56 +3033,15 @@
             </svg>
           </div>
           <h2 class="verification-hero-title">Академическая верификация</h2>
-          <p class="verification-hero-sub">Подтвердите обучение в университете, чтобы получить знак отличия <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /> и максимальный приоритет в поиске</p>
+          <p class="verification-hero-sub">Прикрепите студенческий билет или справку об обучении. Оставьте видимыми имя, вуз и срок действия. Остальные данные можно закрыть.</p>
         </div>
-
-        <div class="verification-perks-list">
-          <div class="verification-perk-item">
-            <div class="verification-perk-icon"><img class="sm-icon" src="/static/webapp/icons/verified.svg" alt="" /></div>
-            <div class="verification-perk-info">
-              <span class="verification-perk-title">Знак отличия <img class="sm-icon" src="/static/webapp/icons/verified.svg" alt="" /> в профиле</span>
-              <span class="verification-perk-desc">Выделяет вас среди студентов и подтверждает подлинность вашей анкеты.</span>
-            </div>
-          </div>
-          <div class="verification-perk-item">
-            <div class="verification-perk-icon"><img class="sm-icon sm-symbol" src="/static/webapp/icons/bolt.svg" alt="" /></div>
-            <div class="verification-perk-info">
-              <span class="verification-perk-title">+40% к взаимным мэтчам</span>
-              <span class="verification-perk-desc">Студенты чаще отвечают взаимностью подтверждённым однокурсникам.</span>
-            </div>
-          </div>
-          <div class="verification-perk-item">
-            <div class="verification-perk-icon"><img class="sm-icon" src="/static/webapp/icons/gift.svg" alt="" /></div>
-            <div class="verification-perk-info">
-              <span class="verification-perk-title">+50 зачётов на баланс</span>
-              <span class="verification-perk-desc">Бонусные зачёты сразу поступят в ваш кампус-кошелек для магазина и подарков.</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="verification-methods-box">
-          <div class="verification-methods-title">Способы подтверждения статуса:</div>
-          <div class="verification-method-card">
-            <div class="verification-method-num">1</div>
-            <div class="verification-method-content">
-              <b>Корпоративная почта ВУЗа (@edu)</b>
-              <p>Мгновенное подтверждение по 4-значному коду на университетский email.</p>
-            </div>
-          </div>
-          <div class="verification-method-card">
-            <div class="verification-method-num">2</div>
-            <div class="verification-method-content">
-              <b>Студенческий билет или зачётка</b>
-              <p>Фото студенческого билета проверяется модератором в течение 10 минут.</p>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="verification-sheet-footer">
-        <button type="button" class="btn-primary verification-submit-btn" id="btnGoToBotVerification">
-          <span>Подтвердить в Telegram-боте <img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /></span>
-        </button>
+        <form id="studentProofForm">
+          <label for="proofFile">Фото или документ · JPG, PNG, PDF до 10 МБ</label>
+          <input id="proofFile" type="file" accept="image/jpeg,image/png,application/pdf" required>
+          <p class="verification-hero-sub">Документ увидит модератор. После решения файл удаляется из очереди.</p>
+          <div role="status" id="proofStatus"></div>
+          <button type="submit" class="btn-primary verification-submit-btn" id="sendProof">Отправить на проверку</button>
+        </form>
       </div>
     </div>
   </div>
