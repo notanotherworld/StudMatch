@@ -3252,7 +3252,14 @@
       };
     }
 
+    const addPhoto = document.getElementById("galleryAddPhotoBtn");
+    if (addPhoto) addPhoto.onclick = () => {
+      if (currentGalleryIsOwn && currentGalleryPhotos.length < 6) {
+        document.getElementById("profilePhotoFileInput")?.click();
+      }
+    };
     function renderGalleryView() {
+      if (addPhoto) addPhoto.hidden = !currentGalleryIsOwn || currentGalleryPhotos.length >= 6;
       if (mainImg) {
         mainImg.style.opacity = "0.4";
         mainImg.alt = "Фото";
@@ -3276,6 +3283,8 @@
             renderGalleryView();
           });
         });
+        const active = strip.querySelector(".active");
+        if (active) strip.scrollLeft = active.offsetLeft - strip.firstElementChild.offsetLeft - (strip.clientWidth - active.offsetWidth) / 2;
       }
     }
 
@@ -8261,6 +8270,10 @@
             return;
           }
           fileInput.disabled = true;
+          const galleryPlus = document.getElementById("galleryAddPhotoBtn");
+          const galleryModal = document.getElementById("fullscreenGalleryModal");
+          const gallerySession = currentGalleryPhotos;
+          if (galleryPlus) galleryPlus.disabled = true;
 
           const uploadCell = document.getElementById("galleryUploadCell");
           if (uploadCell) {
@@ -8326,8 +8339,17 @@
           } catch (err) {
             problem = "Ошибка соединения при загрузке фото";
           } finally {
-            await loadProfile();
-            fileInput.disabled = false;
+            try {
+              await loadProfile();
+              const updated = state.currentUser?.photos;
+              if (added && currentGalleryIsOwn && gallerySession === currentGalleryPhotos &&
+                  galleryModal?.classList.contains("active") && updated?.length) {
+                openFullscreenGallery(updated, updated.length - 1, true, currentGalleryOnDelete);
+              }
+            } finally {
+              fileInput.disabled = false;
+              if (galleryPlus) galleryPlus.disabled = false;
+            }
           }
           triggerHaptic(added === files.length ? "success" : "error");
           showAppToast(problem ? `Загружено ${added} из ${files.length}. ${problem}` : `Добавлено фото: ${added} 📸`);

@@ -18,7 +18,7 @@ async def test_profile_photos_recover_after_partial_load():
     )
     urls = [f"/api/webapp/photo/AgACAgI_fake_image_000{i}" for i in range(3)]
     photos = [{"url": url, "id": str(i), "is_private": i == 2} for i, url in enumerate(urls)]
-    user = {"id": 88, "mode": "dating", "name": "Test", "photos": urls, "raw_photos": photos}
+    user = {"id": 88, "is_complete": True, "mode": "dating", "name": "Test", "photos": urls, "raw_photos": photos}
     images = {}
     for i, url in enumerate(urls):
         buf = io.BytesIO()
@@ -33,8 +33,11 @@ async def test_profile_photos_recover_after_partial_load():
             return await req.fulfill(status=204)
         if path == "/app":
             return await req.fulfill(content_type="text/html", body=html)
-        if path in {"/static/webapp/webapp.js", "/static/webapp/assets/default_avatar.jpg"}:
+        if path in {"/static/webapp/webapp.css", "/static/webapp/webapp.js", "/static/webapp/assets/default_avatar.jpg"}:
             return await req.fulfill(path=web / path.lstrip("/"))
+        if path == '/api/webapp/profile/photos' and req.request.method == 'POST':
+            user['photos'] = urls + [urls[0] + '?added=1']
+            return await req.fulfill(json={'status': 'ok'})
         if path in images:
             if path in urls[1:] and path not in failed:
                 failed.add(path)
@@ -81,6 +84,18 @@ async def test_profile_photos_recover_after_partial_load():
             await page.locator("#btnMyPrivacyTop").evaluate("el => el.click()")
             await check_images("#privacyPhotosGrid img")
             assert await page.locator("#privacyPhotosGrid .blurred").count() == 1
+            await page.evaluate('window.openFullscreenGallery(["a"], 0, false)')
+            add = page.locator('#galleryAddPhotoBtn')
+            assert not await add.is_visible()
+            await page.evaluate('window.openFullscreenGallery(Array(6).fill("a"), 0, true)')
+            assert not await add.is_visible()
+            await page.evaluate('window.closeFullscreenGallery()')
+            await page.locator('#profileContainer .gallery-grid-cell').first.evaluate('el => el.click()')
+            assert await add.is_visible()
+            async with page.expect_file_chooser() as picker:
+                await add.click()
+            await (await picker.value).set_files({'name':'test.jpg','mimeType':'image/jpeg','buffer':images[urls[0]]})
+            await page.wait_for_function("document.getElementById('galleryPhotoCounter').textContent === '4 / 4'")
             assert not errors
         finally:
             await browser.close()
