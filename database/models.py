@@ -428,7 +428,7 @@ class Project(Base):
     pitch: Mapped[str] = mapped_column(String(300), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
     stage: Mapped[str] = mapped_column(String(50), default="idea", server_default="idea")  # "idea", "mvp", "launched", "hackathon"
-    required_roles: Mapped[Optional[List[str]]] = mapped_column(ARRAY(String), nullable=True)  # ["Frontend", "Design"]
+    required_roles: Mapped[Optional[List[str]]] = mapped_column(ARRAY(String).with_variant(JSON, "sqlite"), nullable=True)  # ["Frontend", "Design"]
     conditions: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)  # "experience", "equity", "pet", "grant", "paid"
     demo_url: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
     pitchdeck_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
@@ -500,8 +500,9 @@ class Swipe(Base):
             sqlite_where=text("to_project_id IS NULL"),
         ),
         Index(
-            "uq_swipe_pair_project",
+            "uq_project_participants",
             "from_user_id",
+            "to_user_id",
             "to_project_id",
             unique=True,
             postgresql_where=text("to_project_id IS NOT NULL"),

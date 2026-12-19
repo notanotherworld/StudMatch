@@ -2425,7 +2425,7 @@
       const saved = await write;
       if (seq !== feedRequestSeq || mode !== state.currentUser?.mode) return;
       state.isSwiping = false;
-      if (!project && !saved) {
+      if (!saved) {
         showAppToast("Не удалось подтвердить свайп. Проверьте соединение.");
         renderCardStack();
         return;
@@ -2458,7 +2458,7 @@
     if (!topCard || String(topCardId) !== targetIdStr) {
       triggerHaptic(action === "superlike" ? "heavy" : "medium");
       if (isProj) {
-        sendProjectSwipe(profile.id, action, comment, profile);
+        sendProjectSwipe(profile.id, action, comment, profile).then(ok => { if (!ok) showAppToast("Не удалось подтвердить отклик"); });
       } else {
         sendSwipe(profile.user_id || profile.id, action, comment, profile);
       }
@@ -2956,8 +2956,10 @@
           project
         );
       }
+      return res?.status === "ok" && res._httpOk !== false;
     } catch (e) {
       console.error("Project swipe error:", e);
+      return false;
     } finally {
       pendingSwipeIds.delete(key);
     }
@@ -9830,7 +9832,9 @@
   let projectsSearchQuery = "";
   let projectsSearchTimeout = null;
 
+  let projectObserver;
   async function loadProjectsFeed() {
+    projectObserver?.disconnect();
     const feedContainer = document.getElementById("projectsFeedList");
     if (!feedContainer) return;
     const reqSeq = ++projectsFeedRequestSeq;
@@ -9848,7 +9852,8 @@
         url += `&q=${encodeURIComponent(projectsSearchQuery.trim())}`;
       }
 
-      const res = await apiFetch(url);
+      const current = () => reqSeq === projectsFeedRequestSeq;
+      const res = await fetchFeedPage(url, current);
       if (reqSeq !== projectsFeedRequestSeq) return;
       if (!res || res.httpStatus === 429 || res._httpOk === false || res.status === "error") {
         throw new Error(res?.httpStatus === 429 ? "Слишком частые запросы, попробуйте через секунду" : (res?.detail || "Ошибка загрузки"));
@@ -9884,11 +9889,44 @@
       }
 
       feedContainer.innerHTML = "";
-      res.projects.forEach((proj) => {
-        const card = renderProjectCatalogCard(proj);
-        feedContainer.appendChild(card);
-      });
+      const seen = new Set();
+      function appendPage(data) {
+        for (const proj of data.projects) {
+          if (seen.has(proj.id)) continue;
+          seen.add(proj.id);
+          feedContainer.appendChild(renderProjectCatalogCard(proj));
+        }
+        if (!data.has_more || !data.next_cursor) return;
+        const more = document.createElement('button');
+        more.className = 'btn-secondary';
+        more.textContent = 'Показать ещё';
+        feedContainer.appendChild(more);
+        more.onclick = async () => {
+          if (!current() || more.disabled || !more.isConnected) return;
+          projectObserver?.disconnect();
+          more.disabled = true;
+          more.textContent = 'Загрузка…';
+          try {
+            const next = await fetchFeedPage(url + '&cursor=' + encodeURIComponent(data.next_cursor), current);
+            if (!current()) return;
+            if (!Array.isArray(next?.projects) || next._httpOk === false) throw new Error();
+            more.remove();
+            appendPage(next);
+          } catch {
+            more.disabled = false;
+            more.textContent = 'Не удалось загрузить. Повторить';
+          }
+        };
+        if ('IntersectionObserver' in window) {
+          projectObserver = new IntersectionObserver(entries => {
+            if (entries.some(e => e.isIntersecting)) more.click();
+          }, {rootMargin:'240px'});
+          projectObserver.observe(more);
+        }
+      }
+      appendPage(res);
     } catch (e) {
+      if (reqSeq !== projectsFeedRequestSeq) return;
       console.error("[StudMatch] Projects feed error:", e);
       feedContainer.innerHTML = `
         <div class="career-empty-state">
@@ -9999,30 +10037,15 @@
       triggerHaptic("medium");
       applyBtn.disabled = true;
       applyBtn.innerHTML = symbolHTML("⏳ Отправка...");
-      try {
-        const res = await apiFetch("/api/webapp/projects/swipe", {
-          method: "POST",
-          body: JSON.stringify({ project_id: proj.id, action: "like" }),
-        });
-        if (res && res.status === "ok") {
-          triggerHaptic("success");
-          applyBtn.className = "btn-project-apply connected";
-          applyBtn.innerHTML = symbolHTML("✓ Заявка отправлена!");
-          if (res.is_match) {
-            showMatchPopup({
-              name: proj.founder?.name || "Фаундер стартапа",
-              photo_url: proj.founder?.avatar_url,
-              match_id: res.match?.id || res.match?.match_id
-            }, proj);
-          }
-        } else {
-          applyBtn.disabled = false;
-          applyBtn.innerHTML = symbolHTML("🚀 Хочу в команду!");
-        }
-      } catch (err) {
-        console.error("Apply project error:", err);
+      if (await sendProjectSwipe(proj.id, 'like', null, proj)) {
+        proj.is_swiped = true;
+        triggerHaptic('success');
+        applyBtn.className = 'btn-project-apply connected pending';
+        applyBtn.innerHTML = symbolHTML('✓ Заявка отправлена');
+      } else {
         applyBtn.disabled = false;
-        applyBtn.innerHTML = symbolHTML("🚀 Хочу в команду!");
+        applyBtn.textContent = 'Хочу в команду!';
+        showAppToast('Не удалось подтвердить отклик. Попробуйте ещё раз.');
       }
     });
 
@@ -10119,6 +10142,8 @@
           closeProjectDetailsModal();
           openProjectCreateModal(proj);
         });
+      } else if (proj.is_matched || proj.is_swiped) {
+        footer.textContent = proj.is_matched ? 'Взаимный интерес' : 'Заявка отправлена';
       } else {
         footer.innerHTML = `
           <button class="btn-secondary" id="detailSkipBtn">${uiIcon("close").outerHTML} Пропустить</button>
@@ -10126,20 +10151,17 @@
             ${uiIcon("thumb").outerHTML} Хочу в команду!
           </button>
         `;
-        document.getElementById("detailSkipBtn")?.addEventListener("click", () => {
+        document.getElementById("detailSkipBtn")?.addEventListener("click", async () => {
           closeProjectDetailsModal();
-          handleSwipeAction({ ...proj, is_project: true }, "skip");
+          if (currentProjectsView !== 'feed') handleSwipeAction({ ...proj, is_project: true }, 'skip');
+          else if (!await sendProjectSwipe(proj.id, 'skip', null, proj)) showAppToast('Не удалось сохранить пропуск');
         });
         document.getElementById("detailLikeBtn")?.addEventListener("click", () => {
           closeProjectDetailsModal();
-          handleSwipeAction({ ...proj, is_project: true }, "like");
-          if (currentProjectsView === "feed") {
-            const catCardBtn = document.querySelector(`.project-catalog-card[data-project-id="${CSS.escape(String(proj.id))}"] [data-action="apply"]`);
-            if (catCardBtn) {
-              catCardBtn.disabled = true;
-              catCardBtn.className = "btn-project-apply connected pending";
-              catCardBtn.innerHTML = symbolHTML("✓ Заявка отправлена");
-            }
+          if (currentProjectsView === 'feed') {
+            document.querySelector(`.project-catalog-card[data-project-id="${CSS.escape(String(proj.id))}"] [data-action="apply"]`)?.click();
+          } else {
+            handleSwipeAction({ ...proj, is_project: true }, 'like');
           }
         });
       }

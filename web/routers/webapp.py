@@ -3,6 +3,7 @@
 Полнофункциональный SPA: авторизация через initData, свайпы, мэтчи, профиль, медиа-прокси.
 """
 import asyncio
+from fastapi import BackgroundTasks
 import hmac
 import hashlib
 import io
@@ -3060,6 +3061,7 @@ async def webapp_projects_feed(
     stage: Optional[str] = "all",
     role: Optional[str] = "all",
     catalog: bool = False,
+    cursor: Optional[str] = None,
     student: User = Depends(get_current_student),
     db: AsyncSession = Depends(get_db),
 ):
@@ -3071,6 +3073,15 @@ async def webapp_projects_feed(
     # H10: Rate limit 1 запрос в секунду на ленту
     await check_webapp_rate_limit(student.id, "feed", limit=1, window_seconds=1.0)
 
+    before = None
+    if cursor is not None:
+        try:
+            stamp, pid = cursor.split('|')
+            before = datetime.fromisoformat(stamp), uuid.UUID(pid)
+            if not before[0].tzinfo and db.get_bind().dialect.name != 'sqlite':
+                raise ValueError
+        except ValueError:
+            raise HTTPException(422, 'Некорректный курсор') from None
     exclude_swiped = not catalog
     exclude_own = not catalog
 
@@ -3081,25 +3092,25 @@ async def webapp_projects_feed(
         stage=stage,
         role=role,
         exclude_swiped=exclude_swiped,
-        exclude_own=exclude_own,
+        exclude_own=exclude_own, before=before, limit=31,
     )
+    more = len(projects) > 30
+    projects = projects[:30]
+    next_cursor = f'{projects[-1].created_at.isoformat()}|{projects[-1].id}' if more else None
 
-    # Получаем список ID проектов, на которые текущий студент уже откликнулся/свайпнул
-    swiped_stmt = select(Swipe.to_project_id).where(
-        and_(
-            Swipe.from_user_id == student.id,
-            Swipe.to_project_id.isnot(None),
-        )
-    )
-    swiped_res = await db.execute(swiped_stmt)
-    swiped_pids = set(swiped_res.scalars().all())
+    page_ids = [p.id for p in projects]
+    swiped_pids = set(await db.scalars(select(Swipe.to_project_id).where(
+        Swipe.from_user_id == student.id, Swipe.mode == ModeEnum.projects,
+        Swipe.action.in_([SwipeAction.like, SwipeAction.superlike]),
+        Swipe.to_project_id.in_(page_ids),
+    )))
 
     # Получаем список ID проектов, по которым уже есть взаимный Match
     matched_stmt = select(Match.project_id).where(
         and_(
             Match.mode == ModeEnum.projects,
             or_(Match.user1_id == student.id, Match.user2_id == student.id),
-            Match.project_id.isnot(None),
+            Match.project_id.in_(page_ids),
         )
     )
     matched_res = await db.execute(matched_stmt)
@@ -3154,12 +3165,24 @@ async def webapp_projects_feed(
         "status": "ok",
         "count": len(cards),
         "projects": cards,
+        "has_more": more, "next_cursor": next_cursor,
     }
+
+
+async def _notify_project_founder(uid, message):
+    from database.session import AsyncSessionLocal
+    from bot.utils.multi_bot import send_message_to_user
+    try:
+        async with AsyncSessionLocal() as db:
+            await send_message_to_user(uid, message, db=db)
+    except Exception as exc:
+        logger.warning('Project notification failed: %s', type(exc).__name__)
 
 
 @router.post("/api/webapp/projects/swipe")
 async def webapp_projects_swipe(
     payload: ProjectSwipeRequest,
+    background_tasks: BackgroundTasks,
     student: User = Depends(get_current_student),
     db: AsyncSession = Depends(get_db),
 ):
@@ -3184,10 +3207,13 @@ async def webapp_projects_swipe(
         "superlike": SwipeAction.superlike,
         "skip": SwipeAction.skip,
     }
-    action = action_map.get(payload.action.lower(), SwipeAction.skip)
+    action = action_map.get(payload.action.lower())
+    if action is None:
+        raise HTTPException(422, 'Некорректное действие')
+    await db.scalar(select(User.id).where(User.id == student.id).with_for_update())
 
     existing_proj_swipe = await db.scalar(
-        select(Swipe.id)
+        select(Swipe.action)
         .where(
             and_(
                 Swipe.from_user_id == student.id,
@@ -3198,6 +3224,8 @@ async def webapp_projects_swipe(
         .limit(1)
     )
 
+    if existing_proj_swipe in (SwipeAction.like, SwipeAction.superlike):
+        return {'status': 'ok', 'action': existing_proj_swipe.value, 'already_applied': True}
     await create_swipe(
         db,
         from_id=student.id,
@@ -3226,11 +3254,7 @@ async def webapp_projects_swipe(
             f"хочет присоединиться к вашей команде.{note}\n\n"
             f"👉 Откройте раздел «Мои проекты» в WebApp или боте, чтобы посмотреть анкету и принять отклик!"
         )
-        try:
-            from bot.utils.multi_bot import send_message_to_user
-            await send_message_to_user(project.user_id, msg, db=db)
-        except Exception as e:
-            logger.warning(f"Failed to notify founder of project swipe: {e}")
+        background_tasks.add_task(_notify_project_founder, project.user_id, msg)
 
     return {"status": "ok", "action": action.value}
 

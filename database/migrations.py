@@ -371,11 +371,8 @@ MIGRATION_STATEMENTS = [
     ON swipes (from_user_id, to_user_id, mode) 
     WHERE to_project_id IS NULL;
     """,
-    """
-    CREATE UNIQUE INDEX IF NOT EXISTS uq_swipe_pair_project 
-    ON swipes (from_user_id, to_project_id) 
-    WHERE to_project_id IS NOT NULL;
-    """,
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_project_participants ON swipes (from_user_id, to_user_id, to_project_id) WHERE to_project_id IS NOT NULL;",
+    "DO $$ BEGIN IF to_regclass('uq_project_participants') IS NOT NULL THEN DROP INDEX IF EXISTS uq_swipe_pair_project; END IF; END $$;",
     # 030_economy_onboarding_unique_idx (Защита от дублирования разовых наград H4)
     """
     CREATE UNIQUE INDEX IF NOT EXISTS uq_econ_tx_onboarding 
@@ -656,14 +653,14 @@ ALEMBIC_SYNC_STATEMENT = """
     BEGIN
         IF EXISTS (SELECT FROM information_schema.tables WHERE table_name = 'alembic_version') THEN
             ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(128);
-            IF NOT EXISTS (SELECT 1 FROM alembic_version WHERE version_num = '041_student_proofs') THEN
+            IF NOT EXISTS (SELECT 1 FROM alembic_version WHERE version_num = '042_project_pairs') THEN
                 INSERT INTO first_matches (user_id, mode, matched_at) SELECT uid, kind, MIN(stamp) FROM (SELECT user1_id AS uid, CAST(mode AS VARCHAR) AS kind, created_at AS stamp FROM matches WHERE project_id IS NULL UNION ALL SELECT user2_id, CAST(mode AS VARCHAR), created_at FROM matches WHERE project_id IS NULL) AS pairs WHERE kind IN ('dating','career') GROUP BY uid, kind ON CONFLICT (user_id, mode) DO UPDATE SET matched_at = excluded.matched_at WHERE excluded.matched_at < first_matches.matched_at;
-                UPDATE alembic_version SET version_num = '041_student_proofs';
+                UPDATE alembic_version SET version_num = '042_project_pairs';
             END IF;
         ELSE
             CREATE TABLE alembic_version (version_num VARCHAR(128) NOT NULL, CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num));
             INSERT INTO first_matches (user_id, mode, matched_at) SELECT uid, kind, MIN(stamp) FROM (SELECT user1_id AS uid, CAST(mode AS VARCHAR) AS kind, created_at AS stamp FROM matches WHERE project_id IS NULL UNION ALL SELECT user2_id, CAST(mode AS VARCHAR), created_at FROM matches WHERE project_id IS NULL) AS pairs WHERE kind IN ('dating','career') GROUP BY uid, kind ON CONFLICT (user_id, mode) DO UPDATE SET matched_at = excluded.matched_at WHERE excluded.matched_at < first_matches.matched_at;
-            INSERT INTO alembic_version (version_num) VALUES ('041_student_proofs');
+            INSERT INTO alembic_version (version_num) VALUES ('042_project_pairs');
         END IF;
     END $$;
 """
@@ -739,6 +736,8 @@ async def ensure_database_schema(engine: AsyncEngine) -> None:
                                 logger.warning(f"Не удалось добавить колонку {table_name}.{col.name}: {e}")
 
             await conn.run_sync(sync_sqlite_columns)
+            await conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_project_participants ON swipes (from_user_id, to_user_id, to_project_id) WHERE to_project_id IS NOT NULL;"))
+            await conn.execute(text("DROP INDEX IF EXISTS uq_swipe_pair_project;"))
             await conn.run_sync(upgrade_campuses)
 
             def create_sqlite_indexes(sync_conn):

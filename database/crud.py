@@ -820,6 +820,7 @@ async def create_swipe(
         if to_project_id:
             match_cond = and_(
                 Swipe.from_user_id == from_id,
+                Swipe.to_user_id == to_id,
                 Swipe.to_project_id == to_project_id,
             )
         else:
@@ -907,6 +908,9 @@ async def create_swipe(
 
         await db.commit()
 
+        if to_project_id is not None:
+            return False  # Only the founder decision creates a project match.
+
         # Проверяем взаимный лайк в этом же режиме
         if action in (SwipeAction.like, SwipeAction.superlike):
             # Если партнер — тестовый профиль со включенным авто-мэтчем
@@ -990,6 +994,8 @@ async def create_swipe(
         return False
     except Exception as e:
         await db.rollback()
+        if to_project_id is not None:
+            raise
         logger.warning(f"⚠️ Ошибка при обработке свайпа {from_id}->{to_id}: {e}")
         return False
 
@@ -2023,22 +2029,24 @@ async def get_projects_feed(
     offset: int = 0,
     exclude_swiped: bool = True,
     exclude_own: bool = True,
+    before=None,
 ) -> List[Project]:
     where_conditions = [Project.is_active.is_(True)]
     if exclude_own:
         where_conditions.append(Project.user_id != viewer_user_id)
 
     if exclude_swiped:
-        swiped_stmt = select(Swipe.to_project_id).where(
-            and_(
-                Swipe.from_user_id == viewer_user_id,
-                Swipe.to_project_id.isnot(None),
-            )
-        )
-        swiped_res = await db.execute(swiped_stmt)
-        swiped_project_ids = set(swiped_res.scalars().all())
-        if swiped_project_ids:
-            where_conditions.append(Project.id.not_in(swiped_project_ids))
+        where_conditions.append(~select(Swipe.id).where(
+            Swipe.from_user_id == viewer_user_id, Swipe.to_project_id == Project.id).exists())
+    if before:
+        stamp, pid = before
+        created = Project.created_at
+        if db.get_bind().dialect.name == 'sqlite':
+            from sqlalchemy import DateTime, cast, literal, String
+            # Normalize SQLite CURRENT_TIMESTAMP and bound datetimes to six decimals.
+            created = func.substr(cast(created, String) + '.000000', 1, 26)
+            stamp = literal(stamp, type_=DateTime())
+        where_conditions.append(or_(created < stamp, and_(created == stamp, Project.id < pid)))
 
     stmt = (
         select(Project)
@@ -2062,29 +2070,36 @@ async def get_projects_feed(
     if stage and stage != "all":
         stmt = stmt.where(Project.stage == stage)
 
-    stmt = stmt.order_by(Project.created_at.desc()).offset(offset).limit(limit)
-    result = await db.execute(stmt)
-    projects = list(result.scalars().all())
-
-    if role and role != "all":
-        role_lower = role.lower()
-        projects = [
-            p for p in projects
-            if any(role_lower in (r or "").lower() for r in (p.required_roles or []))
-        ]
-
-    return projects
+    if role and role.strip() and role != 'all':
+        if db.get_bind().dialect.name == 'sqlite':
+            roles = func.json_each(Project.required_roles).table_valued('value')
+            value = roles.c.value
+        else:
+            value = func.unnest(Project.required_roles).column_valued('project_role')
+        stmt = stmt.where(select(1).where(value.icontains(role.strip(), autoescape=True)).correlate(Project).exists())
+    stmt = stmt.order_by(Project.created_at.desc(), Project.id.desc()).offset(offset).limit(limit)
+    return list((await db.scalars(stmt)).all())
 
 
 async def get_project_candidates(db: AsyncSession, project_id: uuid.UUID) -> List[Tuple[User, Swipe]]:
     """Студенты, которые лайкнули проект и ожидают решения фаундера."""
+    from sqlalchemy.orm import aliased
+    decision = aliased(Swipe)
     stmt = (
         select(User, Swipe)
         .join(Swipe, Swipe.from_user_id == User.id)
+        .join(Project, Project.id == Swipe.to_project_id)
         .options(selectinload(User.profile), selectinload(User.university))
         .where(
             and_(
                 Swipe.to_project_id == project_id,
+                Swipe.mode == ModeEnum.projects,
+                Swipe.to_user_id == Project.user_id,
+                Swipe.from_user_id != Project.user_id,
+                ~select(decision.id).where(decision.from_user_id == Project.user_id,
+                    decision.to_user_id == User.id, decision.to_project_id == project_id).exists(),
+                ~select(Match.id).where(Match.project_id == project_id,
+                    or_(Match.user1_id == User.id, Match.user2_id == User.id)).exists(),
                 Swipe.action.in_([SwipeAction.like, SwipeAction.superlike]),
             )
         )
