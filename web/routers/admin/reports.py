@@ -166,8 +166,21 @@ async def dismiss_report(
     return RedirectResponse("/admin/reports?status=pending", status_code=302)
 
 
-_PROJECT_FILTERS = {"review": "На проверке", "blocked": "Заблокированы", "reported": "С жалобами", "all": "Все"}
+from database.project_metrics import STATES, state_column
+
+_PROJECT_FILTERS = {**STATES, "review": "На проверке", "blocked": "Заблокированы", "reported": "С жалобами", "all": "Все"}
 _PROJECT_PAGE_SIZE = 20
+
+
+@router.get("/projects/analytics", response_class=HTMLResponse)
+async def project_analytics(request: Request, days: int = Query(14),
+                            admin=Depends(get_current_admin), db: AsyncSession = Depends(get_db)):
+    from fastapi import HTTPException
+    from database.project_metrics import report
+    if days not in (7, 14, 30):
+        raise HTTPException(422, 'Выберите 7, 14 или 30 дней')
+    return templates.TemplateResponse(request=request, name="admin/project_metrics.html",
+        context={"admin": admin, "stats": await report(db, days)})
 
 
 @router.get("/projects", response_class=HTMLResponse)
@@ -187,7 +200,7 @@ async def projects_page(
     if status == "reported":
         query = query.where(Project.details["_reports"].as_string() != "{}")
     elif status != "all":
-        query = query.where(Project.details["_state"].as_string() == status)
+        query = query.where(state_column() == status)
     rows = (await db.scalars(
         query.order_by(Project.created_at.desc(), Project.id.desc())
         .offset((page - 1) * _PROJECT_PAGE_SIZE).limit(_PROJECT_PAGE_SIZE + 1)

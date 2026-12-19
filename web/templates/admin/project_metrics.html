@@ -1,0 +1,18 @@
+{% extends 'admin/base.html' %}
+{% block title %}Аналитика проектов · СтудМэч{% endblock %}
+{% block content %}
+{% set s=stats %}
+<style>
+.pm {min-width:0;overflow-wrap:anywhere}.pm nav,.pm .pm-flex {display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:15px 0}.pm a{color:inherit;text-decoration:underline;text-underline-offset:4px}.pm [aria-current]{background:#5948d5;color:white;padding:8px 12px;border-radius:10px;text-decoration:none}.pm-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr));gap:12px}.pm .card{padding:16px;min-width:0;margin:0}.pm strong{display:block;font-size:26px;margin-top:8px}.pm h2{margin:24px 0 12px;font-size:19px}.pm-day{display:grid;grid-template-columns:50px 1fr 46px;gap:8px;align-items:center;font-size:13px;margin:6px 0;font-variant-numeric:tabular-nums}.pm-day i{height:10px;border-radius:5px;background:#8574ef}.pm-line{display:flex;justify-content:space-between;gap:14px;padding:10px 0;border-bottom:1px solid var(--border)}.pm-line span{min-width:0}.pm-line b{flex-shrink:0}.pm small{opacity:.8}
+</style>
+<section class="pm">
+<a href="/admin/projects">← Модерация проектов</a><h1>Аналитика проектов</h1>
+<nav>{% for n in [7,14,30] %}<a href="?days={{n}}" {% if n==s.days %}aria-current="page"{% endif %}>{{n}} дней</a>{% endfor %} МСК · включая сегодня</nav>
+<div class="pm-grid">{% for label,value in [('Новые проекты',s.new),('Кандидаты',s.people),('Отклики',s.total),('Приглашены',s.invited),('Вступили',s.joined),('Отклик → вступление',('%.1f%%'|format(100*s.joined/s.total)) if s.total else '—')] %}<div class="card">{{label}}<strong>{{value}}</strong></div>{% endfor %}</div>
+<p>Учитываются заявки, поданные за выбранный период. Приглашения и вступления считаются по заявкам, даже если участник позже вышел. Тестовые аккаунты исключены.</p>
+<h2>Отклики по дням</h2><div class="card">{% if not s.total %}Нет откликов за выбранный период{% endif %}{% for date,n in s.daily %}<div class="pm-day"><span>{{date}}</span><i style="width:{{100*n/s.peak}}%"></i><b>{{n}}</b></div>{% endfor %}</div>
+<div class="pm-grid"><div><h2>Проекты · топ-10</h2><div class="card"><small>Отклики / вступления</small>{% for id,title,n,j in s.top %}<div class="pm-line"><span>{{title}}</span><b>{{n}} / {{j}}</b></div>{% else %}<p>Нет данных</p>{% endfor %}</div></div><div><h2>Роли · топ-10</h2><div class="card"><small>Текущая роль в заявке / отклики</small>{% for role,n in s.roles %}<div class="pm-line"><span>{{role}}</span><b>{{n}}</b></div>{% else %}<p>Нет данных</p>{% endfor %}</div></div></div>
+<h2>Сейчас · за всё время</h2><p>Проектов с участниками: {{s.teams}} · Участий без основателей: {{s.members}}</p>
+<div class="pm-grid">{% for key,label in s.labels.items() %}<a class="card" href="/admin/projects?status={{key}}">{{label}}<strong>{{s.states.get(key,0)}}</strong></a>{% endfor %}</div>
+<small>Ссылки открывают общую очередь модерации, включая тестовые проекты.</small></section>
+{% endblock %}

@@ -173,6 +173,12 @@ async def transition(db, actor_id, application_id, status):
                 await db.flush()
             a.match_id = match.id
     _record(db, a, actor_id, status, now)
+    if status == 'joined':
+        team = dict((p.details or {}).get('_team', {}))
+        name = await db.scalar(select(Profile.name).where(Profile.user_id == actor_id))
+        event = dict(action='joined', name=name or 'Студент', role=a.role, at=now.isoformat())
+        team['events'] = (team.get('events', []) + [event])[-50:]
+        p.details = dict(p.details or {}, _team=team)
     if status in ('invited','joined','withdrawn'):
         from .project_lifecycle import capacity
         await capacity(db,p)

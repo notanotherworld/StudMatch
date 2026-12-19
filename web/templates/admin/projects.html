@@ -16,6 +16,7 @@
     <input type="hidden" name="page" value="{{ page }}">
   {% endmacro %}
   <h1>Проекты</h1>
+  <a class="btn" href="/admin/projects/analytics">Аналитика проектов →</a>
   {% if request.query_params.get('error') %}
     <p role="alert">{{ request.query_params.get('error') }}</p>
   {% elif request.query_params.get('saved') %}<p role="status">Изменения сохранены.</p>{% endif %}

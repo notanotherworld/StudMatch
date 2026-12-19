@@ -546,6 +546,10 @@ async def webapp_feed(
         for t in tag_res.scalars().all():
             tags_map[t.id] = {"id": t.id, "name": t.name, "emoji": t.emoji}
 
+    portfolios = {}
+    if candidates and mode == ModeEnum.career:
+        from database import teams
+        portfolios = await teams.career_map(db, [p.user_id for p in candidates])
     result = []
     for p in candidates:
         u = p.user
@@ -611,7 +615,9 @@ async def webapp_feed(
             "equipped_frame_title": get_frame_title(getattr(u, "equipped_frame", None)),
             "streak_days": getattr(u, "streak_days", 0) or 0,
             "is_streak_society": bool((getattr(u, "streak_days", 0) or 0) >= 7),
-            # Специфика карьеры
+            # Never include team chat, internal IDs, or participant history in discovery.
+            "career_projects": [{"title": item["title"], "role": item["role"]}
+                                for item in portfolios.get(p.user_id, [])],
             "career_goal": p.career_goal if mode == ModeEnum.career else None,
             "career_skills": p.career_skills if mode == ModeEnum.career else None,
             "career_custom_skills": p.career_custom_skills if mode == ModeEnum.career else None,
@@ -1934,6 +1940,7 @@ async def webapp_profile(
     db: AsyncSession = Depends(get_db),
 ):
     """Данные текущего профиля для вкладки Profile."""
+    from database import teams
     p = student.profile
     photos = list(p.photos) if (p and p.photos) else ([p.avatar_file_id] if (p and p.avatar_file_id) else [])
     photo_urls = [resolve_photo_url(pid) for pid in photos if resolve_photo_url(pid)]
@@ -2024,6 +2031,7 @@ async def webapp_profile(
             "photos": photo_urls,
             "raw_photos": raw_photos,
             "career_avatar_url": career_avatar_url,
+            "career_projects": await teams.career_projects(db, student.id),
             "career_goal": p.career_goal if p else "",
             "career_custom_skills": p.career_custom_skills if p else "",
             "career_work_format": p.career_work_format if p else "",
@@ -3004,6 +3012,66 @@ async def webapp_career_feed(
 
 # ─── API: Проекты и стартапы (Желтая лента «Проекты») ───
 from database import project_lifecycle as life
+
+
+class TeamAction(BaseModel):
+    model_config = {"extra": "forbid", "str_strip_whitespace": True}
+    action: str
+    target: Optional[StrictInt] = Field(None, gt=0)
+    role: Optional[str] = Field(None, min_length=1, max_length=100)
+    openings: Optional[dict[str, StrictInt]] = Field(None, max_length=40)
+    chat: Optional[str] = Field(None, max_length=300)
+    enabled: Optional[StrictBool] = None
+
+    @model_validator(mode="after")
+    def validate_intent(self):
+        required = {
+            "leave": set(), "complete": set(), "remove": {"target"},
+            "promote": {"target"}, "demote": {"target"}, "role": {"target", "role"},
+            "openings": {"openings"}, "chat": {"chat"}, "portfolio": {"enabled"},
+        }.get(self.action)
+        if required is None or self.model_fields_set != required | {"action"} or any(
+            getattr(self, field) is None for field in required
+        ):
+            raise ValueError("Проверьте параметры действия с командой")
+        for role, count in (self.openings or {}).items():
+            if not role.strip() or len(role) > 100 or not 1 <= count <= 10000:
+                raise ValueError("Проверьте название роли и количество мест")
+        return self
+
+
+@router.get("/api/webapp/teams")
+async def webapp_teams(student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from database import teams
+    rows = await teams.list_teams(db, student.id)
+    ids = {m["id"] for row in rows for m in row["members"]}
+    avatars = {}
+    if ids:
+        query = (select(Profile.user_id, Profile.photos, Profile.avatar_file_id, UserPrivacy.private_photos)
+                 .join(User, User.id == Profile.user_id)
+                 .outerjoin(UserPrivacy, UserPrivacy.user_id == Profile.user_id)
+                 .where(Profile.user_id.in_(ids), User.is_active.is_(True)))
+        for uid, photos, avatar, hidden in await db.execute(query):
+            first = (photos or [avatar])[0]
+            if first and str(first) not in {str(item) for item in hidden or []}:
+                avatars[uid] = resolve_photo_url(first)
+    for row in rows:
+        for member in row["members"]:
+            member["avatar_url"] = avatars.get(member["id"])
+    return {"status": "ok", "teams": rows}
+
+
+@router.post("/api/webapp/projects/{project_id}/team")
+async def webapp_manage_team(project_id: uuid.UUID, payload: TeamAction,
+                             student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from database import teams
+    await check_webapp_rate_limit(student.id, "team_action", limit=15, window_seconds=10.0)
+    try:
+        await teams.change(db, student.id, project_id, payload.action,
+                           **payload.model_dump(exclude={"action"}, exclude_none=True))
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    return {"status": "ok"}
 
 
 class ProjectAction(BaseModel):

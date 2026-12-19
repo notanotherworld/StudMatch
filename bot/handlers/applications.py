@@ -241,3 +241,168 @@ async def manage(callback, db, user):
         await notify(db, row, user.id)
     except (ValueError, KeyError, IndexError, apps.ApplicationError):
         await callback.message.answer('Заявка недоступна или её статус изменился. Обновите /applications')
+
+
+TEAM_EVENTS = dict(joined='Вступление', leave='Выход', remove='Исключение', promote='Назначение сооснователем',
+                   demote='Снятие статуса сооснователя', role='Смена роли', openings='Изменение набора',
+                   chat='Изменение чата', complete='Завершение проекта', portfolio='Портфолио')
+
+
+async def team_list(message, db, uid):
+    from database import teams
+    rows = await teams.list_teams(db, uid)
+    if not rows:
+        return await message.answer('У тебя пока нет команд.')
+    for start in range(0, len(rows), 40):
+        kb = InlineKeyboardBuilder()
+        for row in rows[start:start + 40]:
+            badge = 'Владелец' if uid == row['owner_id'] else 'Участник'
+            kb.button(text=f"{badge} · {row['title'][:45]}", callback_data=f"tm:view:{uuid.UUID(row['project_id']).hex}")
+        await message.answer('Мои команды', reply_markup=kb.adjust(1).as_markup())
+
+
+@router.message(Command('teams'))
+async def my_teams(message, db, user, state):
+    await state.clear()
+    await team_list(message, db, user.id)
+
+
+async def team_panel(message, team, uid, page=0):
+    key = uuid.UUID(team['project_id']).hex
+    kb = InlineKeyboardBuilder()
+    members = team['members']
+    owner = uid == team['owner_id']
+    active = team['lifecycle'] not in ('completed', 'blocked', 'archived')
+    lines = [f"<b>{esc(team['title'])}</b> · {esc(team['lifecycle'])}", '<b>Участники</b>']
+    for m in members[page:page + 10]:
+        badge = ' · владелец' if m['id'] == team['owner_id'] else ' · сооснователь' if m['cofounder'] else ''
+        lines.append(f"{esc(m['name'], 60)} — {esc(m['role'], 60)}{badge}")
+        if active and owner and m['id'] != uid:
+            kb.button(text=f"Настроить · {str(m['name'])[:45]}", callback_data=f"tm:member:{key}:{m['id']}")
+    if page:
+        kb.button(text='← Назад', callback_data=f'tm:view:{key}:{page - 10}')
+    if page + 10 < len(members):
+        kb.button(text='Ещё участники →', callback_data=f'tm:view:{key}:{page + 10}')
+    lines.append('<b>Свободно / всего</b>')
+    for role, total in team['openings'].items():
+        lines.append(f"{esc(role, 80)}: {team['remaining'].get(role, 0)}/{total}")
+    if team['chat']:
+        lines.append('Чат: ' + esc(team['chat']))
+    lines.append('<b>История</b>')
+    for e in team['history']:
+        label = TEAM_EVENTS.get(e['action'], e['action'])
+        lines.append(f"{esc(e['at'], 10)} · {esc(label, 60)} · {esc(e['name'], 60)} {esc(e['role'], 60)}")
+    if active and owner:
+        kb.button(text='Изменить чат', callback_data=f'tm:chat:{key}')
+        kb.button(text='Места по ролям', callback_data=f'tm:openings:{key}')
+        kb.button(text='Завершить проект', callback_data=f'tm:end:{key}')
+    elif active:
+        kb.button(text='Выйти из команды', callback_data=f'tm:exit:{key}')
+    if team['lifecycle'] == 'completed':
+        label = 'Убрать из портфолио' if team['portfolio'] else 'Добавить в портфолио'
+        kb.button(text=label, callback_data=f"tm:portfolio:{key}:{int(not team['portfolio'])}")
+    kb.button(text='Мои команды', callback_data='tm:list')
+    text = ''
+    for line in lines:
+        if len(text) + len(line) > 4000:
+            await message.answer(text, parse_mode='HTML', disable_web_page_preview=True)
+            text = ''
+        text += line + '\n'
+    await message.answer(text, parse_mode='HTML', reply_markup=kb.adjust(1).as_markup(), disable_web_page_preview=True)
+
+
+class TeamEdit(StatesGroup):
+    value = State()
+
+
+def parse_openings(text):
+    result = {}
+    for line in text.splitlines():
+        role, _, count = line.rpartition(':')
+        role, count = role.strip(), count.strip()
+        if not role or role in result or not count.isdecimal():
+            raise ValueError('Укажи каждую роль один раз, например QA: 2')
+        result[role] = int(count)
+    if not result:
+        raise ValueError('Укажи роли и количество мест.')
+    return result
+
+
+@router.message(TeamEdit.value, F.text, ~F.text.startswith('/'))
+async def team_value(message, db, user, state):
+    from database import teams
+    data = await state.get_data()
+    pid, action = uuid.UUID(data['team_key']), data['team_action']
+    text = message.text.strip()
+    try:
+        if action == 'role':
+            kwargs = dict(target=data['member'], role=text)
+        elif action == 'chat':
+            kwargs = dict(chat='' if text == '-' else text)
+        else:
+            kwargs = dict(openings=parse_openings(text))
+        await teams.change(db, user.id, pid, action, **kwargs)
+    except ValueError as exc:
+        return await message.answer(f'{esc(exc)}\nПовтори ввод или отмени через /teams.', parse_mode='HTML')
+    await state.clear()
+    await message.answer('Сохранено · /teams')
+    await team_panel(message, await teams.get_team(db, user.id, pid), user.id)
+
+
+@router.callback_query(F.data.startswith('tm:'))
+async def team_action(callback, db, user, state):
+    from database import teams
+    await state.clear()
+    if callback.data == 'tm:list':
+        await callback.answer()
+        return await team_list(callback.message, db, user.id)
+    try:
+        _, action, key, *args = callback.data.split(':')
+        pid = uuid.UUID(key)
+        num = int(args[0]) if args else 0
+        team = await teams.get_team(db, user.id, pid)
+        if action == 'view':
+            await callback.answer()
+            return await team_panel(callback.message, team, user.id, num)
+        if action not in ('portfolio', 'exit', 'leave') and user.id != team['owner_id']:
+            raise ValueError('Только для владельца проекта')
+        kb = InlineKeyboardBuilder()
+        member = next((m for m in team['members'] if m['id'] == num and num != team['owner_id']), None)
+        if action in ('member', 'kick', 'remove', 'promote', 'demote', 'role') and not member:
+            raise ValueError('Участник недоступен')
+        if action == 'member':
+            prompt = f"{esc(member['name'])} · {esc(member['role'])}"
+            option, label = ('demote', 'Снять звание сооснователя') if member['cofounder'] else ('promote', 'Назначить сооснователем')
+            for op, title in [('role', 'Роль'), (option, label), ('kick', 'Исключить')]:
+                kb.button(text=title, callback_data=f'tm:{op}:{key}:{num}')
+        elif action in ('kick', 'exit', 'end'):
+            op = {'kick': 'remove', 'exit': 'leave', 'end': 'complete'}[action]
+            prompt = f"{esc(team['title'])} · " + (f"Исключить {esc(member['name'])}?" if action == 'kick'
+                      else 'Выйти из команды?' if action == 'exit' else 'Завершить проект?')
+            kb.button(text='Подтвердить', callback_data=f'tm:{op}:{key}:{num}')
+        elif action in ('role', 'chat', 'openings'):
+            prompt = {'role': 'Пришли новую роль.', 'chat': 'Пришли ссылку https://t.me/… или «-», чтобы удалить чат.',
+                      'openings': 'Пришли полный список ролей, включая занятые места. Каждая с новой строки:\nQA: 2\nDev: 1'}[action]
+            await state.set_data(dict(team_key=key, team_action=action, member=num))
+            await state.set_state(TeamEdit.value)
+        else:
+            if action in ('remove', 'promote', 'demote'):
+                kwargs = dict(target=num)
+            elif action == 'portfolio' and args in (['0'], ['1']):
+                kwargs = dict(enabled=bool(num))
+            elif action in ('complete', 'leave'):
+                kwargs = {}
+            else:
+                raise ValueError('Неизвестное действие')
+            await teams.change(db, user.id, pid, action, **kwargs)
+            if action == 'leave':
+                await callback.answer('Ты вышел из команды')
+                return await team_list(callback.message, db, user.id)
+            team = await teams.get_team(db, user.id, pid)
+            await callback.answer('Сохранено')
+            return await team_panel(callback.message, team, user.id)
+        kb.button(text='Назад', callback_data=f'tm:view:{key}')
+        await callback.answer()
+        await callback.message.answer(prompt, parse_mode='HTML', reply_markup=kb.adjust(1).as_markup())
+    except ValueError as exc:
+        await callback.answer(str(exc)[:180] or 'Команда недоступна', show_alert=True)

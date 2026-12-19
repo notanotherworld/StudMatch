@@ -1811,7 +1811,7 @@
     };
     document.getElementById('pxSort').onchange=e=>{pxOptions.sort=e.target.value;apply();};
     document.getElementById('pxInvites').onclick=()=>openFounderCandidatesModal(null,'','invited');
-    document.getElementById('pxTeams').onclick=()=>openFounderCandidatesModal(null,'','joined');
+    document.getElementById('pxTeams').onclick=()=>showTeams();
   }
 
   function setProjectsSubnavView(view) {
@@ -8051,6 +8051,7 @@
 
       container.innerHTML = `
         <div class="profile-view-wrapper">
+          ${teamPortfolio(u)}
           <!-- Top Hero Section -->
           <div class="profile-hero-wrap ${frameClass}" id="myProfileHeroWrap">
             ${frameCode ? `<div class="profile-hero-frame-badge ${frameClass}">${symbolHTML(frameBadge)} ${escapeHtml(frameTitle)}</div>` : ''}
@@ -9683,6 +9684,7 @@
       <div class="career-card-body">
         <div class="career-card-goal">${escapeHtml(cand.career_goal)}</div>
         ${skillsHtml ? `<div class="career-skills-chips">${skillsHtml}</div>` : ''}
+        ${teamPortfolio(cand)}
         ${portfolioHtml}
       </div>
 
@@ -10551,13 +10553,14 @@
             ${(lifeOptions.get(proj.lifecycle) || []).map(action =>
               `<button class="btn-secondary-sm" data-life="${action}">${lifeActions[action]}</button>`).join('')}
           </div>
-          <div class="project-my-card-actions">
+          <div class="project-my-card-actions" style="flex-wrap:wrap"><button class="btn-secondary-sm" data-action="team">Команда</button>
             <button class="btn-secondary-sm" data-action="edit">${uiIcon("edit").outerHTML} Изменить</button>
             <button class="btn-secondary-sm" data-action="candidates">${uiIcon("people").outerHTML} Отклики (${candCount})</button>
             <button class="btn-secondary-sm" style="color:#EF4444;" data-action="delete">${uiIcon("delete").outerHTML} Удалить</button>
           </div>
         `;
 
+        item.querySelector('[data-action=team]').onclick=()=>showTeams(proj.id);
         item.querySelectorAll('[data-life]').forEach(btn => {
           btn.onclick = () => projectAction(proj, btn.dataset.life, item);
         });
@@ -10636,6 +10639,66 @@
     return fields.filter(Boolean).map(value => `<p>${escapeHtml(String(value))}</p>`).join('') + links.join('');
   }
 
+  function teamPortfolio(user) {
+    return (user.career_projects || []).map(x=>`<p>${escapeHtml(x.title)} — ${escapeHtml(x.role || 'Участник')}</p>`).join('');
+  }
+  async function showTeams(id=null) {
+    const modal=document.getElementById('founderCandidatesModal');
+    const panel=document.createElement('div');panel.className='application-stack';
+    document.getElementById('founderCandidatesList').replaceChildren(panel);
+    document.getElementById('candidatesModalTitle').textContent='Мои команды';
+    modal.style.display='flex';modal.classList.add('active');panel.textContent='Загрузка…';
+    try {
+      const res=await apiFetch('/api/webapp/teams');
+      if(res?.status!=='ok')throw Error();
+      panel.replaceChildren();
+      for(const row of res.teams){
+        if(id && String(row.project_id)!==String(id)) continue;
+        const box=document.createElement('section');panel.append(box);
+        box.style.cssText='display:grid;gap:12px;padding:12px;overflow-wrap:anywhere;grid-template-columns:minmax(0,1fr)';
+        const owner=String(row.owner_id)===String(state.currentUser?.id),done=row.lifecycle==='completed';
+        const el=(tag,text)=>{const n=document.createElement(tag);n.textContent=text;box.append(n);return n;};
+        const field=(name,value)=>{const n=el('input','');n.name=name;n.value=value||'';n.className='form-input';n.style.minWidth='0';n.setAttribute('aria-label',({role:'Роль',chat:'Чат',positions:'Мест'})[name]);return n;};
+        const btn=(action,label,body=()=>({}))=>{
+          const n=el('button',label);n.className='btn-secondary';n.dataset.teamAction=action;
+          n.onclick=async()=>{
+            if(['remove','leave','complete'].includes(action)&&!window.confirm(label+'?'))return;
+            if(box.inert)return;box.inert=true;
+            try{
+              const result=await apiFetch(`/api/webapp/projects/${encodeURIComponent(row.project_id)}/team`,{method:'POST',body:JSON.stringify({action,...body()})});
+              if(result?.status!=='ok'||result._httpOk===false)throw Error();
+              if(panel.isConnected)await showTeams(action==='leave'?null:id);
+            }catch{showAppToast('Изменение не подтверждено. Проверьте данные и повторите.');}finally{box.inert=false;}
+          };
+        };
+        el('h3',row.title);if(done)el('strong','Проект завершён');
+        for(const m of row.members){
+          if(m.avatar_url && safeUrl(m.avatar_url,true)){const img=el('img','');img.src=m.avatar_url;img.width=40;img.height=40;img.alt='';}
+          el('strong',m.name);const lead=String(m.id)===String(row.owner_id);
+          el('span',[lead?'Основатель':m.cofounder?'Сооснователь':'Участник',m.role].filter(Boolean).join(' · '));
+          if(owner&&!lead&&!done){
+            const target=m.id, role=field('role',m.role);
+            btn('role','Сохранить роль',()=>({target,role:role.value.trim()}));
+            btn(m.cofounder?'demote':'promote',m.cofounder?'Снять статус сооснователя':'Назначить сооснователем',()=>({target}));
+            btn('remove','Исключить '+m.name,()=>({target}));
+          }
+        }
+        if(row.chat&&/^https:\/\/t\.me\//.test(row.chat)){const link=el('a','Открыть чат');link.href=row.chat;link.target='_blank';link.rel='noopener noreferrer';}
+        const slots=[];
+        for(const [role,count] of Object.entries(row.openings)){
+          el('span',`${role} · свободно ${row.remaining[role]} из ${count}`);
+          if(owner&&!done){const n=field('positions',count);n.type='number';n.min=1;slots.push([role,n]);}
+        }
+        if(slots.length)btn('openings','Сохранить места',()=>({openings:Object.fromEntries(slots.map(([key,n])=>[key,Number(n.value)]))}));
+        if(owner&&!done){const chat=field('chat',row.chat);chat.placeholder='https://t.me/…';btn('chat','Сохранить чат',()=>({chat:chat.value.trim()}));btn('complete','Завершить проект');}
+        if(done)btn('portfolio',row.portfolio?'Убрать из портфолио':'Добавить в портфолио',()=>({enabled:!row.portfolio}));
+        if(!owner)btn('leave','Покинуть команду');
+        el('h4','История команды');
+        for(const e of row.history)el('small',`${e.at.slice(0,10)} · ${e.name} · ${({joined:'Вступление',leave:'Выход',remove:'Исключение',role:'Смена роли',chat:'Чат изменён',complete:'Завершение',promote:'Сооснователь',demote:'Участник',openings:'Изменение мест'})[e.action]||e.action}`);
+      }
+      if(!panel.children.length)panel.textContent='У вас пока нет команд';
+    }catch{panel.textContent='Не удалось загрузить команды';}
+  }
   async function openFounderCandidatesModal(projectId = null, projectTitle = '', subset = '') {
     const founder = projectId !== null;
     const modal = document.getElementById('founderCandidatesModal');

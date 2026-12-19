@@ -2032,7 +2032,7 @@ async def update_project(
     if publication:
         await life.validate(db,project)
         requested={'closed':'filled','paused':'paused'}.get((project.details or {}).get('recruitment'),'open')
-        project.details=dict(life.public(project),_reports=old.get('_reports',{}))
+        project.details=dict(life.public(project),_reports=old.get('_reports',{}),_team=old.get('_team',{}))
         life.stamp(project,'draft' if publication=='draft' else 'review',_requested=requested)
         await life.capacity(db,project)
     await db.commit()
