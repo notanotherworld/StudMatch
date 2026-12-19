@@ -76,6 +76,10 @@ def _build_project_caption(project: Project) -> str:
     ]
 
     details = getattr(project, 'details', None) or {}
+    fit = getattr(project, 'compatibility', None)
+    if fit:
+        why = fit['reasons'][:3] + fit['warnings']
+        parts.insert(1, f"<b>Совместимость {fit['score']}/100</b>\n" + html.escape(' · '.join(why)[:220]))
     labels = [details.get(k) for k in ('category', 'format', 'city', 'experience')]
     if details.get('hours'):
         labels.append(f"{details['hours']} ч/нед.")
@@ -86,7 +90,8 @@ def _build_project_caption(project: Project) -> str:
     if details.get('deadline'):
         parts.append('Набор до ' + html.escape(details['deadline']))
 
-    roles = project.required_roles
+    from database.project_lifecycle import roles as available_roles
+    roles = available_roles(project)
     if isinstance(roles, str):
         try:
             import json
@@ -2082,7 +2087,8 @@ async def pswipe_details_callback(callback: CallbackQuery, user: User, db: Async
         return
 
     project = await get_project(db, proj_id)
-    if not project:
+    from database.project_lifecycle import available
+    if not project or not await available(db,project) or (project.details or {}).get('_full'):
         await callback.answer("Проект больше не найден.", show_alert=True)
         return
 
@@ -2093,8 +2099,11 @@ async def pswipe_details_callback(callback: CallbackQuery, user: User, db: Async
     b.button(text="🚀 Хочу в команду!", callback_data=f"pswipe:like:{project.id.hex}")
     b.button(text="⏭ Скип", callback_data=f"pswipe:skip:{project.id.hex}")
     b.button(text="⭐ Супер-отклик", callback_data=f"pswipe:superlike:{project.id.hex}")
-    if _is_valid_http_url(project.pitchdeck_url):
-        b.button(text="📄 Pitch Deck (PDF)", url=project.pitchdeck_url.strip())
+    deck_url = project.pitchdeck_url
+    if deck_url and deck_url.startswith('/api/webapp/project-materials/'):
+        deck_url = settings.webapp_url.rsplit('/',1)[0] + deck_url
+    if _is_valid_http_url(deck_url):
+        b.button(text="📄 Pitch Deck (PDF)", url=deck_url.strip())
     if _is_valid_http_url(project.demo_url):
         b.button(text="🔗 Демо / Сайт", url=project.demo_url.strip())
     b.adjust(2, 1, 2)
@@ -2321,3 +2330,13 @@ async def send_letter(message: Message, state: FSMContext, user: User, db: Async
 
     # Автоматически отправляем следующую анкету после отправки письма!
     await send_next_card(message.bot, message.chat.id, user, db)
+
+
+@router.callback_query(F.data.startswith('fresh:'))
+async def confirm_project_activity(callback: CallbackQuery,user: User, db: AsyncSession):
+    from database.project_lifecycle import act
+    try:
+        await act(db,user.id,uuid.UUID(callback.data.split(':')[1]),'confirm')
+    except ValueError:
+        return await callback.answer('Подтверждение недоступно',show_alert=True)
+    await callback.answer('Актуальность подтверждена',show_alert=True)

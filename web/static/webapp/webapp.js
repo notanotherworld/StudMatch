@@ -213,6 +213,7 @@
       allowStatic &&
       (trimmed.startsWith("/static/") ||
         trimmed.startsWith("/uploads/") ||
+        trimmed.startsWith('/api/webapp/project-materials/') ||
         trimmed.startsWith("/api/webapp/photo/"))
     ) {
       return trimmed;
@@ -3083,6 +3084,7 @@
         </div>
 
         <div style="font-size:14px;font-weight:700;color:#F8FAFC;margin:4px 0;line-height:1.3;">
+          ${projectFit(project)}
           ${escapeHtml(project.pitch)}
         </div>
 
@@ -10067,6 +10069,18 @@
     }
   }
 
+  function projectFit(proj, expanded = false) {
+    const fit = proj?.compatibility;
+    if (!Number.isFinite(fit?.score)) return '';
+    const reasons = Array.isArray(fit.reasons) ? fit.reasons : [];
+    const warnings = Array.isArray(fit.warnings) ? fit.warnings : [];
+    const lines = [...reasons.slice(0, expanded ? 8 : 2), ...warnings];
+    return `<div class="project-fit" style="font-size:13px;line-height:1.4;margin:6px 0;overflow-wrap:anywhere">
+      <strong>Совместимость ${fit.score}/100</strong>
+      ${lines.map(line => `<div>${escapeHtml(String(line))}</div>`).join('')}
+      ${expanded ? '<small>По проектной анкете и открытым позициям. Не вероятность приглашения.</small>' : ''}</div>`;
+  }
+
   function renderProjectCatalogCard(proj) {
     const card = document.createElement("div");
     card.className = "project-catalog-card";
@@ -10126,6 +10140,7 @@
         ${proj.conditions ? `<span class="project-conditions-badge">${escapeHtml(proj.conditions)}</span>` : ""}
       </div>
 
+      ${projectFit(proj)}
       <div class="project-catalog-card-pitch">
         ${escapeHtml(proj.pitch)}
       </div>
@@ -10216,7 +10231,10 @@
     }
 
     const pitchEl = document.getElementById("detailProjectPitch");
-    if (pitchEl) pitchEl.textContent = proj.pitch || "";
+    if (pitchEl) {
+      pitchEl.textContent = proj.pitch || "";
+      pitchEl.insertAdjacentHTML('beforeend', projectFit(proj, true));
+    }
 
     const descEl = document.getElementById("detailProjectDesc");
     if (descEl) descEl.textContent = proj.description || "";
@@ -10254,6 +10272,12 @@
       }
     }
 
+    const report = document.getElementById('reportProjectBtn');
+    const owner = proj.user_id ?? proj.founder?.id;
+    report.hidden = !state.currentUser?.id || !owner || String(owner) === String(state.currentUser.id);
+    report.onclick = () => {
+      if (!report.hidden) projectAction(proj, 'report', report);
+    };
     const footer = document.getElementById("detailActionsFooter");
     const isMe = state.currentUser && (String(state.currentUser.id) === String(proj.founder?.id || proj.user_id));
     if (footer) {
@@ -10302,6 +10326,50 @@
     triggerHaptic("light");
     modal.classList.remove("active");
     modal.style.display = "none";
+  }
+
+  const lifeLabels = new Map(Object.entries({
+    draft: 'Черновик', review: 'На проверке', open: 'Набор открыт', paused: 'Набор приостановлен',
+    filled: 'Команда собрана', completed: 'Проект завершён', archived: 'В архиве', blocked: 'Заблокирован',
+  }));
+  const lifeActions = {
+    confirm: 'Подтвердить актуальность', review: 'На проверку', paused: 'Приостановить',
+    open: 'Возобновить набор', filled: 'Команда собрана', completed: 'Завершить', archived: 'В архив',
+  };
+  const lifeOptions = new Map(Object.entries({
+    draft: ['review', 'archived'], review: ['archived'],
+    open: ['confirm', 'paused', 'filled', 'completed', 'archived'],
+    paused: ['confirm', 'open', 'filled', 'completed', 'archived'], filled: ['open', 'paused', 'completed', 'archived'],
+    completed: ['review', 'archived'], archived: ['review'],
+  }));
+
+  async function projectAction(proj, action, container) {
+    if (container.ariaBusy === 'true') return;
+    const payload = { action };
+    if (action === 'report') {
+      const reason = window.prompt('Укажите причину жалобы (до 500 символов)')?.trim();
+      if (!reason) return;
+      if (reason.length > 500) return showAppToast('Сократите причину жалобы до 500 символов');
+      payload.reason = reason;
+    }
+    container.ariaBusy = 'true';
+    try {
+      const result = await apiFetch(`/api/webapp/projects/${encodeURIComponent(proj.id)}/action`, {
+        method: 'POST', body: JSON.stringify(payload),
+      });
+      if (result?.status !== 'ok') return showAppToast(result?.detail || 'Действие недоступно');
+      if (action === 'report') {
+        closeProjectDetailsModal();
+        showAppToast('Жалоба отправлена модераторам');
+      } else {
+        showAppToast(action === 'confirm' ? 'Актуальность подтверждена' : lifeLabels.get(result.lifecycle) || 'Статус обновлён');
+        await loadMyProjects();
+      }
+    } catch {
+      showAppToast('Не удалось выполнить действие. Попробуйте ещё раз');
+    } finally {
+      container.ariaBusy = 'false';
+    }
   }
 
   async function loadMyProjects() {
@@ -10356,6 +10424,11 @@
             </button>
           </div>
           <p class="project-my-card-pitch">${escapeHtml(proj.pitch)}</p>
+          <strong>${lifeLabels.get(proj.lifecycle) || 'Статус не указан'}</strong>
+          <div class="project-life-actions">
+            ${(lifeOptions.get(proj.lifecycle) || []).map(action =>
+              `<button class="btn-secondary-sm" data-life="${action}">${lifeActions[action]}</button>`).join('')}
+          </div>
           <div class="project-my-card-actions">
             <button class="btn-secondary-sm" data-action="edit">${uiIcon("edit").outerHTML} Изменить</button>
             <button class="btn-secondary-sm" data-action="candidates">${uiIcon("people").outerHTML} Отклики (${candCount})</button>
@@ -10363,6 +10436,10 @@
           </div>
         `;
 
+        item.querySelectorAll('[data-life]').forEach(btn => {
+          btn.onclick = () => projectAction(proj, btn.dataset.life, item);
+        });
+        if (proj.lifecycle === 'blocked') item.querySelector('[data-action="edit"]').hidden = true;
         item.querySelectorAll("[data-action='candidates']").forEach((btn) => {
           btn.addEventListener("click", () => {
             openFounderCandidatesModal(proj.id, proj.title);
@@ -10665,6 +10742,7 @@
     if (!modal) return;
     triggerHaptic("medium");
 
+    document.getElementById('draftProjectBtn').hidden = Boolean(projectToEdit);
     const titleEl = document.getElementById("projectModalTitle");
     const editIdInput = document.getElementById("projectEditId");
     const titleInput = document.getElementById("projectInputTitle");
@@ -10697,7 +10775,7 @@
       if (deckNameEl) {
         setSymbolLabel(deckNameEl, projectToEdit.pitchdeck_url ? "✓ Презентация прикреплена" : "Прикрепить презентацию / питчдек (PDF до 20MB)");
       }
-      if (saveBtn) setSymbolLabel(saveBtn, "💾 Сохранить изменения");
+      if (saveBtn) setSymbolLabel(saveBtn, "Сохранить и отправить на проверку");
     } else {
       if (titleEl) titleEl.textContent = "Новый проект";
       if (editIdInput) editIdInput.value = "";
@@ -10710,7 +10788,7 @@
       if (demoInput) demoInput.value = "";
       if (deckUrlInput) deckUrlInput.value = "";
       if (deckNameEl) deckNameEl.textContent = "Прикрепить презентацию / питчдек (PDF до 20MB)";
-      if (saveBtn) setSymbolLabel(saveBtn, "🚀 Опубликовать проект");
+      if (saveBtn) setSymbolLabel(saveBtn, "Отправить на проверку");
     }
 
     modal.style.display = "flex";
@@ -10725,7 +10803,9 @@
     modal.style.display = "none";
   }
 
-  async function saveProject() {
+  async function saveProject(draft = false) {
+    const draftBtn = document.getElementById('draftProjectBtn');
+    if (draftBtn.disabled) return;
     const editId = document.getElementById("projectEditId")?.value;
     const title = document.getElementById("projectInputTitle")?.value.trim() || "";
     const pitch = document.getElementById("projectInputPitch")?.value.trim() || "";
@@ -10752,6 +10832,7 @@
     }
     const details = readProjectExtras();
     if (!details) return;
+    draftBtn.disabled = true;
 
     if (saveBtn) {
       saveBtn.disabled = true;
@@ -10767,6 +10848,7 @@
       required_roles,
       details,
       demo_url,
+      ...(!editId && draft ? { draft: true } : {}),
       pitchdeck_url,
     };
 
@@ -10786,7 +10868,7 @@
 
       if (res && res.status === "ok") {
         triggerHaptic("success");
-        showAppToast(editId ? "Проект успешно обновлён! ✨" : "Проект успешно опубликован! 🚀");
+        showAppToast(draft ? 'Черновик сохранён' : 'Проект отправлен на проверку');
         closeProjectCreateModal();
         if (currentProjectsView === "feed") {
           loadProjectsFeed();
@@ -10804,7 +10886,8 @@
     } finally {
       if (saveBtn) {
         saveBtn.disabled = false;
-        saveBtn.innerHTML = symbolHTML(editId ? "💾 Сохранить изменения" : "🚀 Опубликовать проект");
+        draftBtn.disabled = false;
+        saveBtn.innerHTML = symbolHTML(editId ? "Сохранить и отправить на проверку" : "Отправить на проверку");
       }
     }
   }
@@ -10873,7 +10956,8 @@
     document.getElementById("projectCreateCloseBtn")?.addEventListener("click", () => {
       closeProjectCreateModal();
     });
-    document.getElementById("saveProjectBtn")?.addEventListener("click", saveProject);
+    document.getElementById("saveProjectBtn")?.addEventListener("click", () => saveProject());
+    document.getElementById('draftProjectBtn')?.addEventListener('click', () => saveProject(true));
 
     const projectCreateModalEl = document.getElementById("projectCreateModal");
     projectCreateModalEl?.addEventListener("click", (e) => {

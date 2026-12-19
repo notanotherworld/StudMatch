@@ -1384,27 +1384,37 @@ async def process_project_demo_url(message: Message, state: FSMContext, user: Us
             return
         demo_url = candidate_url[:300]
 
-    data = await state.get_data()
-    title = data.get("project_title", "Мой проект")
-    pitch = data.get("project_pitch", "")
-    description = data.get("project_description", "")
-    stage = data.get("project_stage", "idea")
-    roles = data.get("project_roles", [])
-    conditions = data.get("project_conditions", "exp")
+    token = uuid.uuid4().hex[:12]
+    await state.update_data(project_demo=demo_url, publication_token=token)
+    await state.set_state(ProjectCreateState.waiting_deck)
+    buttons = InlineKeyboardBuilder()
+    buttons.button(text="Отправить на проверку", callback_data=f"publish:review:{token}")
+    buttons.button(text="Сохранить как черновик", callback_data=f"publish:draft:{token}")
+    buttons.button(text="Отмена", callback_data="projects:cancel")
+    buttons.adjust(1)
+    await message.answer("Проект появится в ленте только после проверки.", reply_markup=buttons.as_markup())
 
-    # Создаем проект в базе
-    new_project = await create_project(
-        db,
-        user_id=user.id,
-        title=title,
-        pitch=pitch,
-        description=description,
-        stage=stage,
-        required_roles=roles,
-        conditions=conditions,
-        demo_url=demo_url,
-    )
+
+@router.callback_query(F.data.startswith("publish:"), ProjectCreateState.waiting_deck)
+async def publish_project(callback: CallbackQuery, state: FSMContext, user: User, db: AsyncSession):
+    data = await state.get_data()
+    _, mode, token = callback.data.split(":", 2)
+    if mode not in {"draft", "review"} or token != data.get("publication_token"):
+        return await callback.answer("Эта кнопка устарела", show_alert=True)
+    draft = mode == "draft"
+    try:
+        new_project = await create_project(
+            db, user_id=user.id, title=data["project_title"], pitch=data["project_pitch"],
+            description=data["project_description"], stage=data["project_stage"],
+            required_roles=data["project_roles"], conditions=data["project_conditions"],
+            demo_url=data.get("project_demo"), publication='draft' if draft else 'review',
+        )
+    except ValueError as exc:
+        return await callback.answer(str(exc)[:180] or "Не удалось сохранить проект", show_alert=True)
     await state.clear()
+    await callback.answer()
+    message = callback.message
+    status = "сохранён как черновик" if draft else "отправлен на проверку"
 
     builder = InlineKeyboardBuilder()
     builder.button(text="📂 Мои проекты", callback_data="projects:my")
@@ -1413,9 +1423,7 @@ async def process_project_demo_url(message: Message, state: FSMContext, user: Us
     builder.adjust(1)
 
     await message.answer(
-        f"🎉 <b>Проект «{html.escape(new_project.title)}» успешно опубликован!</b>\n\n"
-        f"Стартап уже виден студентам в ленте свайпов «💡 Проекты».\n"
-        f"Как только кто-то откликнется, тебе придёт мгновенное уведомление в этот бот с анкетой кандидата! 🚀",
+        f"Проект «{html.escape(new_project.title)}» {status}.",
         parse_mode="HTML",
         reply_markup=builder.as_markup(),
     )
@@ -1424,8 +1432,49 @@ async def process_project_demo_url(message: Message, state: FSMContext, user: Us
 # ─────────────────────────────────────────────────────────────
 # Список "Мои проекты" и кандидаты
 # ─────────────────────────────────────────────────────────────
+PROJECT_STATUS = dict(draft="Черновик", review="На проверке", open="Набор открыт",
+                      paused="Набор приостановлен", filled="Команда собрана",
+                      completed="Проект завершён", archived="В архиве", blocked="Заблокирован")
+PROJECT_ACTIONS = dict(confirm="Подтвердить актуальность", review="На проверку", paused="Приостановить",
+                       open="Возобновить набор", filled="Команда собрана", completed="Завершить", archived="В архив")
+PROJECT_OPTIONS = dict(draft=("review", "archived"), review=("archived",),
+                       open=("confirm", "paused", "filled", "completed", "archived"),
+                       paused=("confirm", "open", "filled", "completed", "archived"),
+                       filled=("open", "paused", "completed", "archived"), completed=("review", "archived"), archived=("review",))
+
+
+@router.callback_query(F.data.startswith("plife:"))
+async def manage_project(callback: CallbackQuery, user: User, db: AsyncSession):
+    from database.project_lifecycle import act, state
+    try:
+        _, action, key = callback.data.split(":")
+        pid = uuid.UUID(key)
+        project = await get_project(db, pid)
+        if not project or project.user_id != user.id:
+            raise ValueError
+        if action == "menu":
+            current = state(project)
+            builder = InlineKeyboardBuilder()
+            for option in PROJECT_OPTIONS.get(current, ()):
+                builder.button(text=PROJECT_ACTIONS[option], callback_data=f"plife:{option}:{key}")
+            builder.button(text="Мои проекты", callback_data="projects:my")
+            builder.adjust(1)
+            await callback.answer()
+            return await callback.message.answer(
+                f"{html.escape(project.title)} — {PROJECT_STATUS[current]}", reply_markup=builder.as_markup())
+        if action not in PROJECT_ACTIONS:
+            raise ValueError
+        result = await act(db, user.id, pid, action)
+    except ValueError:
+        return await callback.answer("Действие недоступно. Обновите список проектов.", show_alert=True)
+    await callback.answer("Актуальность подтверждена" if action == "confirm" else PROJECT_STATUS[result])
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await _render_my_projects(callback.message, user, db)
+
+
 async def _render_my_projects(message: Message, user: User, db: AsyncSession):
     """Отрисовка списка проектов без вызова callback.answer()."""
+    from database.project_lifecycle import state
     projects = await get_user_projects(db, user.id)
     if not projects:
         b = InlineKeyboardBuilder()
@@ -1447,8 +1496,9 @@ async def _render_my_projects(message: Message, user: User, db: AsyncSession):
         candidates = await get_project_candidates(db, p.id)
         cand_count = len(candidates)
         cand_badge = f"🔥 <b>{cand_count} новых откликов!</b>" if cand_count > 0 else "0 откликов"
-        lines.append(f"{idx}. <b>{html.escape(p.title)}</b> ({html.escape(str(p.stage or ''))}) — {cand_badge}")
+        lines.append(f"{idx}. <b>{html.escape(p.title)}</b> ({html.escape(str(p.stage or ''))}) — {PROJECT_STATUS[state(p)]} · {cand_badge}")
 
+        builder.button(text=f"Управление «{p.title[:24]}»", callback_data=f"plife:menu:{p.id.hex}")
         p_hex = p.id.hex
         builder.button(text=f"👥 Отклики «{p.title[:12]}» ({cand_count})", callback_data=f"fcand:list:{p_hex}")
         builder.button(text=f"🗑 Удалить «{p.title[:12]}»", callback_data=f"projects:delete:{p_hex}")

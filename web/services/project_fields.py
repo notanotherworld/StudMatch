@@ -5,23 +5,8 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints, field_validator, model_validator
 
-ROLES = {
-    'Backend': ('бэкенд', 'бекенд', 'бэкенд-разработчик', 'back-end', 'backend developer'),
-    'Frontend': ('фронтенд', 'front-end', 'frontend developer', 'фронтенд-разработчик'),
-    'Fullstack': ('full-stack', 'фулстек'), 'Mobile': ('мобильный разработчик',),
-    'ML Engineer': ('ml-инженер',), 'Data Scientist': ('дата-сайентист',),
-    'DevOps': (), 'QA': ('тестировщик',), 'UI/UX Designer': ('ux/ui', 'ui/ux', 'ux designer'),
-    'Design': ('дизайнер', 'дизайн', 'designer'), 'Marketing': ('маркетинг', 'маркетолог'),
-    'Product Manager': ('продакт',), 'Project Manager': ('проектный менеджер',),
-    'Co-founder': ('сооснователь', 'cofounder'), 'Аналитик': (), 'Исследователь': (), 'Редактор': (),
-}
-SKILLS = {
-    'JavaScript': ('js', 'джаваскрипт'), 'TypeScript': ('ts',), 'Python': ('питон', 'пайтон'),
-    'React': ('react.js', 'reactjs'), 'Node.js': ('nodejs',), 'Vue': ('vue.js',),
-    'PostgreSQL': ('postgres', 'постгрес'), 'FastAPI': ('fast api',), 'Figma': ('фигма',),
-    'Docker': ('докер',), 'C++': (), 'C#': (), 'Java': (), 'Kotlin': (), 'Swift': (), 'Go': ('golang',),
-    'SQL': (), 'Unity': (), 'Git': (), 'HTML': (), 'CSS': (), 'Blender': (), 'Дизайн': (), 'SMM': (),
-}
+from database.project_directory import ROLES, SKILLS
+
 CATEGORIES = ['IT', 'Искусственный интеллект', 'Наука', 'Бизнес', 'Дизайн', 'Медиа',
               'Образование', 'Социальные проекты', 'Игры', 'Медицина', 'Экология', 'Спорт', 'Другое']
 DIRECTORY = dict(roles=list(ROLES), skills=list(SKILLS), categories=CATEGORIES)

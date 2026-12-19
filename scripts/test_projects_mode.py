@@ -236,6 +236,11 @@ async def run_tests():
     created_proj_data = res_create.json()
     assert "project_id" in created_proj_data
     new_proj_id = created_proj_data["project_id"]
+    from database import project_lifecycle as life
+    async with async_session() as review_db:
+        item = await get_project(review_db, uuid.UUID(new_proj_id))
+        assert life.state(item) == 'review'
+        await life.moderate(review_db, item.id, 'approve', '', item.details['_version'])
     print(f"✅ WebApp API: POST /api/webapp/projects успешно создал проект с строковыми ролями (ID: {new_proj_id}).")
 
     # Получение списка "Мои проекты"

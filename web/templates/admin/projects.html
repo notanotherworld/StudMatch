@@ -1,0 +1,72 @@
+{% extends "admin/base.html" %}
+{% block title %}Проекты · СтудМэч{% endblock %}
+{% block extra_head %}
+<style>
+.projects .row {display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:12px 0}
+.projects .card {padding:18px;margin:16px 0;overflow-wrap:anywhere;min-width:0}
+.projects input {padding:10px;max-width:100%;border:1px solid var(--border);border-radius:8px;color:inherit;background:transparent}
+.projects .copy {white-space:pre-wrap}
+</style>
+{% endblock %}
+{% block content %}
+<section class="projects">
+  {% macro fields() %}
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="status" value="{{ status }}">
+    <input type="hidden" name="page" value="{{ page }}">
+  {% endmacro %}
+  <h1>Проекты</h1>
+  {% if request.query_params.get('error') %}
+    <p role="alert">{{ request.query_params.get('error') }}</p>
+  {% elif request.query_params.get('saved') %}<p role="status">Изменения сохранены.</p>{% endif %}
+  <details class="card">
+    <summary>Настройки активности проектов</summary>
+    <form class="row" method="post" action="/admin/projects/settings">
+      {{ fields() }}
+      <label>Четыре срока по возрастанию (1–365 дней), через запятую <input required name="days" value="{{ days|join(', ') }}" maxlength="200"></label>
+      <button class="btn btn-primary">Сохранить</button>
+    </form>
+  </details>
+  <nav class="row">
+    {% for key, label in filters.items() %}
+      <a class="btn {{ 'btn-primary' if key == status else 'btn-ghost' }}" href="?status={{ key }}">{{ label }}</a>
+    {% endfor %}
+  </nav>
+  {% for p in projects %}
+    {% set data = p.details or {} %}
+    {% set current = state(p) %}
+    <article class="card">
+      <h2>{{ p.title }}</h2>
+      <p>{{ {'draft':'Черновик','review':'На проверке','open':'Набор открыт','paused':'Пауза','filled':'Команда собрана','completed':'Завершён','archived':'В архиве','blocked':'Заблокирован'}.get(current, current) }} · Автор #{{ p.user_id }} · {{ p.id }}</p>
+      <p><strong>{{ p.pitch }}</strong></p>
+      <p class="copy">{{ p.description }}</p>
+      <p>Этап: {{ p.stage }} · Условия: {{ p.conditions or '—' }} · Роли: {{ (p.required_roles or [])|join(', ') }}</p>
+      {% for label, value in [('Демо', p.demo_url), ('Презентация', p.pitchdeck_url), ('Обложка', p.cover_url)] %}
+        {% if value %}<p>{{ label }}: <code>{{ value }}</code></p>{% endif %}
+      {% endfor %}
+      {% for key, value in data.items() if not key.startswith('_') %}<p>{{ key }}: {{ value }}</p>{% endfor %}
+      {% if data.get('_reason') %}<p>Причина: {{ data._reason }}</p>{% endif %}
+      {% for uid, reason in (data.get('_reports') or {}).items() %}<p>Жалоба #{{ uid }}: {{ reason }}</p>{% endfor %}
+      <form class="row" method="post" action="/admin/projects/{{ p.id }}/moderate">
+        {{ fields() }}
+        <input type="hidden" name="version" value="{{ data.get('_version', '') }}">
+        <label>Причина <input name="reason" maxlength="500" placeholder="Обязательна для блокировки"></label>
+        {% if current in ('review', 'blocked') %}
+          <button class="btn btn-success" name="action" value="approve">Одобрить</button>
+        {% endif %}
+        {% if current != 'blocked' %}
+          <button class="btn btn-danger" name="action" value="block">Заблокировать</button>
+        {% endif %}
+        {% if data.get('_reports') %}
+          <button class="btn btn-ghost" name="action" value="dismiss">Отклонить жалобы</button>
+        {% endif %}
+      </form>
+    </article>
+  {% else %}<p>Нет проектов на этой странице.</p>{% endfor %}
+  <nav class="row">
+    {% if page > 1 %}<a class="btn btn-ghost" href="?status={{ status }}&amp;page={{ page-1 }}">← Назад</a>{% endif %}
+    Страница {{ page }}
+    {% if has_next %}<a class="btn btn-ghost" href="?status={{ status }}&amp;page={{ page+1 }}">Далее →</a>{% endif %}
+  </nav>
+</section>
+{% endblock %}

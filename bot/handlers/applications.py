@@ -71,6 +71,33 @@ async def editor(msg, data):
     await msg.answer(f"<b>{esc(data['title'])}</b>{price}\nВыберите роль и данные для передачи автору.\n{esc(data.get('note'), 1000)}", reply_markup=kb.as_markup())
 
 
+@router.callback_query(F.data.startswith('preport:'))
+async def report_project(callback, db, user):
+    from database.crud import get_project
+    from database.project_lifecycle import act
+    try:
+        _, step, key = callback.data.split(':')
+        pid = uuid.UUID(key)
+        project = await get_project(db, pid)
+        if not project or project.user_id == user.id:
+            return await callback.answer('Жалоба недоступна', show_alert=True)
+        if step == 'ask':
+            buttons = InlineKeyboardBuilder()
+            for reason in ('Спам', 'Обман', 'Другое'):
+                buttons.button(text=reason, callback_data=f'preport:{reason}:{pid.hex}')
+            buttons.adjust(1)
+            await callback.answer()
+            return await callback.message.answer('Выберите причину жалобы на проект «' + esc(project.title, 80) + '»',
+                                                 reply_markup=buttons.as_markup())
+        if step not in ('Спам', 'Обман', 'Другое'):
+            raise ValueError
+        await act(db, user.id, pid, 'report', reason=step)
+    except ValueError:
+        return await callback.answer('Жалоба недоступна', show_alert=True)
+    await callback.answer('Жалоба отправлена модераторам', show_alert=True)
+    await callback.message.edit_reply_markup(reply_markup=None)
+
+
 @router.callback_query(F.data.regexp(r'^pswipe:(like|superlike):'))
 async def begin(callback, state, db, user):
     from database.crud import get_project
@@ -82,7 +109,8 @@ async def begin(callback, state, db, user):
         return await callback.answer('Набор недоступен', show_alert=True)
     if await apps.find_application(db, user.id, p.id):
         return await callback.answer('Заявка уже есть. См. /applications', show_alert=True)
-    roles = p.required_roles or list((p.details or {}).get('openings', {})) or ['Участник']
+    from database.project_lifecycle import roles as available_roles
+    roles = list(available_roles(p)) or ['Участник']
     data = dict(draft=uuid.uuid4().hex[:12], pid=str(p.id), title=p.title, roles=roles[:40], role=roles[0],
                 star=action == 'superlike', career=False, portfolio=False, note='')
     await state.set_state(Draft.editing)

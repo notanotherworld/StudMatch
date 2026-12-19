@@ -1597,8 +1597,9 @@
         </div>
       </div>
       <div class="modal-footer">
+        <button type="button" class="btn-secondary" id="draftProjectBtn">Сохранить как черновик</button>
         <button class="btn-primary" id="saveProjectBtn" style="background: linear-gradient(135deg, #F59E0B, #D97706); width: 100%;">
-          <img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /> Опубликовать проект
+          <img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /> Отправить на проверку
         </button>
       </div>
     </div>
@@ -1642,6 +1643,7 @@
           <span id="detailProjectConditions" class="project-conditions-badge">По договорённости</span>
         </div>
 
+        <button type="button" class="btn-secondary" id="reportProjectBtn" hidden>Пожаловаться на проект</button>
         <div class="project-detail-section" id="detailProjectExtras" hidden></div>
         <div class="project-links-row" id="detailProjectLinks">
           <a href="#" target="_blank" rel="noopener noreferrer" class="project-link-btn" id="detailDemoLink" style="display:none;">

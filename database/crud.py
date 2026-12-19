@@ -1964,6 +1964,7 @@ async def create_project(
     pitchdeck_url: Optional[str] = None,
     cover_url: Optional[str] = None,
     details: Optional[dict] = None,
+    publication: Optional[str] = None,
 ) -> Project:
     project = Project(
         id=uuid.uuid4(),
@@ -1980,6 +1981,11 @@ async def create_project(
         details=details,
         is_active=True,
     )
+    if publication is not None:
+        from . import project_lifecycle as life
+        await db.scalar(select(User.id).where(User.id==user_id).with_for_update())
+        await life.validate(db,project)
+        life.stamp(project, 'draft' if publication=='draft' else 'review',_requested=life.state(project))
     db.add(project)
     await db.commit()
     await db.refresh(project)
@@ -2013,12 +2019,22 @@ async def update_project(
     user_id: int,
     **kwargs,
 ) -> Optional[Project]:
-    project = await get_project(db, project_id)
-    if not project or project.user_id != user_id:
+    from . import project_lifecycle as life
+    await db.scalar(select(User.id).where(User.id==user_id).with_for_update())
+    project = await life.locked(db,project_id)
+    if project.user_id != user_id or life.state(project)=='blocked':
         return None
+    publication=kwargs.pop('publication',None)
+    old=project.details or {}
     for k, v in kwargs.items():
         if hasattr(project, k):
             setattr(project, k, v)
+    if publication:
+        await life.validate(db,project)
+        requested={'closed':'filled','paused':'paused'}.get((project.details or {}).get('recruitment'),'open')
+        project.details=dict(life.public(project),_reports=old.get('_reports',{}))
+        life.stamp(project,'draft' if publication=='draft' else 'review',_requested=requested)
+        await life.capacity(db,project)
     await db.commit()
     await db.refresh(project)
     return project
@@ -2028,7 +2044,11 @@ async def delete_project(db: AsyncSession, project_id: uuid.UUID, user_id: int) 
     project = await get_project(db, project_id)
     if not project or project.user_id != user_id:
         return False
-    await db.delete(project)
+    from . import project_lifecycle as life
+    project = await life.locked(db,project_id)
+    if life.state(project)=='blocked':
+        return False
+    life.stamp(project,'archived')
     await db.commit()
     return True
 
@@ -2046,9 +2066,13 @@ async def get_projects_feed(
     before=None,
 ) -> List[Project]:
     # ISO dates sort chronologically; legacy cards have no deadline or status.
+    from . import project_lifecycle as life
+    fresh, priority = life.activity(await life.policy(db))
     deadline = Project.details["deadline"].as_string()
     where_conditions = [
-        Project.is_active.is_(True),
+        Project.is_active.is_(True), User.is_active.is_(True), fresh,
+        func.coalesce(Project.details['_state'].as_string(),'open')=='open',
+        func.coalesce(Project.details['_full'].as_boolean(),False).is_(False),
         func.coalesce(Project.details["recruitment"].as_string(), "").not_in(STOPPED_RECRUITMENT),
         or_(deadline.is_(None), deadline == "", deadline >= moscow_today()),
     ]
@@ -2058,22 +2082,21 @@ async def get_projects_feed(
     if exclude_swiped:
         where_conditions.append(~select(Swipe.id).where(
             Swipe.from_user_id == viewer_user_id, Swipe.to_project_id == Project.id).exists())
+    cursor_condition = None
     if before:
-        stamp, pid = before
+        stamp, pid = before[:2]
+        tier = before[2] if len(before)>2 else 0
         created = Project.created_at
         if db.get_bind().dialect.name == 'sqlite':
             from sqlalchemy import DateTime, cast, literal, String
             # Normalize SQLite CURRENT_TIMESTAMP and bound datetimes to six decimals.
             created = func.substr(cast(created, String) + '.000000', 1, 26)
             stamp = literal(stamp, type_=DateTime())
-        where_conditions.append(or_(created < stamp, and_(created == stamp, Project.id < pid)))
+        cursor_condition = or_(priority>tier,and_(priority==tier,or_(created < stamp, and_(created == stamp, Project.id < pid))))
 
     stmt = (
-        select(Project)
-        .options(
-            selectinload(Project.user).selectinload(User.profile),
-            selectinload(Project.user).selectinload(User.university),
-        )
+        select(Project,priority).join(User,Project.user_id==User.id)
+        .options(selectinload(Project.user).selectinload(User.profile),selectinload(Project.user).selectinload(User.university))
         .where(and_(*where_conditions))
     )
 
@@ -2094,11 +2117,29 @@ async def get_projects_feed(
         if db.get_bind().dialect.name == 'sqlite':
             roles = func.json_each(Project.required_roles).table_valued('value')
             value = roles.c.value
+            occupied = func.json_each(Project.details['_taken']).table_valued('value')
+            free = ~select(1).select_from(occupied).where(occupied.c.value==value).correlate(Project,roles).exists()
         else:
             value = func.unnest(Project.required_roles).column_valued('project_role')
-        stmt = stmt.where(select(1).where(value.icontains(role.strip(), autoescape=True)).correlate(Project).exists())
-    stmt = stmt.order_by(Project.created_at.desc(), Project.id.desc()).offset(offset).limit(limit)
-    return list((await db.scalars(stmt)).all())
+            from sqlalchemy.dialects.postgresql import JSONB
+            from sqlalchemy import cast as json_cast
+            free = ~func.coalesce(json_cast(Project.details['_taken'],JSONB).has_key(value),False)
+        stmt = stmt.where(select(1).where(free,value.icontains(role.strip(), autoescape=True)).correlate(Project).exists())
+    from .project_rank import rank
+    if before and not exclude_swiped:
+        stmt=stmt.where(cursor_condition)
+    ranked=await rank(db,stmt,priority,viewer_user_id,exclude_swiped,before,offset,limit)
+    if ranked is not None:
+        return ranked
+    if before and exclude_swiped:
+        stmt=stmt.where(cursor_condition)
+    stmt = stmt.order_by(priority,Project.created_at.desc(), Project.id.desc()).offset(offset).limit(limit)
+    result=[]
+    for p,tier in await db.execute(stmt):
+        p.compatibility=None
+        p.feed_priority=tier
+        result.append(p)
+    return result
 
 
 async def get_project_candidates(db: AsyncSession, project_id: uuid.UUID) -> List[Tuple[User, Swipe]]:

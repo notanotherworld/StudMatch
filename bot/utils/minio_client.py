@@ -51,6 +51,7 @@ async def upload_document(
     file_bytes: bytes,
     original_filename: str,
     user_id: int,
+    *, project_material: bool = False,
 ) -> str:
     """
     Загрузить документ в MinIO без блокировки event loop.
@@ -64,7 +65,7 @@ async def upload_document(
     raw_ext = original_filename.rsplit(".", 1)[-1].lower() if "." in original_filename else "pdf"
     ALLOWED_EXTENSIONS = {"pdf", "jpg", "jpeg", "png"}
     ext = raw_ext if raw_ext in ALLOWED_EXTENSIONS else "pdf"
-    object_name = f"{user_id}/{uuid.uuid4()}.{ext}"
+    object_name = ("project-materials/" if project_material else "") + f"{user_id}/{uuid.uuid4()}.{ext}"
 
     await asyncio.to_thread(
         client.put_object,

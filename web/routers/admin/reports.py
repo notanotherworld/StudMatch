@@ -164,3 +164,99 @@ async def dismiss_report(
     )
 
     return RedirectResponse("/admin/reports?status=pending", status_code=302)
+
+
+_PROJECT_FILTERS = {"review": "На проверке", "blocked": "Заблокированы", "reported": "С жалобами", "all": "Все"}
+_PROJECT_PAGE_SIZE = 20
+
+
+@router.get("/projects", response_class=HTMLResponse)
+async def projects_page(
+    request: Request,
+    status: str = Query("review"),
+    page: int = Query(1, ge=1, le=100000000),
+    admin=Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    from database.models import Project
+    from database.project_lifecycle import policy, state
+
+    if status not in _PROJECT_FILTERS:
+        status = "review"
+    query = select(Project)
+    if status == "reported":
+        query = query.where(Project.details["_reports"].as_string() != "{}")
+    elif status != "all":
+        query = query.where(Project.details["_state"].as_string() == status)
+    rows = (await db.scalars(
+        query.order_by(Project.created_at.desc(), Project.id.desc())
+        .offset((page - 1) * _PROJECT_PAGE_SIZE).limit(_PROJECT_PAGE_SIZE + 1)
+    )).all()
+    return templates.TemplateResponse(request=request, name="admin/projects.html", context={
+        "admin": admin, "filters": _PROJECT_FILTERS, "status": status, "page": page,
+        "projects": rows[:_PROJECT_PAGE_SIZE], "has_next": len(rows) > _PROJECT_PAGE_SIZE,
+        "state": state, "days": await policy(db),
+        "csrf_token": generate_csrf_token(request.cookies.get("admin_token", "")),
+    })
+
+
+def _project_redirect(status, page, error=None):
+    from urllib.parse import urlencode
+
+    params = {"status": status if status in _PROJECT_FILTERS else "review", "page": page}
+    if error:
+        params["error"] = error
+    else:
+        params["saved"] = "1"
+    return RedirectResponse("/admin/projects?" + urlencode(params), status_code=303)
+
+
+@router.post("/projects/{project_id}/moderate", dependencies=[Depends(check_csrf)])
+async def moderate_project(
+    request: Request,
+    project_id: uuid.UUID,
+    action: str = Form(...),
+    reason: str = Form("", max_length=500),
+    version: str = Form(""),
+    status: str = Form("review"),
+    page: int = Form(1, ge=1, le=100000000),
+    admin=Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    from database.project_lifecycle import moderate
+
+    reason = reason.strip()
+    if action not in ("approve", "block", "dismiss") or "version" not in await request.form():
+        return _project_redirect(status, page, "Обновите страницу и повторите действие.")
+    if action == "block" and not reason:
+        return _project_redirect(status, page, "Укажите причину блокировки.")
+    try:
+        await moderate(db, project_id, action, reason, version)
+    except ValueError as exc:
+        return _project_redirect(status, page, str(exc) or "Не удалось изменить проект.")
+    await log_admin_action(db=db, admin=admin, action=f"project_{action}", target_type="project",
+                           target_id=str(project_id), details=reason)
+    return _project_redirect(status, page)
+
+
+@router.post("/projects/settings", dependencies=[Depends(check_csrf)])
+async def project_settings(
+    days: str = Form("", max_length=200),
+    status: str = Form("review"),
+    page: int = Form(1, ge=1, le=100000000),
+    admin=Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    from database.project_lifecycle import set_policy
+
+    try:
+        values = [int(value) for value in days.split(",")]
+    except ValueError:
+        return _project_redirect(status, page, "Введите целые числа через запятую.")
+    try:
+        await set_policy(db, values)
+    except ValueError as exc:
+        return _project_redirect(status, page, str(exc) or "Проверьте сроки.")
+    await log_admin_action(db=db, admin=admin, action="project_settings", target_type="project_policy",
+                           details=f"days={values}")
+    return _project_redirect(status, page)

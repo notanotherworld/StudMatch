@@ -1,3 +1,13 @@
+.project-life-actions, #projectCreateModal .modal-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.project-life-actions button { min-height: 40px; white-space: normal; }
+.project-life-actions[aria-busy="true"], .project-my-card[aria-busy="true"] { opacity: .65; pointer-events: none; }
+#draftProjectBtn, #reportProjectBtn { width: 100%; }
+#draftProjectBtn[hidden], #reportProjectBtn[hidden], .project-my-card button[hidden] { display: none; }
+
 /* ==============================================================================
    StudMatch Telegram Mini App (TWA / WebApp) Stylesheet
    Created from Figma Design Prototype (Dating & Networking for Students)

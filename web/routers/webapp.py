@@ -3003,7 +3003,26 @@ async def webapp_career_feed(
 
 
 # ─── API: Проекты и стартапы (Желтая лента «Проекты») ───
+from database import project_lifecycle as life
+
+
+class ProjectAction(BaseModel):
+    action: str
+    reason: str = Field('',max_length=500)
+
+
+@router.post('/api/webapp/projects/{project_id}/action')
+async def project_action(project_id: uuid.UUID, payload: ProjectAction, student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    await check_webapp_rate_limit(student.id,'project_action',limit=10,window_seconds=60.0)
+    try:
+        status = await life.act(db,student.id,project_id,payload.action,payload.reason)
+    except ValueError as exc:
+        raise HTTPException(409,str(exc)) from None
+    return {'status':'ok','lifecycle':status}
+
+
 class ProjectCreateRequest(BaseModel):
+    draft: StrictBool = False
     details: Optional[ProjectDetails] = None
 
     @model_validator(mode='after')
@@ -3048,6 +3067,9 @@ class ProjectCreateRequest(BaseModel):
         if lower.startswith(("javascript:", "data:", "vbscript:", "file:", "blob:")):
             raise HTTPException(status_code=400, detail="Недопустимый формат ссылки (разрешены только http:// и https://)")
         # Разрешаем внутренние загруженные презентации/файлы проектов (API-H6)
+        if v.startswith("/api/webapp/project-materials/"):
+            life.check_link(v)
+            return v
         if v.startswith("/static/uploads/projects/") and ".." not in v and not any(ch.isspace() for ch in v):
             return v[:500]
         if not (lower.startswith("http://") or lower.startswith("https://")):
@@ -3107,8 +3129,10 @@ async def webapp_projects_feed(
     before = None
     if cursor is not None:
         try:
-            stamp, pid = cursor.split('|')
-            before = datetime.fromisoformat(stamp), uuid.UUID(pid)
+            stamp, pid, *tail = cursor.split('|')
+            if tail not in ([],['0'],['1']):
+                raise ValueError
+            before = datetime.fromisoformat(stamp), uuid.UUID(pid), int(tail[0]) if tail else 0
             if not before[0].tzinfo and db.get_bind().dialect.name != 'sqlite':
                 raise ValueError
         except ValueError:
@@ -3127,7 +3151,7 @@ async def webapp_projects_feed(
     )
     more = len(projects) > 30
     projects = projects[:30]
-    next_cursor = f'{projects[-1].created_at.isoformat()}|{projects[-1].id}' if more else None
+    next_cursor = f'{projects[-1].created_at.isoformat()}|{projects[-1].id}|{projects[-1].feed_priority}' if more else None
 
     from database import applications
     page_ids = [p.id for p in projects]
@@ -3165,6 +3189,7 @@ async def webapp_projects_feed(
             "user_id": proj.user_id,
             "founder_id": proj.user_id,
             "is_my_project": is_my_proj,
+            "compatibility": getattr(proj,"compatibility",None),
             "is_swiped": is_swiped,
             "application_status": states.get(proj.id),
             "is_matched": is_matched,
@@ -3187,8 +3212,8 @@ async def webapp_projects_feed(
             "pitch": proj.pitch,
             "description": proj.description,
             "stage": proj.stage,
-            "required_roles": proj.required_roles or [],
-            "details": proj.details or {},
+            "required_roles": life.roles(proj),
+            "details": life.public(proj),
             "conditions": proj.conditions or "По договорённости",
             "demo_url": proj.demo_url,
             "pitchdeck_url": proj.pitchdeck_url,
@@ -3386,7 +3411,9 @@ async def webapp_get_my_projects(
             "description": proj.description,
             "stage": proj.stage,
             "required_roles": proj.required_roles or [],
-            "details": proj.details or {},
+            "lifecycle": life.state(proj),
+            "moderation_reason": (proj.details or {}).get('_reason',''),
+            "details": life.public(proj),
             "conditions": proj.conditions,
             "demo_url": proj.demo_url,
             "pitchdeck_url": proj.pitchdeck_url,
@@ -3412,20 +3439,24 @@ async def webapp_create_project(
     if not payload.title.strip() or not payload.pitch.strip() or not payload.description.strip():
         raise HTTPException(status_code=400, detail="Заполните название, краткий питч и описание проекта")
 
-    project = await create_project(
-        db=db,
-        user_id=student.id,
-        title=payload.title,
-        pitch=payload.pitch,
-        description=payload.description,
-        stage=payload.stage or "idea",
-        required_roles=payload.required_roles or [],
-        **({"details": payload.details.stored()} if payload.details is not None else {}),
-        conditions=payload.conditions,
-        demo_url=payload.demo_url,
-        pitchdeck_url=payload.pitchdeck_url,
-        cover_url=payload.cover_url,
-    )
+    try:
+        project = await create_project(
+            db=db,
+            publication='draft' if payload.draft else 'review',
+            user_id=student.id,
+            title=payload.title,
+            pitch=payload.pitch,
+            description=payload.description,
+            stage=payload.stage or "idea",
+            required_roles=payload.required_roles or [],
+            **({"details": payload.details.stored()} if payload.details is not None else {}),
+            conditions=payload.conditions,
+            demo_url=payload.demo_url,
+            pitchdeck_url=payload.pitchdeck_url,
+            cover_url=payload.cover_url,
+        )
+    except ValueError as exc:
+        raise HTTPException(409,str(exc)) from None
     return {"status": "ok", "project_id": str(project.id)}
 
 
@@ -3442,21 +3473,25 @@ async def webapp_update_project(
     except ValueError:
         raise HTTPException(status_code=400, detail="Неверный ID проекта")
 
-    updated = await update_project(
-        db=db,
-        project_id=p_uuid,
-        user_id=student.id,
-        title=payload.title.strip(),
-        pitch=payload.pitch.strip(),
-        description=payload.description.strip(),
-        stage=payload.stage or "idea",
-        required_roles=payload.required_roles or [],
-        **({"details": payload.details.stored()} if payload.details is not None else {}),
-        conditions=payload.conditions,
-        demo_url=payload.demo_url,
-        pitchdeck_url=payload.pitchdeck_url,
-        cover_url=payload.cover_url,
-    )
+    try:
+        updated = await update_project(
+            db=db,
+            publication='draft' if payload.draft else 'review',
+            project_id=p_uuid,
+            user_id=student.id,
+            title=payload.title.strip(),
+            pitch=payload.pitch.strip(),
+            description=payload.description.strip(),
+            stage=payload.stage or "idea",
+            required_roles=payload.required_roles or [],
+            **({"details": payload.details.stored()} if payload.details is not None else {}),
+            conditions=payload.conditions,
+            demo_url=payload.demo_url,
+            pitchdeck_url=payload.pitchdeck_url,
+            cover_url=payload.cover_url,
+        )
+    except ValueError as exc:
+        raise HTTPException(409,str(exc)) from None
     if not updated:
         raise HTTPException(status_code=404, detail="Проект не найден или нет прав")
     return {"status": "ok", "project_id": str(updated.id)}
@@ -3480,12 +3515,34 @@ async def webapp_delete_project(
     return {"status": "ok"}
 
 
+@router.get('/api/webapp/project-materials/{owner}/{name}')
+async def project_material(owner: int, name: str, db: AsyncSession = Depends(get_db)):
+    import asyncio
+    import re
+    from fastapi.responses import Response
+    from bot.utils.minio_client import get_object_data
+    from bot.config import settings
+    if not re.fullmatch(r'[a-f0-9-]{36}[.](pdf|jpe?g|png)',name):
+        raise HTTPException(404)
+    key=f'project-materials/{owner}/{name}'
+    p=await db.scalar(select(Project).where(Project.user_id==owner,Project.pitchdeck_url=='/api/webapp/'+key,
+        Project.is_active.is_(True),Project.details['_state'].as_string()=='open'))
+    if not p or not await life.available(db,p):
+        raise HTTPException(404)
+    try:
+        data,mime=await asyncio.to_thread(get_object_data,settings.MINIO_BUCKET_DOCUMENTS+'/'+key)
+    except Exception:
+        raise HTTPException(503) from None
+    return Response(data,media_type=mime,headers={'X-Content-Type-Options':'nosniff','Content-Disposition':'attachment; filename="'+name+'"','Cache-Control':'no-store'})
+
+
 @router.post("/api/webapp/projects/upload_deck")
 async def webapp_upload_project_deck(
     file: UploadFile = File(...),
     student: User = Depends(get_current_student),
 ):
     """Загрузка PDF-питчдека или презентации для проекта (чанками + проверка magic bytes)."""
+    await check_webapp_rate_limit(student.id,'project_deck',limit=6,window_seconds=60.0)
     raw_ext = file.filename.rsplit(".", 1)[-1].lower() if file.filename and "." in file.filename else "pdf"
     if raw_ext not in ("pdf", "png", "jpg", "jpeg"):
         raise HTTPException(status_code=400, detail="Поддерживаются форматы PDF, PNG, JPG")
@@ -3516,22 +3573,35 @@ async def webapp_upload_project_deck(
     elif raw_ext in ("jpg", "jpeg"):
         is_valid_magic = file_bytes[:3] == b"\xff\xd8\xff"
 
+    if raw_ext=='pdf':
+        import re
+        is_valid_magic = is_valid_magic and file_bytes.rstrip().endswith(b'%%EOF') and b'startxref' in file_bytes and not re.search(
+            rb'/(JavaScript|JS|Launch|OpenAction|EmbeddedFile|RichMedia|AA)\b',file_bytes,re.I)
+    elif is_valid_magic:
+        from PIL import Image
+        from io import BytesIO
+        try:
+            with Image.open(BytesIO(file_bytes)) as image:
+                if image.width*image.height>24000000 or image.format not in ('JPEG','PNG'):
+                    raise ValueError
+                image.load()
+                clean=BytesIO()
+                image.convert('RGB' if image.format=='JPEG' else 'RGBA').save(clean,format=image.format)
+                file_bytes=clean.getvalue()
+                is_valid_magic=len(file_bytes)<=max_deck_bytes
+        except Exception:
+            is_valid_magic=False
     if not is_valid_magic:
-        raise HTTPException(status_code=400, detail="Содержимое файла не соответствует формату PDF, PNG или JPG")
+        raise HTTPException(status_code=400, detail="Файл повреждён или содержит неподдерживаемые материалы")
 
     try:
         from bot.utils.minio_client import upload_document
-        url = await upload_document(file_bytes, file.filename, student.id)
+        path = await upload_document(file_bytes, f'deck.{raw_ext}', student.id, project_material=True)
+        url = '/api/webapp/' + path.split('/',1)[1]
         return {"status": "ok", "url": url}
-    except Exception as e:
-        logger.warning(f"MinIO upload error: {e}. Fallback to local storage.")
-        local_dir = os.path.abspath("web/static/uploads/projects")
-        os.makedirs(local_dir, exist_ok=True)
-        fname = f"{student.id}_{uuid.uuid4().hex[:8]}.{raw_ext}"
-        local_path = os.path.join(local_dir, fname)
-        async with aiofiles.open(local_path, "wb") as f:
-            await f.write(file_bytes)
-        return {"status": "ok", "url": f"/static/uploads/projects/{fname}"}
+    except Exception as exc:
+        logger.warning('Project storage: %s',type(exc).__name__)
+        raise HTTPException(503,'Хранилище недоступно. Повторите загрузку позже.') from None
 
 
 @router.get("/api/webapp/projects/{project_id}/candidates")
@@ -6051,7 +6121,7 @@ async def webapp_economy_rewind(
         try:
             p_uuid = uuid.UUID(str(reverted_project_id))
             proj = await get_project(db, p_uuid)
-            if proj:
+            if proj and await life.available(db,proj) and not (proj.details or {}).get('_full'):
                 founder = proj.user
                 f_profile = founder.profile if founder else None
                 f_photo = None
@@ -6074,8 +6144,8 @@ async def webapp_economy_rewind(
                     "description": proj.description or "",
                     "stage": stage_val,
                     "conditions": proj.conditions or "",
-                    "required_roles": proj.required_roles or [],
-                    "details": proj.details or {},
+                    "required_roles": life.roles(proj),
+                    "details": life.public(proj),
                     "demo_url": proj.demo_url,
                     "pitchdeck_url": proj.pitchdeck_url,
                     "cover_url": cover_url or f_photo or DEFAULT_FALLBACK_AVATAR,

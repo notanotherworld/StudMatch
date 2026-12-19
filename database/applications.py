@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select, or_, func, update
 from .models import (Project, ProjectApplication as App, ProjectApplicationHistory,
                      User, Profile, Match, ModeEnum, Swipe, SwipeAction)
-from .project_availability import moscow_today, is_recruiting
+from .project_availability import moscow_today
 
 
 class ApplicationError(ValueError):
@@ -85,7 +85,8 @@ async def _ensure(db, p, uid):
 
 
 async def _capacity(db, p, role, exclude=None):
-    if not is_recruiting(p):
+    from .project_lifecycle import available
+    if not await available(db,p):
         raise ApplicationError('Набор закрыт или приостановлен')
     if p.required_roles and role not in p.required_roles:
         raise ApplicationError('Эта роль больше не доступна')
@@ -133,7 +134,7 @@ async def submit(db, user_id, project_id, *, role=None, message=None, share_care
 
 def _expired(p):
     d = p.details or {}
-    return not p.is_active or d.get('recruitment') == 'closed' or bool(d.get('deadline') and d['deadline'] < moscow_today())
+    return d.get("_state") in ("completed","filled") or (not p.is_active and d.get("_state")!="archived") or d.get('recruitment') == 'closed' or bool(d.get('deadline') and d['deadline'] < moscow_today())
 
 
 async def transition(db, actor_id, application_id, status):
@@ -172,6 +173,9 @@ async def transition(db, actor_id, application_id, status):
                 await db.flush()
             a.match_id = match.id
     _record(db, a, actor_id, status, now)
+    if status in ('invited','joined','withdrawn'):
+        from .project_lifecycle import capacity
+        await capacity(db,p)
     result = _data(a, p, True)
     await db.commit()
     return result

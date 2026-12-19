@@ -56,6 +56,8 @@ async def test_pages(deck, monkeypatch):
     db, clock = deck
     u, p = await setup(db, monkeypatch)
     p.created_at = clock.instant
+    from datetime import datetime, timezone
+    (await db.get(User,2)).last_active_at = datetime.now(timezone.utc)
     for i in range(31):
         db.add(Project(user_id=2, title=str(i), pitch='pitch', description='desc'))
     await db.commit()

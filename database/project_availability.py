@@ -14,5 +14,5 @@ def is_recruiting(project) -> bool:
         return False
     details = getattr(project, "details", None) or {}
     deadline = details.get("deadline")
-    return (details.get("recruitment") not in STOPPED_RECRUITMENT
+    return (details.get("_state", "open") == "open" and details.get("recruitment") not in STOPPED_RECRUITMENT
             and (not deadline or deadline >= moscow_today()))

@@ -291,6 +291,21 @@ async def streak_reminders_loop(bot: Bot) -> None:
             now_msk = now_utc.astimezone(MSK_TZ)
             today_date = now_msk.date()
             today_str = today_date.isoformat()
+            if now_msk.hour == 12 and not await _has_daily_job_run('project_freshness',today_str):
+                from database.project_lifecycle import sweep
+                from bot.utils.multi_bot import send_message_to_user
+                import html as project_html
+                async with AsyncSessionLocal() as db:
+                    notices = await sweep(db)
+                    await _mark_daily_job_run('project_freshness',today_str)
+                    for owner,title,level,pid in notices:
+                        label = {1:'Набор всё ещё открыт?',2:'Подтвердите актуальность набора',3:'Набор приостановлен из-за неактивности'}[level]
+                        markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Подтвердить актуальность',callback_data=f'fresh:{pid.hex}')]])
+                        try:
+                            await send_message_to_user(owner,f'{project_html.escape(title)} — {label}',db=db,default_bot=bot,reply_markup=markup)
+                        except Exception as exc:
+                            logger.warning('Project reminder: %s',type(exc).__name__)
+                        await asyncio.sleep(0.08)
 
             # 1. 18:00 МСК - Мягкое напоминание (сессия БД закрывается ДО отправки в Telegram)
             if now_msk.hour == 18 and not await _has_daily_job_run("streak_1800", today_str):
