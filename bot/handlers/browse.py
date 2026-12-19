@@ -57,6 +57,19 @@ CONDITIONS_LABELS = {
 }
 
 
+async def project_caption(db, project):
+    from database.project_reputation import public
+    summary = (await public(db, [project.user_id])).get(project.user_id)
+    from database.project_organizations import labels
+    organization = (await labels(db, [project.id])).get(project.id)
+    text = _build_project_caption(project)
+    if organization:
+        text = "<b>Официальный проект</b> · " + html.escape(organization["label"]) + "\n" + text
+    if summary:
+        text = 'Основатель · ' + html.escape(summary['text']) + '\n' + text
+    return text
+
+
 def _build_project_caption(project: Project) -> str:
     """Формирует привлекательный и информативный текст карточки проекта."""
     founder = getattr(project, "user", None)
@@ -76,6 +89,8 @@ def _build_project_caption(project: Project) -> str:
     ]
 
     details = getattr(project, 'details', None) or {}
+    if getattr(project, "promoted", False):
+        parts.insert(0, "<b>Продвигается</b>")
     fit = getattr(project, 'compatibility', None)
     if fit:
         why = fit['reasons'][:3] + fit['warnings']
@@ -427,7 +442,7 @@ async def send_next_card(
             return
 
         project = projects[0]
-        caption = _build_project_caption(project)
+        caption = await project_caption(db, project)
         kb = project_swipe_card_keyboard(project.id)
         media_caption = _safe_media_caption(caption)
 
@@ -684,7 +699,7 @@ async def show_mode_preview(message: Message, user: User, db: AsyncSession, mode
         projects = await get_projects_feed(db, viewer_user_id=user.id, offset=offset, limit=4)
         parts = ["💡 <b>Проекты студентов</b>"]
         for project in projects[:3]:
-            title = html.escape(project.title[:80])
+            title = ("Продвигается · " if getattr(project, "promoted", False) else "") + html.escape(project.title[:80])
             pitch = html.escape((project.pitch or "")[:180])
             parts.append(f"<b>{title}</b>\n{pitch}")
         if not projects:
@@ -1869,49 +1884,6 @@ async def pswipe_like_callback(callback: CallbackQuery, user: User, db: AsyncSes
 
     await callback.answer("🚀 Отклик отправлен фаундеру!", show_alert=True)
 
-    # Уведомление создателю проекта
-    founder_id = project.user_id
-    cand_name = user.profile.name if (user.profile and user.profile.name) else "Студент"
-    cand_role = user.profile.project_role if (user.profile and user.profile.project_role) else "Участник"
-    cand_skills = user.profile.project_skills if (user.profile and user.profile.project_skills) else "Не указаны"
-    cand_bio = user.profile.project_bio if (user.profile and user.profile.project_bio) else ""
-
-    notify_text = (
-        f"💡 <b>Новый отклик на твой проект «{html.escape(project.title)}»!</b>\n\n"
-        f"👤 <b>{html.escape(cand_name)}</b>{education_suffix(user)}\n"
-        f"🎯 <b>Роль:</b> {html.escape(cand_role)}\n"
-        f"💻 <b>Стек:</b> {html.escape(cand_skills)}\n"
-    )
-    if cand_bio:
-        notify_text += f"💬 <b>О себе:</b> {html.escape(cand_bio)}\n"
-    notify_text += "\n<i>Принять кандидата в команду?</i>"
-
-    kb = founder_candidate_keyboard(project.id, user.id)
-
-    try:
-        from bot.utils.multi_bot import send_message_to_user, send_photo_to_user
-        photo_input = _get_photo_input(user.profile.avatar_file_id) if user.profile else None
-        sent_res = None
-        if photo_input:
-            sent_res = await send_photo_to_user(
-                founder_id,
-                photo_input,
-                caption=_safe_media_caption(notify_text),
-                db=db,
-                default_bot=callback.bot,
-                reply_markup=kb,
-            )
-        if sent_res is None:
-            await send_message_to_user(
-                founder_id,
-                notify_text,
-                db=db,
-                default_bot=callback.bot,
-                reply_markup=kb,
-            )
-    except Exception as e:
-        logger.warning(f"Failed to notify founder {founder_id} of applicant: {e}")
-
     try:
         await callback.message.delete()
     except Exception:
@@ -2027,49 +1999,6 @@ async def pswipe_superlike_callback(callback: CallbackQuery, user: User, db: Asy
 
     await callback.answer("⭐️ Супер-отклик отправлен фаундеру!", show_alert=True)
 
-    founder_id = project.user_id
-    cand_name = user.profile.name if (user.profile and user.profile.name) else "Студент"
-    cand_role = user.profile.project_role if (user.profile and user.profile.project_role) else "Участник"
-    cand_skills = user.profile.project_skills if (user.profile and user.profile.project_skills) else "Не указаны"
-    cand_bio = user.profile.project_bio if (user.profile and user.profile.project_bio) else ""
-
-    notify_text = (
-        f"⭐️ <b>СУПЕР-ОТКЛИК на твой проект «{html.escape(project.title)}»!</b>\n"
-        f"<i>Кандидат выделил твой стартап Суперлайком и горит идеей!</i> 🔥\n\n"
-        f"👤 <b>{html.escape(cand_name)}</b>{education_suffix(user)}\n"
-        f"🎯 <b>Роль:</b> {html.escape(cand_role)}\n"
-        f"💻 <b>Стек:</b> {html.escape(cand_skills)}\n"
-    )
-    if cand_bio:
-        notify_text += f"💬 <b>О себе:</b> {html.escape(cand_bio)}\n"
-    notify_text += "\n<i>Принять кандидата в команду?</i>"
-
-    kb = founder_candidate_keyboard(project.id, user.id)
-
-    try:
-        from bot.utils.multi_bot import send_message_to_user, send_photo_to_user
-        photo_input = _get_photo_input(user.profile.avatar_file_id) if user.profile else None
-        sent_res = None
-        if photo_input:
-            sent_res = await send_photo_to_user(
-                founder_id,
-                photo_input,
-                caption=_safe_media_caption(notify_text),
-                db=db,
-                default_bot=callback.bot,
-                reply_markup=kb,
-            )
-        if sent_res is None:
-            await send_message_to_user(
-                founder_id,
-                notify_text,
-                db=db,
-                default_bot=callback.bot,
-                reply_markup=kb,
-            )
-    except Exception as e:
-        logger.warning(f"Failed to notify founder of superlike applicant: {e}")
-
     try:
         await callback.message.delete()
     except Exception:
@@ -2093,7 +2022,7 @@ async def pswipe_details_callback(callback: CallbackQuery, user: User, db: Async
         return
 
     await callback.answer()
-    caption = _build_project_caption(project)
+    caption = await project_caption(db, project)
 
     b = InlineKeyboardBuilder()
     b.button(text="🚀 Хочу в команду!", callback_data=f"pswipe:like:{project.id.hex}")
@@ -2148,7 +2077,6 @@ async def fcand_accept_callback(callback: CallbackQuery, user: User, db: AsyncSe
     chat_url = f"{settings.webapp_url}?startapp=chat_{m.id}" if m else settings.webapp_url
 
     cand_name = candidate.profile.name if candidate.profile else "Студент"
-    founder_name = user.profile.name if user.profile else "Фаундер"
 
     try:
         await callback.message.edit_reply_markup(reply_markup=None)
@@ -2171,28 +2099,6 @@ async def fcand_accept_callback(callback: CallbackQuery, user: User, db: AsyncSe
         parse_mode="HTML",
         reply_markup=b_founder.as_markup(),
     )
-
-    b_cand = InlineKeyboardBuilder()
-    if m and m.is_tg_unlocked and user.tg_username:
-        clean_fu = user.tg_username.lstrip("@").strip()
-        if clean_fu and not any(ch.isspace() for ch in clean_fu):
-            b_cand.button(text=f"✈️ Telegram фаундера (@{clean_fu})", url=f"https://t.me/{clean_fu}")
-    b_cand.button(text="💬 Открыть чат в приложении", web_app=WebAppInfo(url=chat_url))
-    b_cand.adjust(1)
-
-    try:
-        from bot.utils.multi_bot import send_message_to_user
-        await send_message_to_user(
-            cand_id,
-            f"🎉 <b>Твой отклик на проект «{html.escape(project.title)}» принят!</b>\n\n"
-            f"Фаундер <b>{html.escape(founder_name)}</b> одобрил(а) твою кандидатуру и ждёт тебя в команде!\n\n"
-            f"Открой встроенный чат для обсуждения задач и старта: 👇",
-            db=db,
-            default_bot=callback.bot,
-            reply_markup=b_cand.as_markup(),
-        )
-    except Exception as e:
-        logger.warning(f"Failed to notify candidate {cand_id}: {e}")
 
 
 @router.callback_query(F.data.startswith("fcand:skip:"))

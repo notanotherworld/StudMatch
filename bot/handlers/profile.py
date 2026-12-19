@@ -1479,6 +1479,8 @@ async def _render_my_projects(message: Message, user: User, db: AsyncSession):
     if not projects:
         b = InlineKeyboardBuilder()
         b.button(text="➕ Создать проект", callback_data="projects:create")
+        b.button(text="Организации", callback_data="org:home")
+        b.button(text="Репутация и достижения", callback_data="pr:home")
         b.button(text="Мои команды", callback_data="tm:list")
         b.button(text="🏠 Главное меню", callback_data="settings:main_menu")
         b.adjust(1)
@@ -1501,11 +1503,20 @@ async def _render_my_projects(message: Message, user: User, db: AsyncSession):
 
         builder.button(text=f"Управление «{p.title[:24]}»", callback_data=f"plife:menu:{p.id.hex}")
         p_hex = p.id.hex
+        builder.button(text=f"Найти участников · {p.title[:20]}", callback_data=f"sc:find:{p_hex}")
+        builder.button(text=f"Статистика «{p.title[:20]}»", callback_data=f"pstats:14:{p_hex}")
+        builder.button(text=f"Поделиться «{p.title[:24]}»", callback_data=f"plink:{p_hex}")
+        builder.button(text=f"Продвижение «{p.title[:24]}»", callback_data=f"pb:{p_hex}")
         builder.button(text=f"Команда «{p.title[:24]}»", callback_data=f"tm:view:{p_hex}")
         builder.button(text=f"👥 Отклики «{p.title[:12]}» ({cand_count})", callback_data=f"fcand:list:{p_hex}")
         builder.button(text=f"🗑 Удалить «{p.title[:12]}»", callback_data=f"projects:delete:{p_hex}")
 
     builder.button(text="Мои отклики", callback_data="pi:mine:0:0")
+    builder.button(text="Организации", callback_data="org:home")
+    builder.button(text="Репутация и достижения", callback_data="pr:home")
+    builder.button(text="Подборки проектов", callback_data="plist:menu")
+    builder.button(text="Уведомления проектов", callback_data="pa:home")
+    builder.button(text="Поиск участников · Видимость и предложения", callback_data="sc:home")
     builder.button(text="Мои команды", callback_data="tm:list")
     builder.button(text="➕ Создать ещё проект", callback_data="projects:create")
     builder.button(text="💡 Смотреть ленту проектов", callback_data="top:swipe_next")

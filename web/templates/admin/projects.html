@@ -16,6 +16,8 @@
     <input type="hidden" name="page" value="{{ page }}">
   {% endmacro %}
   <h1>Проекты</h1>
+  <a class="btn" href="/admin/projects/organizations">Организации и представители →</a>
+  <a class="btn" href="/admin/projects/reviews">Отзывы участников →</a>
   <a class="btn" href="/admin/projects/analytics">Аналитика проектов →</a>
   {% if request.query_params.get('error') %}
     <p role="alert">{{ request.query_params.get('error') }}</p>

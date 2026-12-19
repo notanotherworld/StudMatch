@@ -649,8 +649,10 @@ def project_swipe_card_keyboard(project_id) -> InlineKeyboardMarkup:
     builder.button(text="⏭ Скип", callback_data=f"pswipe:skip:{p_id_str}")
     builder.button(text="⭐ Супер-отклик", callback_data=f"pswipe:superlike:{p_id_str}")
     builder.button(text="📄 Подробнее", callback_data=f"pswipe:details:{p_id_str}")
+    builder.button(text="Поделиться", callback_data=f"plink:{p_id_str}")
+    builder.button(text="Подборки", callback_data="plist:menu")
     builder.button(text="Пожаловаться на проект", callback_data=f"preport:ask:{p_id_str}")
-    builder.adjust(2, 2, 1)
+    builder.adjust(2, 2, 2, 1)
     return builder.as_markup()
 
 

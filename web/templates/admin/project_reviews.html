@@ -1,0 +1,19 @@
+{% extends "admin/base.html" %}
+{% block title %}Отзывы команд · StudMatch{% endblock %}
+{% block content %}
+<a href="/admin/projects">← Проекты</a><h1>Отзывы участников</h1>
+{% for key,label in [('pending','На проверке'),('approved','Одобрены'),('rejected','Отклонены и скрыты')] %}
+<a class="btn" href="?status={{key}}">{% if key==status %}✓ {% endif %}{{label}}</a>
+{% endfor %}
+<p>Проверьте текст на оскорбления и личные данные. После одобрения оценка учитывается в рейтинге, текст виден только получателю и модераторам.</p>
+{% for row,title in rows %}
+<article class="card" style="padding:16px;margin:12px 0;overflow-wrap:anywhere">
+<strong>{{ title }} · {{ row.score }}/5</strong><p>#{{ row.author }} → #{{ row.recipient }} · {{row.created}}</p>
+<p>{{ row.note or 'Без комментария' }}</p>
+<form method="post" action="/admin/projects/reviews/{{row.id}}"><input type="hidden" name="csrf_token" value="{{csrf_token}}">
+{% if status=='pending' %}<button class="btn" name="action" value="approve">Одобрить</button> <button class="btn" name="action" value="reject">Отклонить</button>
+{% elif status=='approved' %}<button class="btn" name="action" value="hide">Скрыть и исключить из рейтинга</button>{% endif %}</form></article>
+{% else %}<p>Нет отзывов.</p>{% endfor %}
+{% if page>1 %}<a href="?status={{status}}&page={{page-1}}">Назад</a>{% endif %}
+{% if more %}<a href="?status={{status}}&page={{page+1}}">Далее</a>{% endif %}
+{% endblock %}

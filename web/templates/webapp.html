@@ -425,6 +425,18 @@
 
         <!-- STUDMATCH: Projects & Startups Feed View -->
         <div class="projects-feed-view" id="projectsFeedView" style="display: none;">
+          <div id="pxListBar">
+            <select id="pxCollection" aria-label="Подборки проектов">
+              <option value="">Каталог · Выбрать подборку</option>
+              <option value="company">Корпоративные проекты</option><option value="university">Университетские проекты</option>
+              <option value="new">Новые проекты</option><option value="popular">Популярные</option>
+              <option value="it">Разработка</option><option value="ai">ИИ и данные</option>
+              <option value="design">Дизайн</option><option value="marketing">Маркетинг</option>
+              <option value="founder">Ищут сооснователя</option><option value="light">До 10 часов в неделю</option>
+              <option value="single" hidden>Проект по ссылке</option>
+            </select>
+            <button type="button" class="btn-secondary-sm" id="pxShareList" hidden>Поделиться</button>
+          </div>
           <!-- Search & Action Bar -->
           <div class="projects-search-bar">
             <div class="projects-search-box">
@@ -501,6 +513,10 @@
 
         <!-- STUDMATCH: My Projects View -->
         <div class="projects-my-view" id="projectsMyView" style="display: none;">
+          <button class="btn-secondary" id="pxOrganizations" style="margin-bottom:10px">Компании и вузы</button>
+          <button class="btn-secondary" id="pxReputation" style="margin-bottom:10px">Репутация и достижения</button>
+          <button class="btn-secondary" id="projectAlerts" style="margin-bottom:10px">Уведомления проектов</button>
+          <button class="btn-secondary" id="scoutSettings" style="margin-bottom:10px">Поиск участников · Видимость и предложения</button>
           <div class="px-mine"><button id="myApplications">Мои отклики</button><button id="pxInvites">Приглашения</button><button id="pxTeams">Мои команды</button></div>
           <div class="projects-my-header">
             <div>

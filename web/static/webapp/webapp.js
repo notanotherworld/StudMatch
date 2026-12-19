@@ -690,7 +690,9 @@
       }
 
       // Попытка восстановить активную сессию из сохранённого токена (только если аккаунт совпадает)
-      const tokenToTry = (!isAccountMismatch && savedToken) ? savedToken : null;
+      // A project invitation is attributed only through verified Telegram initData.
+      const projectLaunch = /^px_[A-Za-z0-9_-]{24}$/.test(new URLSearchParams(initData).get('start_param') || '');
+      const tokenToTry = (!projectLaunch && !isAccountMismatch && savedToken) ? savedToken : null;
       if (tokenToTry) {
         try {
           const profRes = await fetch("/api/webapp/profile", {
@@ -1751,6 +1753,242 @@
     document.querySelector('#pxFilters span').textContent = Object.keys(pxOptions).filter(k=>k!=='sort').length || '';
     document.getElementById('pxSort').value=pxOptions.sort || 'default';
   }
+  function projectEvent(p,event) {
+    if(!p?.exposure)return;
+    apiFetch('/api/webapp/projects/event',{method:'POST',body:JSON.stringify({token:p.exposure,event})}).catch(()=>{});
+  }
+  const trackedProjects=new Map();
+  let projectClock=null;
+  document.addEventListener('visibilitychange',()=>trackedProjects.forEach(x=>x.start=0));
+  function watchProject(card,p,deck){
+    if(!p.exposure)return;
+    trackedProjects.set(card,{p,deck,start:0,last:0});
+    if(projectClock)return;
+    projectClock=setInterval(()=>{
+      const now=performance.now();
+      for(const [el,x] of trackedProjects){
+        if(!el.isConnected){trackedProjects.delete(el);continue;}
+        if(now-x.last>350)x.start=0;
+        x.last=now;
+        if(document.hidden||window.Telegram?.WebApp?.isActive===false||state.activeTab!=='explore'||state.isSwiping||
+          (x.deck&&el!==el.parentElement.lastElementChild)){x.start=0;continue;}
+        const box=el.getBoundingClientRect();let visible=0;
+        if(box.width&&box.height&&box.bottom>0&&box.top<innerHeight){
+          for(const y of [.15,.5,.85])for(const u of [.2,.5,.8]){
+            if(el.contains(document.elementFromPoint(box.left+u*box.width,box.top+y*box.height)))visible++;
+          }
+        }
+        if(visible<5){x.start=0;continue;}
+        if(!x.start)x.start=now;
+        if(now-x.start>=1000){trackedProjects.delete(el);projectEvent(x.p,'view');}
+      }
+      if(!trackedProjects.size){clearInterval(projectClock);projectClock=null;}
+    },150);
+  }
+  function syncSavedAlerts(){
+    if(!state.currentUser?.id)return;
+    apiFetch('/api/webapp/project-alerts').then(res=>{
+      if(res?.options?.favorites)return apiFetch('/api/webapp/project-alerts',{method:'POST',body:JSON.stringify({ids:pxIds()})});
+    }).catch(()=>showAppToast('Не удалось синхронизировать уведомления избранного'));
+  }
+  async function boostProject(proj) {
+    const modal=document.getElementById('founderCandidatesModal');
+    const panel=document.createElement('section');
+    panel.style.cssText='display:grid;gap:14px;padding:16px;line-height:1.55;overflow-wrap:anywhere';
+    document.getElementById('founderCandidatesList').replaceChildren(panel);
+    document.getElementById('candidatesModalTitle').textContent='Продвижение · '+proj.title;
+    modal.style.display='flex';modal.classList.add('active');
+    const url=`/api/webapp/projects/${proj.id}/boost`;
+    function button(label,action,id='') {
+      const el=document.createElement('button');el.className='btn-secondary';el.textContent=label;
+      el.id=id;el.onclick=action;panel.append(el);return el;
+    }
+    function render(data) {
+      const info=document.createElement('p');info.textContent=data.text;panel.replaceChildren(info);
+      for(const [plan,label] of Object.entries(data.plans)) {
+        button(label,()=>{
+          const key=crypto.randomUUID();panel.textContent='Подтвердите продвижение: '+label;
+          const buy=button('Подтвердить',async()=>{
+            buy.disabled=cancel.disabled=true;status.textContent='Проверяем…';
+            try {
+              const result=await apiFetch(url,{method:'POST',body:JSON.stringify({plan,key})});
+              if(result?.status!=='ok'||result._httpOk===false)throw Error(typeof result?.detail==='string'?result.detail:'');
+              render(result);
+            } catch(err) {
+              status.textContent=err.message || 'Покупка не подтверждена. Повторите запрос.';
+              buy.disabled=cancel.disabled=false;
+            }
+          },'boostBuy');
+          const cancel=button('Отмена',()=>render(data),'boostCancel');
+          const status=document.createElement('span');status.role='status';panel.append(status);
+        }).dataset.plan=plan;
+      }
+    }
+    panel.textContent='Загрузка…';
+    try {const data=await apiFetch(url);if(data?.status!=='ok')throw Error();render(data);}
+    catch {panel.textContent='Не удалось загрузить тарифы.';button('Повторить',()=>boostProject(proj));}
+  }
+  async function projectAlerts(){
+    const modal=document.getElementById('founderCandidatesModal');
+    const panel=document.createElement('section');
+    document.getElementById('founderCandidatesList').replaceChildren(panel);
+    document.getElementById('candidatesModalTitle').textContent='Уведомления проектов';
+    modal.style.display='flex';modal.classList.add('active');
+    panel.style.cssText='display:grid;grid-template-columns:minmax(0,1fr);gap:14px;padding:14px;overflow-wrap:anywhere';
+    const url='/api/webapp/project-alerts';
+    panel.textContent='Загрузка…';
+    try{
+      const res=await apiFetch(url);if(!res?.options)throw Error();
+      const opts=res.options;
+      panel.innerHTML=`<label>Когда отправлять в Telegram<select id="noticeMode"><option value="instant">Сразу</option><option value="daily">Ежедневно в 18:00</option><option value="weekly">По понедельникам в 18:00</option><option value="off">Не отправлять</option></select></label>
+        <small>Время московское. Частые события объединяются. Еженедельная подборка может прийти после окончания набора.</small>
+        <strong>Тихие часы · МСК</strong><div style="display:flex;gap:14px"><label>С <select id="noticeStart"></select></label><label>До <select id="noticeEnd"></select></label></div>
+        <small>Одинаковые часы отключают тишину.</small>
+        <label><input id="noticeRecommend" type="checkbox"> Новые подходящие проекты и проекты моего вуза</label>
+        <label><input id="noticeWeekly" type="checkbox"> Недельная сводка моих проектов и кандидаты</label>
+        <label><input id="noticeFavorites" type="checkbox"> Сроки и последние места в избранном</label>
+        <small>Для напоминаний отправим на сервер список ID избранного с этого устройства. При отключении удалим список.</small>
+        <button id="noticeSave" class="btn-primary">Сохранить</button><span role="status"></span>`;
+      const field=k=>panel.querySelector('#notice'+k[0].toUpperCase()+k.slice(1));
+      for(const k of ['mode','start','end']){
+        const el=field(k);if(k!=='mode')for(let i=0;i<24;i++)el.add(new Option(String(i).padStart(2,'0')+':00',i));
+        el.value=opts[k];el.style.cssText='display:block;min-height:44px;background:var(--bg-card);color:var(--text-main);border:1px solid #8787ab66;padding:6px;border-radius:10px;width:100%';
+      }
+      const flags=['weekly','recommend','favorites'];for(const k of flags)field(k).checked=!!opts[k];
+      const btn=field('save'),status=panel.querySelector('[role=status]');
+      btn.onclick=async()=>{
+        const body={mode:field('mode').value,start:Number(field('start').value),end:Number(field('end').value)};
+        for(const k of flags)body[k]=field(k).checked;
+        if(body.favorites)body.ids=pxIds();
+        btn.disabled=true;status.textContent='Сохранение…';
+        try{const saved=await apiFetch(url,{method:'POST',body:JSON.stringify(body)});if(saved?.status!=='ok'||saved._httpOk===false)throw Error();status.textContent='Настройки сохранены';}
+        catch{status.textContent='Не удалось сохранить. Попробуйте ещё раз.';}finally{btn.disabled=false;}
+      };
+    }catch{panel.textContent='Не удалось загрузить настройки. Откройте раздел ещё раз.';}
+  }
+  async function scoutPanel(pid=null, role='', offset=0, notice='') {
+    const modal=document.getElementById('founderCandidatesModal');
+    const panel=document.createElement('section');
+    document.getElementById('founderCandidatesList').replaceChildren(panel);
+    document.getElementById('candidatesModalTitle').textContent=pid?'Найти участников':'Поиск участников';
+    modal.style.display='flex';modal.classList.add('active');
+    panel.style.cssText='display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:12px;overflow-wrap:anywhere';
+    const add=(tag,text,root=panel)=>{const n=document.createElement(tag);n.textContent=text;root.append(n);return n;};
+    const status=add('small',notice||'Загрузка…');status.setAttribute('role','status');
+    const button=(label,fn,root,primary=false)=>{const n=add('button',label,root);n.className=primary?'btn-primary':'btn-secondary';n.style.minHeight='44px';n.onclick=fn;};
+    const path=pid?`/api/webapp/projects/${encodeURIComponent(pid)}/scout`:'/api/webapp/scouting';
+    async function send(url,body,msg){
+      if(panel.inert)return;panel.inert=true;
+      try{
+        const res=await apiFetch(url,{method:'POST',body:JSON.stringify(body)});
+        if(res?.status!=='ok'||res._httpOk===false)throw Error(typeof res?.detail==='string'?res.detail:'Действие не подтверждено');
+        if(panel.isConnected)await scoutPanel(pid,role,offset,msg);
+      }catch(e){panel.inert=false;status.textContent=e.message;showAppToast(e.message);}
+    }
+    try{
+      const res=await apiFetch(path+(pid?`?offset=${offset}&role=${encodeURIComponent(role)}`:''));
+      if(res?.status!=='ok')throw Error();status.textContent=notice;
+      if(!pid){
+        add('p','Основатели могут найти вас по проектным ролям. До вступления видны только роль, совместимость и причины совпадения. После вступления команда увидит ваше имя и доступное фото. Отключение отменит входящие предложения.');
+        button(res.enabled?'Отключить поиск':'Включить поиск',()=>send(path,{enabled:!res.enabled},res.enabled?'Поиск выключен':'Поиск включён'),panel,true);
+        add('h4','Прямые предложения');
+        if(!res.inbox.length)add('p','Новых предложений нет');
+        for(const x of res.inbox){
+          add('h3',x.title);add('p',x.pitch);add('strong',`${x.role} · до ${x.expires} UTC`);
+          for(const [action,label] of Object.entries({join:'Вступить в команду',decline:'Отказаться',block:'Заблокировать приглашения основателя',report:'Пожаловаться на спам и заблокировать'})){
+            button(label,()=>{if(window.confirm(label+'?'))send(`${path}/${encodeURIComponent(x.id)}/${action}`,{},action==='join'?'Вы в команде':'Предложение закрыто');},panel,action==='join');
+          }
+        }
+        return;
+      }
+      add('small','До 10 приглашений за 24 часа. Место не резервируется. Пропущенные кандидаты скрываются на 30 дней.');
+      const select=add('select','');select.className='form-input';select.setAttribute('aria-label','Открытая роль');select.style.minHeight='44px';
+      select.add(new Option('Все открытые роли',''));for(const r of res.roles)select.add(new Option(r,r));select.value=role;
+      select.onchange=()=>scoutPanel(pid,select.value);
+      if(!res.people.length)add('p','Нет подходящих участников');
+      for(const x of res.people){
+        const box=add('article','');box.style.cssText='display:grid;gap:8px;padding:14px;border:1px solid #9189cb55;border-radius:16px';
+        add('strong',`${x.role} · совместимость ${x.score}%`,box);add('span',x.reasons.join(' · '),box);
+        for(const action of ['invite','skip'])button(action==='invite'?'Пригласить':'Пропустить',()=>send(path,{key:x.key,role:x.role,action},action==='invite'?'Приглашение создано':'Кандидат пропущен'),box,action==='invite');
+      }
+      if(offset)button('Назад',()=>scoutPanel(pid,role,Math.max(0,offset-10)));
+      if(res.more)button('Далее',()=>scoutPanel(pid,role,offset+10));
+    }catch{status.textContent='Поиск недоступен. Проверьте, открыт ли набор, и повторите попытку.';button('Повторить',()=>scoutPanel(pid,role,offset));}
+  }
+  async function founderStats(id,days=14){
+    const modal=document.getElementById('founderCandidatesModal');
+    document.getElementById('candidatesModalTitle').textContent='Статистика проекта';
+    modal.style.display='flex';modal.classList.add('active');
+    const panel=document.createElement('section');
+    document.getElementById('founderCandidatesList').replaceChildren(panel);
+    panel.style.cssText='display:grid;grid-template-columns:minmax(0,1fr);gap:12px;padding:12px;overflow-wrap:anywhere';
+    const add=(tag,text)=>{const n=document.createElement(tag);n.textContent=text;panel.append(n);return n;};
+    const nav=add('div','');nav.style.cssText='display:flex;gap:6px';
+    for(const n of [7,14,30]){
+      const btn=document.createElement('button');nav.append(btn);btn.textContent=n+' дней';btn.dataset.period=n;
+      btn.className=n===days?'btn-primary':'btn-secondary';btn.style.cssText='flex:1;padding:8px 3px;min-height:44px;font-size:13px';
+      btn.setAttribute('aria-pressed',String(n===days));btn.onclick=()=>founderStats(id,n);
+    }
+    const label=add('h3','Загрузка…');
+    try{
+      const result=await apiFetch(`/api/webapp/projects/${encodeURIComponent(id)}/stats?days=${days}`);
+      if(!panel.isConnected)return;
+      if(result?.status!=='ok'||!result.stats)throw Error();
+      const z=result.stats;label.textContent=z.title;
+      const pct=(n,total)=>total?(100*n/total).toFixed(1)+'%':'—';
+      const line=(name,value)=>{const row=add('div','');row.style.cssText='display:flex;justify-content:space-between;gap:8px';const k=document.createElement('span'),v=document.createElement('strong');k.textContent=name;v.textContent=value;row.append(k,v);};
+      add('small','Mini App · по московскому времени');
+      line('Просмотры по ссылкам',z.sources?.shared || 0);line('Из подборок',z.sources?.collection || 0);
+      line('Выдано карточек',z.deliveries);line('Просмотры от 1 секунды',z.views);line('Из них по продвижению',z.sources?.boost || 0);line('Уникальные зрители',z.unique);
+      line('Открыли подробнее',z.details);line('Добавления в избранное',z.saves);
+      line('Зрители, подавшие заявку после просмотра',pct(z.converted,z.unique));
+      add('h4','Откуда пришли просмотры');
+      for(const [key,name] of Object.entries({deck:'Для вас',catalog:'Каталог',saved:'Избранное'}))line(name,z.sources[key]||0);
+      add('h4','Отклики из всех каналов');line('Получено',z.applications);line('Приглашены',z.invited);line('Вступили',z.joined);line('Отклик → вступление',pct(z.joined,z.applications));
+      for(const [role,n] of Object.entries(z.roles))line(role,n);
+      add('h4','Динамика · просмотры / отклики');
+      const max=Math.max(1,...z.daily.map(d=>d.views));
+      for(const d of z.daily){line(d.date.slice(5).split('-').reverse().join('.'),`${d.views} / ${d.applications}`);const bar=add('div','');bar.style.cssText=`background:#8771ed;border-radius:4px;height:5px;width:${100*d.views/max}%`;}
+      add('small','Выдача не означает просмотр. Открытия и сохранения учитываются один раз на выдачу. Просмотры до запуска статистики недоступны.');
+    }catch{label.textContent='Не удалось загрузить статистику. Выберите период повторно.';}
+  }
+  let pxCollection='', pxSingle='', pxOpening='', pxHandled='';
+  async function shareProjectLink(target,title) {
+    document.getElementById('pxShareDialog')?.remove();
+    const modal=document.createElement('dialog');modal.id='pxShareDialog';
+    modal.innerHTML=`<strong></strong><span role="status">Создаём ссылку…</span><button class="btn-secondary" id="pxShareClose">Закрыть</button>`;
+    modal.querySelector('strong').textContent=title;
+    const close=modal.querySelector('button'), status=modal.querySelector('span');
+    close.onclick=()=>modal.close();modal.onclose=()=>modal.remove();
+    document.body.append(modal);modal.showModal();
+    try {
+      const res=await apiFetch('/api/webapp/projects/share',{method:'POST',body:JSON.stringify({target:String(target)})});
+      if(!modal.open)return;
+      if(res?.status!=='ok'||!res.url?.startsWith('https://t.me/')) {
+        status.textContent=typeof res?.detail==='string'?res.detail:'Ссылка недоступна. Попробуйте ещё раз.';return;
+      }
+      status.textContent='Реферальная ссылка. Бонус начисляется за нового участника, а не за переход.';
+      const field=document.createElement('input');field.id='pxShareUrl';field.readOnly=true;field.value=res.url;field.setAttribute('aria-label','Реферальная ссылка');
+      const copy=document.createElement('button');copy.className='btn-secondary';copy.textContent='Скопировать ссылку';
+      copy.onclick=async()=>{try{await navigator.clipboard.writeText(res.url);copy.textContent='Скопировано';}catch{field.focus();field.select();status.textContent='Скопируйте выделенную ссылку';}};
+      const send=document.createElement('button');send.className='btn-primary';send.textContent='Отправить в Telegram';
+      send.onclick=()=>{const url='https://t.me/share/url?'+new URLSearchParams({url:res.url,text:title});if(tg?.openTelegramLink)tg.openTelegramLink(url);else window.open(url,'_blank','noopener');};
+      close.before(field,send,copy);
+    } catch {status.textContent='Не удалось создать ссылку. Повторите попытку.';}
+  }
+  async function openSharedProject(token) {
+    if(pxHandled===token)return;
+    pxHandled=token;
+    try {
+      const res=await apiFetch('/api/webapp/projects/shared/'+encodeURIComponent(token));
+      if(res?.status!=='ok'||!res.target)throw Error();
+      const single=res.target.includes('-');
+      pxSingle=pxOpening=single?res.target:'';
+      pxCollection=single?'single':res.target;
+      currentProjectsView='feed';switchTab('explore');await setMode('projects');
+      clearStartParamFromUrl();
+    } catch {pxHandled='';showAppToast('Ссылка недоступна или набор завершён');}
+  }
   function pxButtons(el, p) {
     const box=document.createElement('div'); box.className='px-actions';
     box.innerHTML=`<button class="save-project">${uiIcon('bookmark').outerHTML}</button><button aria-label="Поделиться проектом"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2"><path d="M9 10l6-4M9 14l6 4"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="5" r="3"/><circle cx="18" cy="19" r="3"/></svg></button>`;
@@ -1767,17 +2005,13 @@
         ids.add(id);
       }
       if (!pxWrite('saved',[...ids])) return;
+      syncSavedAlerts();
+      if(ids.has(id))projectEvent(p,'save');
       pxRefresh(); triggerHaptic('light');
       if (pxSaved && currentProjectsView==='feed') loadProjectsFeed();
       else showAppToast(ids.has(id)?'Сохранено в избранном':'Убрано из избранного');
     };
-    share.onclick=async()=>{
-      const text=[p.title,p.pitch,parseRolesList(p.required_roles).join(' · '),safeUrl(p.demo_url,false)].filter(Boolean).join('\n');
-      try {
-        if (navigator.share) await navigator.share({text});
-        else { await navigator.clipboard.writeText(text); showAppToast('Описание скопировано'); }
-      } catch(e) { if(e.name!=='AbortError') showAppToast('Не удалось поделиться проектом'); }
-    };
+    share.onclick=()=>shareProjectLink(p.id,p.title);
     el.append(box);
   }
   function pxFacts(p) {
@@ -1788,6 +2022,9 @@
     return `<div class="px-facts">${items.filter(Boolean).map(x=>escapeHtml(String(x))).join(' · ')}${tech.length?`<div>${tech.map(x=>`<span>${escapeHtml(x)}</span>`).join('')}</div>`:''}</div>`;
   }
   function pxInit() {
+    const picker=document.getElementById('pxCollection');
+    picker.onchange=()=>{pxCollection=picker.value;pxSingle=pxOpening='';loadProjectsFeed();};
+    document.getElementById('pxShareList').onclick=()=>shareProjectLink(pxCollection,picker.selectedOptions[0].textContent);
     const sheet=document.getElementById('pxSheet'), form=document.getElementById('pxForm');
     const apply=()=>{pxWrite('filters',pxOptions);pxRefresh();sheet.close();loadProjectsFeed();};
     document.getElementById('btnProjectsSaved').onclick=()=>setProjectsSubnavView('saved');
@@ -1811,10 +2048,15 @@
     };
     document.getElementById('pxSort').onchange=e=>{pxOptions.sort=e.target.value;apply();};
     document.getElementById('pxInvites').onclick=()=>openFounderCandidatesModal(null,'','invited');
+    document.getElementById('projectAlerts').onclick=projectAlerts;
+    document.getElementById('scoutSettings').onclick=()=>scoutPanel();
+    document.getElementById('pxOrganizations').onclick=organizations;
+    document.getElementById('pxReputation').onclick=projectReputation;
     document.getElementById('pxTeams').onclick=()=>showTeams();
   }
 
   function setProjectsSubnavView(view) {
+    if(view!=='feed')pxCollection=pxSingle=pxOpening='';
     pxSaved=view==='saved';
     if(pxSaved) view='feed';
     if(pxUser!==pxKey('filters')) {pxUser=pxKey('filters');pxOptions=pxRead('filters',{});}
@@ -3128,6 +3370,7 @@
     const card = document.createElement("div");
     card.className = "swipe-card project-card-swipe";
     card.dataset.projectId = project.id;
+    watchProject(card,project,true);
     card.dataset.userId = "proj_" + project.id;
 
     const stageMap = {
@@ -3172,7 +3415,7 @@
         </div>
 
         <div style="font-size:14px;font-weight:700;color:#F8FAFC;margin:4px 0;line-height:1.3;">
-          ${projectFit(project)}
+          ${organizationBadge(project)}${projectFit(project)}
           <div class="px-summary">${escapeHtml(project.pitch)}</div>
         </div>
 
@@ -7409,6 +7652,7 @@
     let targetChatId = "";
     if (typeof startParam === "string") {
       startParam = startParam.trim();
+      if(/^px_[A-Za-z0-9_-]{24}$/.test(startParam))return openSharedProject(startParam);
       if (startParam === "shop" || startParam === "store") {
         clearStartParamFromUrl();
         setTimeout(() => openShopModal("catalog"), 150);
@@ -10056,6 +10300,10 @@
     const feedContainer = document.getElementById("projectsFeedList");
     if (!feedContainer) return;
     const reqSeq = ++projectsFeedRequestSeq;
+    document.getElementById('pxCollection').value=pxCollection;
+    document.getElementById('pxListBar').hidden=pxSaved;
+    document.getElementById('pxShareList').hidden=!pxCollection||!!pxSingle;
+    document.getElementById('projectsFeedView').classList.toggle('px-curated',!!pxCollection);
     document.getElementById('pxClearSaved')?.remove();
     if (pxSaved && pxIds().length) {
       const clear=document.createElement('button');
@@ -10064,6 +10312,7 @@
       clear.textContent=`Очистить избранное (${pxIds().length})`;
       clear.onclick=()=>{
         if(window.confirm('Удалить все закладки на этом устройстве, включая скрытые фильтрами?') && pxWrite('saved',[])) {
+          syncSavedAlerts();
           pxRefresh();
           loadProjectsFeed();
         }
@@ -10093,6 +10342,7 @@
         url += `&q=${encodeURIComponent(projectsSearchQuery.trim())}`;
       }
 
+      if(pxCollection)url='/api/webapp/projects/feed?catalog=true&'+(pxSingle?'shared='+encodeURIComponent(pxHandled):'collection='+encodeURIComponent(pxCollection));
       const current = () => reqSeq === projectsFeedRequestSeq;
       const res = await fetchFeedPage(url, current);
       if (reqSeq !== projectsFeedRequestSeq) return;
@@ -10113,6 +10363,7 @@
           </div>
         `;
         document.getElementById("resetProjectsFiltersBtn")?.addEventListener("click", () => {
+          if(pxCollection){pxCollection=pxSingle=pxOpening='';loadProjectsFeed();return;}
           pxOptions={};pxWrite('filters',{});pxRefresh();
           projectsActiveStage = "all";
           projectsActiveRole = "all";
@@ -10167,6 +10418,7 @@
         }
       }
       appendPage(res);
+      if(pxOpening && res.projects[0]?.id===pxOpening){pxOpening='';openProjectDetailsModal(res.projects[0]);}
     } catch (e) {
       if (reqSeq !== projectsFeedRequestSeq) return;
       console.error("[StudMatch] Projects feed error:", e);
@@ -10191,7 +10443,7 @@
     const warnings = Array.isArray(fit.warnings) ? fit.warnings : [];
     const lines = [...reasons.slice(0, expanded ? 8 : 2), ...warnings];
     return `<div class="project-fit" style="font-size:13px;line-height:1.4;margin:6px 0;overflow-wrap:anywhere">
-      <strong>Совместимость ${fit.score}/100</strong>
+      ${proj.promoted?'<strong>Продвигается</strong> · ':''}<strong>Совместимость ${fit.score}/100</strong>
       ${lines.map(line => `<div>${escapeHtml(String(line))}</div>`).join('')}
       ${expanded ? '<small>По проектной анкете и открытым позициям. Не вероятность приглашения.</small>' : ''}</div>`;
   }
@@ -10200,6 +10452,7 @@
     const card = document.createElement("div");
     card.className = "project-catalog-card";
     card.dataset.projectId = proj.id;
+    watchProject(card,proj,false);
 
     const stageMap = {
       idea: { label: "💡 Идея", cls: "stage-idea" },
@@ -10256,7 +10509,7 @@
         ${proj.conditions ? `<span class="project-conditions-badge">${escapeHtml(proj.conditions)}</span>` : ""}
       </div>
 
-      ${projectFit(proj)}
+      ${organizationBadge(proj)}${projectFit(proj)}
       ${pxFacts(proj)}
       <div class="project-catalog-card-pitch">
         ${escapeHtml(proj.pitch)}
@@ -10290,6 +10543,7 @@
     if(cover) cover.onerror=()=>cover.remove();
     const by=card.querySelector('.project-catalog-founder-name');
     if(founder.verified || proj.founder_verified) by.append(uiIcon('verified'));
+    if(founder.reputation?.text){const line=document.createElement('small');line.textContent=founder.reputation.text;card.querySelector('.project-catalog-card-footer').before(line);}
     if(proj.recent_founder) by.append(' · Недавно в сети');
     card.querySelector("[data-action='details']")?.addEventListener("click", () => {
       openProjectDetailsModal(proj);
@@ -10320,6 +10574,7 @@
   }
 
   function openProjectDetailsModal(proj) {
+    projectEvent(proj,'detail');
     const modal = document.getElementById("projectDetailsModal");
     if (!modal) return;
     triggerHaptic("medium");
@@ -10356,7 +10611,8 @@
     const pitchEl = document.getElementById("detailProjectPitch");
     if (pitchEl) {
       pitchEl.textContent = proj.pitch || "";
-      pitchEl.insertAdjacentHTML('beforeend', pxFacts(proj)+projectFit(proj, true));
+      pitchEl.insertAdjacentHTML('beforeend', organizationBadge(proj)+pxFacts(proj)+projectFit(proj, true));
+      if(founder.reputation?.text){const line=document.createElement('p');line.textContent='Основатель · '+founder.reputation.text;pitchEl.append(line);}
       pxButtons(pitchEl,proj);
     }
 
@@ -10553,13 +10809,19 @@
             ${(lifeOptions.get(proj.lifecycle) || []).map(action =>
               `<button class="btn-secondary-sm" data-life="${action}">${lifeActions[action]}</button>`).join('')}
           </div>
-          <div class="project-my-card-actions" style="flex-wrap:wrap"><button class="btn-secondary-sm" data-action="team">Команда</button>
+          <div class="project-my-card-actions" style="flex-wrap:wrap"><button class="btn-secondary-sm" data-action="link">Поделиться</button><button class="btn-secondary-sm" data-action="boost">Продвижение</button><button class="btn-secondary-sm" data-action="team">Команда</button><button class="btn-secondary-sm" data-action="stats">Статистика</button><button class="btn-secondary-sm" data-action="scout">Найти участников</button>
             <button class="btn-secondary-sm" data-action="edit">${uiIcon("edit").outerHTML} Изменить</button>
             <button class="btn-secondary-sm" data-action="candidates">${uiIcon("people").outerHTML} Отклики (${candCount})</button>
             <button class="btn-secondary-sm" style="color:#EF4444;" data-action="delete">${uiIcon("delete").outerHTML} Удалить</button>
           </div>
         `;
 
+        item.querySelector('[data-action=link]').onclick=()=>shareProjectLink(proj.id,proj.title);
+        item.querySelector('[data-action=boost]').onclick=()=>boostProject(proj);
+        const scoutBtn=item.querySelector('[data-action=scout]');
+        scoutBtn.hidden=!!proj.lifecycle&&proj.lifecycle!=='open';
+        scoutBtn.onclick=()=>scoutPanel(proj.id);
+        item.querySelector('[data-action=stats]').onclick=()=>founderStats(proj.id);
         item.querySelector('[data-action=team]').onclick=()=>showTeams(proj.id);
         item.querySelectorAll('[data-life]').forEach(btn => {
           btn.onclick = () => projectAction(proj, btn.dataset.life, item);
@@ -10642,6 +10904,130 @@
   function teamPortfolio(user) {
     return (user.career_projects || []).map(x=>`<p>${escapeHtml(x.title)} — ${escapeHtml(x.role || 'Участник')}</p>`).join('');
   }
+  function organizationBadge(p) {
+    if(!p.organization?.label)return '';
+    return `<div style="font-size:13px;font-weight:650;line-height:1.45;overflow-wrap:anywhere;padding:8px 10px;margin:6px 0;border-radius:12px;background:#27978722">${uiIcon('verified').outerHTML} ${escapeHtml(p.organization.label)}</div>`;
+  }
+  async function organizations() {
+    const modal=document.getElementById('founderCandidatesModal');
+    const box=document.createElement('section');
+    box.style.cssText='display:grid;grid-template-columns:minmax(0,1fr);gap:12px;padding:14px;overflow-wrap:anywhere;line-height:1.5';
+    document.getElementById('founderCandidatesList').replaceChildren(box);
+    document.getElementById('candidatesModalTitle').textContent='Компании и вузы';
+    modal.style.display='flex';modal.classList.add('active');box.textContent='Загрузка…';
+    const root='/api/webapp/project-organizations';
+    function el(parent,tag,text){const node=document.createElement(tag);node.textContent=text;parent.append(node);return node;}
+    function button(parent,text,action){const btn=el(parent,'button',text);btn.className='btn-secondary';btn.onclick=action;return btn;}
+    async function mutate(url,payload,hint){
+      if(box.inert)return;box.inert=true;hint.textContent='Сохранение…';
+      try {
+        const result=await apiFetch(root+url,{method:'POST',body:JSON.stringify(payload)});
+        if(result?.status!=='ok')throw Error(typeof result?.detail==='string'?result.detail:'');
+        draw(result);
+      }catch(err){hint.textContent=err.message||'Не удалось сохранить. Повторите попытку.';}
+      finally{box.inert=false;}
+    }
+    function draw(data){
+      box.replaceChildren();
+      for(const [code,label] of [['company','Корпоративные проекты'],['university','Университетские проекты']]){
+        button(box,label,()=>{modal.classList.remove('active');modal.style.display='none';pxSingle=pxOpening='';pxCollection=code;setProjectsSubnavView('feed');});
+      }
+      if(!data.roles.length){el(box,'p','Представляете компанию или вуз? Обратитесь в поддержку StudMatch для проверки полномочий. Принадлежность к вузу сама по себе не даёт права на публикацию от его имени.');return;}
+      el(box,'h3','Аналитика организаций');
+      el(box,'small','Показатели за период по действующим привязкам. События до одобрения не учитываются. Время московское.');
+      const publishers=[];
+      for(const role of data.roles){
+        const canPublish=role.role==='publisher';if(canPublish)publishers.push(role);
+        el(box,'strong',role.name+' · '+(canPublish?'Представитель':'Аналитик'));
+        const tabs=el(box,'div','');tabs.style.cssText='display:flex;gap:6px;flex-wrap:wrap';
+        const report=el(box,'div','');report.style.whiteSpace='pre-line';let seq=0;
+        for(const days of [7,14,30]){
+          const tab=button(tabs,days+' дней',async()=>{
+            const current=++seq;report.textContent='Загрузка…';
+            try {
+              const res=await apiFetch(`${root}/${role.id}/stats?days=${days}`);if(current!==seq)return;
+              if(res?.status!=='ok')throw Error();const x=res.stats;
+              report.textContent=`Проектов сейчас: ${x.projects} · завершено: ${x.completed}\nЗа ${x.days} дней · Просмотры: ${x.views} · зрители: ${x.unique}\nОтклики: ${x.applications} · приглашения: ${x.invited} · вступления: ${x.joined}`;
+            }catch{if(current===seq)report.textContent='Отчёт недоступен. Проверьте полномочия.';}
+          });tab.dataset.orgDays=days;tab.style.cssText='width:auto;min-height:44px;flex:1;padding:8px';
+        }
+      }
+      if(!publishers.length)return;
+      el(box,'h3','Привязка проектов');
+      el(box,'small','После проверки на карточке появится название организации, её представителям станет доступна сводная статистика. Редактирование проекта снимает привязку.');
+      if(!data.projects.length)el(box,'p','Создайте проект и откройте набор, чтобы подать заявку.');
+      for(const p of data.projects){
+        el(box,'strong',p.title);
+        const hint=el(box,'span','');hint.role='status';
+        if(p.request)hint.textContent=({pending:'На проверке',approved:'Подтверждено',rejected:'Отклонено'})[p.status]+' · '+p.name;
+        if(!p.request || p.status==='rejected'){
+          const pick=el(box,'select','');pick.className='form-input';pick.setAttribute('aria-label','Организация для '+p.title);
+          publishers.forEach(r=>pick.add(new Option((r.kind==='company'?'Компания':'Вуз')+' · '+r.name,r.id)));
+          button(box,'Подать на проверку',()=>mutate('/submit',{project_id:p.id,representative:pick.value},hint)).dataset.orgSubmit=p.id;
+        }else button(box,'Снять привязку',()=>{if(confirm('Убрать отметку организации и исключить проект из отчёта?'))mutate('/remove/'+p.request,{},hint);});
+      }
+    }
+    try{const data=await apiFetch(root);if(data?.status!=='ok')throw Error();draw(data);}
+    catch{box.textContent='Не удалось загрузить организации.';button(box,'Повторить',organizations);}
+  }
+  async function projectReputation() {
+    const modal=document.getElementById('founderCandidatesModal');
+    const box=document.createElement('section');
+    box.style.cssText='display:grid;grid-template-columns:minmax(0,1fr);gap:14px;padding:14px;overflow-wrap:anywhere;line-height:1.55';
+    document.getElementById('founderCandidatesList').replaceChildren(box);
+    document.getElementById('candidatesModalTitle').textContent='Репутация и достижения';
+    modal.style.display='flex';modal.classList.add('active');box.textContent='Загрузка…';
+    const url='/api/webapp/project-reputation';
+    function draw(data) {
+      box.innerHTML=`<strong></strong><small>Учитываются завершённые проекты, в команде которых вы остались. Оценки каждого коллеги усредняются до одного голоса.</small>
+        <p>Публикация открывает только сводку и достижения в команде и карточках ваших проектов. Тексты отзывов не публикуются.</p>
+        <button id="repToggle" class="btn-secondary"></button><span role="status"></span>
+        <button id="repTeams" class="btn-primary">Мои команды · Оставить отзыв</button><b>Последние отзывы</b>`;
+      box.querySelector('strong').textContent=data.text;
+      const btn=box.querySelector('#repToggle'),hint=box.querySelector('[role=status]');
+      hint.textContent='Ваших отзывов на проверке: '+data.pending;
+      btn.textContent=data.visible?'Скрыть репутацию':'Показывать репутацию';
+      btn.onclick=async()=>{
+        btn.disabled=true;
+        try {
+          const res=await apiFetch(url,{method:'POST',body:JSON.stringify({visible:!data.visible})});
+          if(res?.status!=='ok'||res.reputation.visible!==!data.visible)throw Error();
+          draw(res.reputation);
+        } catch {btn.disabled=false;hint.textContent='Изменение не подтверждено. Повторите попытку.';}
+      };
+      box.querySelector('#repTeams').onclick=()=>showTeams();
+      for(const row of data.feedback){const el=document.createElement('p');el.textContent=`${row.score}/5 · ${row.note||'Без комментария'}`;box.append(el);}
+      if(!data.feedback.length)box.append('Пока нет одобренных отзывов.');
+    }
+    try {const res=await apiFetch(url);if(res?.status!=='ok')throw Error();draw(res.reputation);}
+    catch {box.textContent='Репутация временно недоступна. Откройте раздел ещё раз.';}
+  }
+  function peerReview(box,row,member) {
+    const button=document.createElement('button');button.className='btn-secondary';button.dataset.peer=member.id;box.append(button);
+    const states={approved:'Одобрен',rejected:'Отклонён',pending:'На проверке'};
+    if(member.review_status){button.disabled=true;button.textContent=states[member.review_status];return;}
+    button.textContent='Оценить · '+member.name;
+    button.onclick=()=>{
+      if(box.querySelector('.peer-form'))return;
+      const form=document.createElement('form');form.className='peer-form';form.style.cssText='display:grid;gap:10px;grid-template-columns:minmax(0,1fr)';
+      form.innerHTML=`<strong></strong><select class="form-input" id="peerScore" required aria-label="Оценка"><option value="">Выберите оценку</option>${[5,4,3,2,1].map(n=>`<option value="${n}">${n} из 5</option>`).join('')}</select>
+        <textarea id="peerText" class="form-input" aria-label="Комментарий" maxlength="400" placeholder="Как работалось вместе? Необязательно"></textarea>
+        <small>Один отзыв на участника в каждом завершённом проекте. После проверки текст увидит получатель. Не указывайте личные данные.</small>
+        <button class="btn-primary" id="peerSend">Отправить на проверку</button><button type="button" class="btn-secondary">Отмена</button><span role="status"></span>`;
+      form.querySelector('strong').textContent=member.name+' · '+row.title;
+      button.hidden=true;button.after(form);
+      form.querySelector('[type=button]').onclick=()=>{form.remove();button.hidden=false;};
+      form.onsubmit=async e=>{
+        e.preventDefault();if(form.inert)return;form.inert=true;
+        const body={target:member.id,score:Number(form.querySelector('select').value),note:form.querySelector('textarea').value.trim()};
+        try {
+          const res=await apiFetch(`/api/webapp/projects/${row.project_id}/reviews`,{method:'POST',body:JSON.stringify(body)});
+          if(res?.status!=='ok')throw Error(typeof res?.detail==='string'?res.detail:'');
+          form.remove();button.textContent=states.pending;button.hidden=false;button.disabled=true;
+        } catch(err){form.inert=false;form.querySelector('span').textContent=err.message||'Отправка не подтверждена. Попробуйте ещё раз.';}
+      };
+    };
+  }
   async function showTeams(id=null) {
     const modal=document.getElementById('founderCandidatesModal');
     const panel=document.createElement('div');panel.className='application-stack';
@@ -10676,6 +11062,8 @@
           if(m.avatar_url && safeUrl(m.avatar_url,true)){const img=el('img','');img.src=m.avatar_url;img.width=40;img.height=40;img.alt='';}
           el('strong',m.name);const lead=String(m.id)===String(row.owner_id);
           el('span',[lead?'Основатель':m.cofounder?'Сооснователь':'Участник',m.role].filter(Boolean).join(' · '));
+          if(m.reputation?.text)el('small',m.reputation.text);
+          if(done&&String(m.id)!==String(state.currentUser?.id))peerReview(box,row,m);
           if(owner&&!lead&&!done){
             const target=m.id, role=field('role',m.role);
             btn('role','Сохранить роль',()=>({target,role:role.value.trim()}));

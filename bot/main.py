@@ -193,9 +193,10 @@ async def main() -> None:
     _spawn(run_startup_update_broadcast(primary_bot))
 
     # Запускаем фоновый планировщик отложенных рассылок (каждые 30 сек)
-    from bot.services.scheduler import broadcast_scheduler_loop, streak_reminders_loop
+    from bot.services.scheduler import broadcast_scheduler_loop, streak_reminders_loop, project_alert_loop
     _spawn(broadcast_scheduler_loop(primary_bot))
     _spawn(streak_reminders_loop(primary_bot))
+    _spawn(project_alert_loop())
 
     # Запускаем фоновый мониторинг здоровья системы (раз в час)
     from bot.services.health_checker import hourly_health_monitor

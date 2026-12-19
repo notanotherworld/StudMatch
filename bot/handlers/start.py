@@ -132,6 +132,17 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext,
         return
     await state.clear()
 
+    if command.args and command.args.startswith('px_'):
+        from database.project_links import visit
+        target = await visit(db, user.id, command.args)
+        if user.consent_given:
+            if target:
+                from bot.handlers.applications import show_collection
+                return await show_collection(message, db, user.id, target)
+            return await message.answer('Ссылка недоступна или набор завершён. Открыть /collections')
+        if target:
+            await state.update_data(project_link=command.args)
+
     # Обработка реферальной ссылки (start=ref_123456)
     if command.args and command.args.startswith("ref_") and not user.referrer_id:
         try:
@@ -195,7 +206,7 @@ async def consent_accepted(callback: CallbackQuery, state: FSMContext, user: Use
     fsm_data = await state.get_data()
     pending_hr_token = fsm_data.get("pending_hr_token")
 
-    await set_user_consent(db, user.id)
+    await set_user_consent(db, user.id, auto_commit=False)
     user.consent_given = True
 
     # Атомарный захват флага referral_rewarded для исключения дублирования суперлайков при гонке
@@ -209,19 +220,22 @@ async def consent_accepted(callback: CallbackQuery, state: FSMContext, user: Use
         claimed_referrer_id = claim_res.scalar_one_or_none()
         if claimed_referrer_id:
             await add_superlikes(db, claimed_referrer_id, 3, auto_commit=False)
-            await db.commit()
             user.referral_rewarded = True
             from bot.services.economy_service import reward_referral
-            await reward_referral(db, claimed_referrer_id, user.id)
-            try:
-                await callback.bot.send_message(
-                    claimed_referrer_id,
-                    "🎉 <b>Твой друг зарегистрировался в StudMatch!</b>\n\n"
-                    "Тебе начислено: <b>+50 🎓 Зачётов</b> и <b>+3 ⭐️ Суперлайка</b> за приглашение!",
-                    parse_mode="HTML",
-                )
-            except Exception:
-                pass
+            await reward_referral(db, claimed_referrer_id, user.id, auto_commit=False)
+    else:
+        claimed_referrer_id = None
+    await db.commit()
+    if claimed_referrer_id:
+        try:
+            await callback.bot.send_message(
+                claimed_referrer_id,
+                "🎉 <b>Твой друг зарегистрировался в StudMatch!</b>\n\n"
+                "Тебе начислено: <b>+50 🎓 Зачётов</b> и <b>+3 ⭐️ Суперлайка</b> за приглашение!",
+                parse_mode="HTML",
+            )
+        except Exception:
+            pass
 
     await state.clear()
     try:
@@ -229,6 +243,15 @@ async def consent_accepted(callback: CallbackQuery, state: FSMContext, user: Use
     except Exception:
         pass
     await callback.answer("✅ Соглашение принято!")
+
+    if fsm_data.get('project_link'):
+        from database.project_links import resolve
+        from bot.handlers.applications import show_collection
+        link = await resolve(db, fsm_data['project_link'])
+        if link:
+            await show_collection(callback.message, db, user.id, link.target)
+        else:
+            await callback.message.answer('Ссылка недоступна или набор завершён. Открыть /collections')
 
     if pending_hr_token:
         linked = await _process_hr_invite_link(callback.message, user, db, str(pending_hr_token))

@@ -17222,3 +17222,12 @@ select:has(> option[data-symbol="views"]:checked) { --campus-choice: url("/stati
 [data-theme="dark"] #projectsFeedView :is(.project-stage-chip,.project-role-chip):not(.active) {background:#292939;color:#e3e3ed;border-color:#44445b}
 [data-theme="dark"] #projectsFeedList .project-catalog-card {border-color:#39394c}
 [data-theme="dark"] #projectsFeedView .projects-search-input::placeholder {color:#b4b6c8}
+
+#pxListBar { display:flex; gap:8px; align-items:center; margin:10px 0; }
+#pxListBar[hidden],#pxShareList[hidden],#projectsFeedView.px-curated :is(.projects-search-bar,.px-tools,.projects-stages-bar,.projects-roles-bar,.projects-composer-card) { display:none!important; }
+#pxListBar select,#pxShareUrl { min-width:0; flex:1; border:1px solid #8787ab66; background:var(--bg-card,#fff); color:var(--text-main,#202034); padding:10px; border-radius:12px; min-height:44px; font:inherit; font-size:14px; }
+#pxShareList { min-height:44px; }
+#pxShareDialog { background:var(--bg-card,#fff); color:var(--text-main,#202034); width:min(88vw,400px); padding:20px; border:none; border-radius:20px; box-sizing:border-box; }
+#pxShareDialog::backdrop { background:#11152b99; }
+#pxShareDialog[open] { display:grid; gap:12px; grid-template-columns:minmax(0,1fr); overflow-wrap:anywhere; }
+#pxShareDialog button { min-height:44px; }

@@ -105,13 +105,14 @@ async def get_or_create_user(
     return user
 
 
-async def set_user_consent(db: AsyncSession, user_id: int) -> None:
+async def set_user_consent(db: AsyncSession, user_id: int, *, auto_commit: bool = True) -> None:
     await db.execute(
         update(User)
         .where(User.id == user_id)
         .values(consent_given=True, consent_at=datetime.now(timezone.utc))
     )
-    await db.commit()
+    if auto_commit:
+        await db.commit()
 
 
 async def set_user_mode(db: AsyncSession, user_id: int, mode: ModeEnum) -> None:
@@ -2025,6 +2026,8 @@ async def update_project(
     if project.user_id != user_id or life.state(project)=='blocked':
         return None
     publication=kwargs.pop('publication',None)
+    from .project_organizations import detach
+    await detach(db,project_id)
     old=project.details or {}
     for k, v in kwargs.items():
         if hasattr(project, k):
@@ -2129,6 +2132,9 @@ async def get_projects_feed(
         stmt = stmt.where(select(1).where(free,value.icontains(role.strip(), autoescape=True)).correlate(Project).exists())
     from .project_rank import rank
     options = catalog_options or {}
+    if options.get("organization"):
+        from .project_organizations import project_ids
+        stmt = stmt.where(Project.id.in_(project_ids(options["organization"])))
     if 'ids' in options:
         stmt=stmt.where(Project.id.in_(options['ids']))
     if options.get('verified'):

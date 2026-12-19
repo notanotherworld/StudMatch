@@ -656,14 +656,14 @@ ALEMBIC_SYNC_STATEMENT = """
     BEGIN
         IF EXISTS (SELECT FROM information_schema.tables WHERE table_name = 'alembic_version') THEN
             ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(128);
-            IF NOT EXISTS (SELECT 1 FROM alembic_version WHERE version_num = '044_project_applications') THEN
+            IF NOT EXISTS (SELECT 1 FROM alembic_version WHERE version_num = '051_project_orgs') THEN
                 INSERT INTO first_matches (user_id, mode, matched_at) SELECT uid, kind, MIN(stamp) FROM (SELECT user1_id AS uid, CAST(mode AS VARCHAR) AS kind, created_at AS stamp FROM matches WHERE project_id IS NULL UNION ALL SELECT user2_id, CAST(mode AS VARCHAR), created_at FROM matches WHERE project_id IS NULL) AS pairs WHERE kind IN ('dating','career') GROUP BY uid, kind ON CONFLICT (user_id, mode) DO UPDATE SET matched_at = excluded.matched_at WHERE excluded.matched_at < first_matches.matched_at;
-                UPDATE alembic_version SET version_num = '044_project_applications';
+                UPDATE alembic_version SET version_num = '051_project_orgs';
             END IF;
         ELSE
             CREATE TABLE alembic_version (version_num VARCHAR(128) NOT NULL, CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num));
             INSERT INTO first_matches (user_id, mode, matched_at) SELECT uid, kind, MIN(stamp) FROM (SELECT user1_id AS uid, CAST(mode AS VARCHAR) AS kind, created_at AS stamp FROM matches WHERE project_id IS NULL UNION ALL SELECT user2_id, CAST(mode AS VARCHAR), created_at FROM matches WHERE project_id IS NULL) AS pairs WHERE kind IN ('dating','career') GROUP BY uid, kind ON CONFLICT (user_id, mode) DO UPDATE SET matched_at = excluded.matched_at WHERE excluded.matched_at < first_matches.matched_at;
-            INSERT INTO alembic_version (version_num) VALUES ('044_project_applications');
+            INSERT INTO alembic_version (version_num) VALUES ('051_project_orgs');
         END IF;
     END $$;
 """
@@ -869,8 +869,8 @@ async def ensure_database_schema(engine: AsyncEngine) -> None:
     # Новые поля обязательны для ORM даже при сбое одной из старых миграций.
     async with engine.begin() as conn:
         await conn.run_sync(upgrade_campuses)
-        from database.models import ProjectApplication, ProjectApplicationHistory
-        for table in (ProjectApplication.__table__, ProjectApplicationHistory.__table__):
+        from database.models import ProjectApplication, ProjectApplicationHistory, ProjectExposure, ScoutConsent, ScoutInvite, ProjectNoticeSettings, ProjectNotice, ProjectBoost, ProjectLink, ProjectReview, ProjectReputationOptIn, ProjectRepresentative, ProjectAffiliation
+        for table in (ProjectApplication.__table__, ProjectApplicationHistory.__table__, ProjectExposure.__table__, ScoutConsent.__table__, ScoutInvite.__table__, ProjectNoticeSettings.__table__, ProjectNotice.__table__, ProjectBoost.__table__, ProjectLink.__table__, ProjectReview.__table__, ProjectReputationOptIn.__table__, ProjectRepresentative.__table__, ProjectAffiliation.__table__):
             await conn.run_sync(table.create, checkfirst=True)
     if failed_count == 0:
         try:

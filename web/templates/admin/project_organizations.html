@@ -1,0 +1,29 @@
+{% extends "admin/base.html" %}
+{% block title %}Организации · StudMatch{% endblock %}
+{% block extra_head %}<style>.orgbox .card{padding:18px;margin:12px 0;overflow-wrap:anywhere}.orgbox form{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.orgbox :is(select,input){max-width:100%;min-width:0;padding:10px;border-radius:8px}</style>{% endblock %}
+{% block content %}
+<section class="orgbox">
+{% set root='/admin/projects/organizations' %}
+{% macro csrf() %}<input type="hidden" name="csrf_token" value="{{csrf_token}}">{% endmacro %}
+<a href="/admin/projects">← Проекты</a><h1>Организации и представители</h1>
+{% if request.query_params.get('error') %}<p role="alert">{{request.query_params.get('error')}}</p>{% elif request.query_params.get('saved') %}<p role="status">Сохранено</p>{% endif %}
+{% if stats %}<article class="card"><h2>{{stats.name}} · {{stats.days}} дней</h2>
+{% for n in [7,14,30] %}<a class="btn" href="?key={{key}}&days={{n}}">{{n}} дней</a>{% endfor %}
+<p>Сейчас проектов: {{stats.projects}} · Завершено: {{stats.completed}}</p>
+<p>За период после подтверждения: просмотры Mini App {{stats.views}} · зрители {{stats.unique}} · отклики {{stats.applications}} · приглашения {{stats.invited}} · вступления {{stats.joined}}</p></article>{% elif key %}<p>Отчёт недоступен</p>{% endif %}
+<h2>Привязки проектов</h2>
+{% for rep,name,link,p in rows %}<article class="card"><strong>{{name}} · #{{rep.user_id}} · {{p.title}}</strong><p>{{p.pitch}}</p><details><summary>Описание проекта</summary><p>{{p.description}}</p><p>{{p.demo_url or ''}}</p></details>
+<form method="post" action="{{root}}/decision/{{link.id}}">{{csrf()}}
+{% if link.status=='pending' %}На проверке <button class="btn" name="action" value="approve">Подтвердить</button><button class="btn" name="action" value="reject">Отклонить</button>
+{% else %}{{'Подтверждена' if link.status=='approved' else 'Отклонена'}} <button class="btn" name="action" value="remove">Снять привязку</button>{% endif %}</form></article>{% else %}<p>Заявок нет</p>{% endfor %}
+{% if page>1 %}<a class="btn" href="?page={{page-1}}&reps={{reps}}">Назад</a>{% endif %}
+{% if more %}<a class="btn" href="?page={{page+1}}&reps={{reps}}">Следующие проекты</a>{% endif %}
+<h2>Выдать полномочия</h2><p>Проверьте полномочия через официальный контакт организации. Представитель подаёт свои проекты на проверку. Аналитику доступны только сводные показатели. Доступ к анкетам не предоставляется.</p>
+{% for kind,title,items in groups %}<form class="card" method="post" action="{{root}}/grant">{{csrf()}}<input type="hidden" name="kind" value="{{kind}}"><strong>{{title}}</strong>
+<select name="org_id" required aria-label="{{title}}"><option value="">Выберите организацию</option>{% for id,name in items %}<option value="{{id}}">{{name}} · #{{id}}</option>{% endfor %}</select>
+<input required name="user_id" placeholder="Telegram ID" inputmode="numeric" pattern="[0-9]+"><select name="role" aria-label="Роль"><option value="analyst">Аналитик</option><option value="publisher">Представитель</option></select><button class="btn">Выдать</button></form>{% endfor %}
+<h2>Представители</h2><p>Отзыв полномочий снимает все привязки представителя. Сами проекты сохраняются.</p>
+{% for rep,name in roles %}<form method="post" class="card" action="{{root}}/revoke/{{rep.id}}">{{csrf()}} {{name}} · #{{rep.user_id}} · {{'Представитель' if rep.role=='publisher' else 'Аналитик'}} <a class="btn" href="?key={{rep.id}}">Отчёт</a><label><input required type="checkbox"> Подтверждаю отзыв</label><button class="btn">Отозвать</button></form>{% endfor %}
+{% if reps>1 %}<a class="btn" href="?reps={{reps-1}}&page={{page}}">Назад</a>{% endif %}
+{% if more_reps %}<a class="btn" href="?reps={{reps+1}}&page={{page}}">Следующие представители</a>{% endif %}
+</section>{% endblock %}

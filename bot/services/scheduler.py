@@ -293,19 +293,15 @@ async def streak_reminders_loop(bot: Bot) -> None:
             today_str = today_date.isoformat()
             if now_msk.hour == 12 and not await _has_daily_job_run('project_freshness',today_str):
                 from database.project_lifecycle import sweep
-                from bot.utils.multi_bot import send_message_to_user
-                import html as project_html
                 async with AsyncSessionLocal() as db:
-                    notices = await sweep(db)
+                    from database.founder_stats import prune
+                    await prune(db)
+                    await sweep(db)
+                    from database.models import ProjectNotice
+                    from sqlalchemy import delete
+                    await db.execute(delete(ProjectNotice).where(ProjectNotice.created < now_utc - timedelta(days=35)))
+                    await db.commit()
                     await _mark_daily_job_run('project_freshness',today_str)
-                    for owner,title,level,pid in notices:
-                        label = {1:'Набор всё ещё открыт?',2:'Подтвердите актуальность набора',3:'Набор приостановлен из-за неактивности'}[level]
-                        markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Подтвердить актуальность',callback_data=f'fresh:{pid.hex}')]])
-                        try:
-                            await send_message_to_user(owner,f'{project_html.escape(title)} — {label}',db=db,default_bot=bot,reply_markup=markup)
-                        except Exception as exc:
-                            logger.warning('Project reminder: %s',type(exc).__name__)
-                        await asyncio.sleep(0.08)
 
             # 1. 18:00 МСК - Мягкое напоминание (сессия БД закрывается ДО отправки в Telegram)
             if now_msk.hour == 18 and not await _has_daily_job_run("streak_1800", today_str):
@@ -460,4 +456,24 @@ async def streak_reminders_loop(bot: Bot) -> None:
         except Exception as e:
             logger.error(f"Ошибка в цикле streak_reminders_loop: {e}", exc_info=True)
 
+        await asyncio.sleep(60)
+
+
+async def project_alert_loop():
+    from database import project_notices as notices
+    while True:
+        try:
+            for find, work in ((notices.pending, notices.flush), (notices.subscribers, notices.collect)):
+                async with AsyncSessionLocal() as db:
+                    users = await find(db)
+                for uid in users:
+                    try:
+                        await yield_to_users()
+                        async with AsyncSessionLocal() as db:
+                            await work(db,uid)
+                    except Exception as exc:
+                        logger.warning('Project alert work failed: %s',type(exc).__name__)
+                    await asyncio.sleep(.08)
+        except Exception as exc:
+            logger.warning('Project alert queue: %s',type(exc).__name__)
         await asyncio.sleep(60)

@@ -7,7 +7,7 @@ from sqlalchemy import event, inspect
 from typing import Optional, List
 
 from sqlalchemy import (
-    BigInteger, Boolean, DateTime, Enum, Float, ForeignKey,
+    BigInteger, Boolean, CheckConstraint, DateTime, Enum, Float, ForeignKey,
     Integer, Numeric, String, Text, ARRAY, JSON, func, UniqueConstraint, Index, text,
 )
 from sqlalchemy.dialects.postgresql import UUID
@@ -1412,3 +1412,117 @@ class StudentProof(Base):
     ext: Mapped[str] = mapped_column(String(4))
     content: Mapped[bytes] = mapped_column(deferred=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ProjectExposure(Base):
+    __tablename__ = 'project_exposures'
+    __table_args__ = (Index('ix_project_sent', 'project_id', 'sent_at'),)
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('projects.id', ondelete='CASCADE'))
+    viewer: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'))
+    source: Mapped[str] = mapped_column(String(12))
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    viewed: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    opened: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    saved: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
+class ScoutConsent(Base):
+    __tablename__ = 'scout_consent'
+    user_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    token: Mapped[Optional[str]] = mapped_column(String(24), unique=True)
+
+
+class ScoutInvite(Base):
+    __tablename__ = 'scout_invites'
+    __table_args__ = (Index('ix_scout_owner_time', 'owner', 'created_at'), Index('ix_scout_target', 'candidate', 'status'))
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    owner: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'))
+    candidate: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'))
+    project_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey('projects.id', ondelete='SET NULL'))
+    role: Mapped[str] = mapped_column(String(100))
+    status: Mapped[str] = mapped_column(String(16))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ProjectNoticeSettings(Base):
+    __tablename__ = 'project_notice_settings'
+    user_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    options: Mapped[dict] = mapped_column(JSON, default=dict)
+    last_sent: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    checked: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    next_due: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class ProjectNotice(Base):
+    __tablename__ = 'project_notices'
+    __table_args__ = (Index('ix_pn_pending','user_id','handled','created'),)
+    user_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    event: Mapped[str] = mapped_column(String(150), primary_key=True)
+    project_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey('projects.id', ondelete='CASCADE'))
+    kind: Mapped[str] = mapped_column(String(28))
+    payload: Mapped[dict] = mapped_column(JSON)
+    created: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    handled: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class ProjectBoost(Base):
+    __tablename__ = 'project_boosts'
+    user_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    request_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    project_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    plan: Mapped[str] = mapped_column(String(12))
+    started: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    cost: Mapped[int] = mapped_column(Integer)
+
+
+class ProjectLink(Base):
+    __tablename__ = 'project_links'
+    __table_args__ = (UniqueConstraint('sender', 'target', name='uq_project_link_sender_target'),)
+    token: Mapped[str] = mapped_column(String(32), primary_key=True)
+    sender: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'))
+    target: Mapped[str] = mapped_column(String(36))
+
+
+class ProjectReputationOptIn(Base):
+    __tablename__ = 'project_reputation_optin'
+    user_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+
+
+class ProjectReview(Base):
+    __tablename__ = 'project_reviews'
+    __table_args__ = (UniqueConstraint('project_id', 'author', 'recipient', name='uq_project_peer_review'),
+                      Index('ix_review_recipient', 'recipient', 'status'), Index('ix_review_queue', 'status', 'created'))
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('projects.id', ondelete='CASCADE'))
+    author: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'))
+    recipient: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'))
+    score: Mapped[int] = mapped_column(Integer)
+    note: Mapped[str] = mapped_column(String(400))
+    status: Mapped[str] = mapped_column(String(12), default='pending')
+    created: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ProjectRepresentative(Base):
+    __tablename__ = 'project_representatives'
+    __table_args__ = (
+        UniqueConstraint('user_id', 'employer_id', name='uq_project_company_rep'),
+        UniqueConstraint('user_id', 'university_id', name='uq_project_uni_rep'),
+        CheckConstraint('(employer_id IS NULL) <> (university_id IS NULL)', name='ck_project_rep_org'),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'))
+    employer_id: Mapped[Optional[int]] = mapped_column(ForeignKey('employers.id', ondelete='CASCADE'), index=True)
+    university_id: Mapped[Optional[int]] = mapped_column(ForeignKey('universities.id', ondelete='CASCADE'), index=True)
+    role: Mapped[str] = mapped_column(String(12))
+
+
+class ProjectAffiliation(Base):
+    __tablename__ = 'project_affiliations'
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('projects.id', ondelete='CASCADE'), unique=True)
+    representative_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('project_representatives.id', ondelete='CASCADE'), index=True)
+    status: Mapped[str] = mapped_column(String(12), default='pending')
+    approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))

@@ -46,15 +46,10 @@ async def card(db, row, founder):
 
 
 async def notify(db, row, uid):
-    from bot.utils.multi_bot import send_message_to_user
-    if not row.get('changed'):
-        return
-    target = row['owner_id'] if uid == row['candidate_id'] else row['candidate_id']
-    label = 'Новый отклик' if row['status'] == 'pending' else LABEL[row['status']]
-    try:
-        await send_message_to_user(target, f"{label}: <b>{esc(row['title'])}</b> · {esc(row['role'])}\n/applications", db=db)
-    except Exception as exc:
-        logging.warning('Project notification: %s', type(exc).__name__)
+    if row.get('changed'):
+        from database.project_notices import flush
+        target = row['owner_id'] if uid == row['candidate_id'] else row['candidate_id']
+        await flush(db,target)
 
 
 async def editor(msg, data):
@@ -277,6 +272,13 @@ async def team_panel(message, team, uid, page=0):
     for m in members[page:page + 10]:
         badge = ' · владелец' if m['id'] == team['owner_id'] else ' · сооснователь' if m['cofounder'] else ''
         lines.append(f"{esc(m['name'], 60)} — {esc(m['role'], 60)}{badge}")
+        if m.get('reputation'):
+            lines.append(esc(m['reputation']['text'], 145))
+        if team['lifecycle']=='completed' and m['id']!=uid:
+            if m.get('review_status'):
+                lines.append('Ваш отзыв: '+{'approved':'одобрен','pending':'на проверке','rejected':'отклонён'}[m['review_status']])
+            else:
+                kb.button(text='Оценить · '+m['name'][:42], callback_data=f"pr:{key}:{m['id']}")
         if active and owner and m['id'] != uid:
             kb.button(text=f"Настроить · {str(m['name'])[:45]}", callback_data=f"tm:member:{key}:{m['id']}")
     if page:
@@ -406,3 +408,414 @@ async def team_action(callback, db, user, state):
         await callback.message.answer(prompt, parse_mode='HTML', reply_markup=kb.adjust(1).as_markup())
     except ValueError as exc:
         await callback.answer(str(exc)[:180] or 'Команда недоступна', show_alert=True)
+
+
+@router.callback_query(F.data.regexp(r'^pstats:(7|14|30):[0-9a-f]{32}$'))
+async def project_stats(callback, db, user):
+    from database.founder_stats import stats
+    _, period, key = callback.data.split(':')
+    try:
+        data = await stats(db, user.id, uuid.UUID(key), int(period))
+    except PermissionError:
+        return await callback.answer('Только для основателя', show_alert=True)
+    await callback.answer()
+    kb = InlineKeyboardBuilder()
+    for days in (7, 14, 30):
+        kb.button(text=f'{days} дней', callback_data=f'pstats:{days}:{key}')
+    lines = [f"{esc(data['title'])} · {period} дней, МСК", 'Mini App',
+             f"Выдачи: {data['deliveries']} · Просмотры: {data['views']}",
+             f"Из них по продвижению: {data.get('sources', {}).get('boost', 0)}",
+             f"По ссылкам: {data.get('sources', {}).get('shared', 0)} · Из подборок: {data.get('sources', {}).get('collection', 0)}",
+             f"Уникальные зрители: {data['unique']}",
+             f"Открытия: {data['details']} · Добавления в избранное: {data['saves']}",
+             'Все каналы', f"Отклики: {data['applications']} · Приглашения: {data['invited']} · Вступления: {data['joined']}"]
+    if data['unique']:
+        lines.append(f"Зрители, подавшие заявку после просмотра: {100*data['converted']/data['unique']:.1f}%")
+    lines.extend(f'{esc(k)}: {v}' for k,v in data['roles'].items())
+    await callback.message.answer('\n'.join(lines), parse_mode='HTML', reply_markup=kb.as_markup())
+
+
+@router.message(Command('scout'))
+async def scout_home(message, db, user):
+    from database import scouting as s
+    data = await s.inbox(db, user.id)
+    kb = InlineKeyboardBuilder()
+    enabled = data['enabled']
+    kb.button(text='Отключить поиск' if enabled else 'Включить поиск',
+              callback_data='sc:off' if enabled else 'sc:on')
+    await message.answer(s.CONSENT, reply_markup=kb.as_markup())
+    for item in data['inbox'][:5]:
+        kb = InlineKeyboardBuilder()
+        for action,label in [('join','Вступить в команду'), ('decline','Отказаться'),
+                             ('block','Блокировать приглашения основателя'), ('report','Спам · пожаловаться и блокировать')]:
+            kb.button(text=label, callback_data=f"sc:{action}:{item['id']}")
+        kb.adjust(1)
+        await message.answer(f"<b>{esc(item['title'])}</b> · {esc(item['role'])}\n{esc(item['pitch'])}\nДо {item['expires']} UTC. Место не резервируется.",
+                             parse_mode='HTML', reply_markup=kb.as_markup())
+    if len(data['inbox']) > 5:
+        await message.answer('Показаны 5 последних предложений. После ответа откройте /scout снова.')
+
+
+def _scout_tag(role):
+    import hashlib
+    return hashlib.sha256(role.encode()).hexdigest()[:8]
+
+
+@router.callback_query(F.data.startswith('sc:'))
+async def scout_click(callback, db, user):
+    from database import scouting as s, project_lifecycle as life
+    from database.models import Project
+    _, action, *args = callback.data.split(':')
+    msg = callback.message
+    try:
+        if action in ('home','on','off'):
+            if action != 'home':
+                await s.toggle(db,user.id,action=='on')
+            await callback.answer()
+            return await scout_home(msg,db,user)
+        if action in ('join','decline','block','report'):
+            await s.answer(db,user.id,args[0],action)
+            return await callback.answer('Вы в команде' if action=='join' else 'Предложение закрыто', show_alert=True)
+        pid=uuid.UUID(args[0]);p=await db.get(Project,pid)
+        if not p or p.user_id!=user.id:
+            raise PermissionError
+        roles=life.roles(p)
+        if action=='find':
+            await s.check(db,p,user.id)
+            kb=InlineKeyboardBuilder()
+            for role in roles:
+                kb.button(text=role[:60],callback_data=f'sc:list:{pid.hex}:{_scout_tag(role)}:0')
+            kb.adjust(2)
+            await callback.answer()
+            return await msg.answer('Выберите роль · до 10 приглашений за сутки' if roles else 'Нет открытых ролей', reply_markup=kb.as_markup())
+        role=next((v for v in roles if _scout_tag(v)==args[1]),None)
+        if not role:raise ValueError('Роль недоступна')
+        if action in ('i','s'):
+            target=await s.send(db,user.id,pid,args[2],role,'invite' if action=='i' else 'skip')
+            await callback.answer('Приглашение создано' if target else 'Пропущено на 30 дней')
+            if target:
+                from database.project_notices import flush
+                try:
+                    await flush(db,target)
+                except Exception:
+                    logging.warning('Scout notification not confirmed')
+            offset=0
+        elif action=='list':
+            offset=int(args[2]);await callback.answer()
+        else:raise ValueError('Неизвестная команда')
+        result=await s.search(db,user.id,pid,role,offset)
+        if not result['people']:return await msg.answer('Нет подходящих участников')
+        row=result['people'][0];kb=InlineKeyboardBuilder()
+        for code,label in [('i','Пригласить'),('s','Пропустить')]:
+            kb.button(text=label,callback_data=f"sc:{code}:{pid.hex}:{_scout_tag(role)}:{row['key']}")
+        if len(result['people'])>1:
+            kb.button(text='Далее',callback_data=f'sc:list:{pid.hex}:{_scout_tag(role)}:{offset+1}')
+        kb.adjust(2,1)
+        await msg.answer(f"{esc(p.title)} · {esc(role)}\nСовместимость {row['score']}%\n"+' · '.join(row['reasons']),parse_mode='HTML',reply_markup=kb.as_markup())
+    except (ValueError,PermissionError,IndexError) as exc:
+        await db.rollback()
+        await msg.answer(esc(str(exc) or 'Предложение недоступно'),parse_mode='HTML')
+
+
+@router.message(Command('projectalerts'))
+async def alert_menu(message, db, user):
+    from database import project_notices as n
+    opts = await n.settings(db,user.id)
+    kb = InlineKeyboardBuilder()
+    for key,label in n.MODES.items():
+        kb.button(text=('✓ ' if opts['mode']==key else '')+label,callback_data='pa:mode:'+key)
+    for key,label in [('recommend','Подходящие проекты'),('weekly','Сводка основателя')]:
+        kb.button(text=('✓ ' if opts[key] else '○ ')+label,callback_data=f'pa:{key}:{int(not opts[key])}')
+    for start,end in [(23,9),(22,8),(0,0)]:
+        kb.button(text=f'{start}:00–{end}:00' if start!=end else 'Без тишины',callback_data=f'pa:quiet:{start}:{end}')
+    kb.adjust(2,2,1,1,2,1)
+    quiet='нет' if opts['start']==opts['end'] else f"{opts['start']}:00–{opts['end']}:00"
+    await message.answer(f"Уведомления проектов · МСК\nТихие часы: {quiet}\nПодборки в 18:00. Сводка основателя — раз в неделю. Избранное и точное время тишины настраиваются в Mini App.",reply_markup=kb.as_markup())
+
+
+@router.callback_query(F.data.startswith('pa:'))
+async def alert_change(callback, db, user):
+    from database import project_notices as n
+    _,key,*args=callback.data.split(':')
+    try:
+        if key=='mode':await n.configure(db,user.id,mode=args[0])
+        elif key=='quiet':await n.configure(db,user.id,start=int(args[0]),end=int(args[1]))
+        elif key in ('recommend','weekly'):await n.configure(db,user.id,**{key:args[0]=='1'})
+    except (ValueError,IndexError):
+        await db.rollback()
+        return await callback.answer('Обновите меню')
+    await callback.answer()
+    await alert_menu(callback.message,db,user)
+
+
+@router.callback_query(F.data.startswith('pb:'))
+async def boost_menu(callback, db, user):
+    from database import project_boost as promo
+    from database.models import Project
+    import secrets
+    _, raw, *args = callback.data.split(':')
+    kb = InlineKeyboardBuilder()
+    try:
+        pid = uuid.UUID(raw)
+        if len(args) == 2:
+            await promo.buy(db, user.id, pid, args[0], uuid.UUID(int=int(args[1], 16)))
+        data = await promo.options(db, user.id, pid)
+        title = html.escape((await db.get(Project, pid)).title[:100])
+        text = f'<b>Продвижение · {title}</b>\n' + data['text']
+        if len(args) == 1:
+            plan = args[0]
+            if plan not in data['plans']:
+                raise ValueError('Обновите меню')
+            text += '\n\nПодтвердите: ' + data['plans'][plan]
+            kb.button(text='Подтвердить', callback_data=f'pb:{pid.hex}:{plan}:{secrets.token_hex(10)}')
+            kb.button(text='Отмена', callback_data=f'pb:{pid.hex}')
+        else:
+            for plan, label in data['plans'].items():
+                kb.button(text=label, callback_data=f'pb:{pid.hex}:{plan}')
+    except ValueError as exc:
+        await db.rollback()
+        return await callback.answer(str(exc)[:180], show_alert=True)
+    kb.adjust(1)
+    await callback.answer()
+    await callback.message.answer(text, reply_markup=kb.as_markup() if list(kb.buttons) else None)
+
+
+async def show_collection(message, db, uid, target='menu', offset=0):
+    from database.project_links import LISTS, filters
+    from database.crud import get_projects_feed
+    from bot.handlers.browse import project_caption
+    kb = InlineKeyboardBuilder()
+    if target == 'menu':
+        for code, (label, _) in LISTS.items():
+            kb.button(text=label, callback_data=f'plist:{code}:0')
+        kb.adjust(2)
+        return await message.answer('Подборки · Проекты с открытым набором', reply_markup=kb.as_markup())
+    listing = target in LISTS
+    rows = await get_projects_feed(db, uid, limit=6, offset=offset, exclude_swiped=False,
+                                   exclude_own=False, catalog_options=filters(target))
+    if listing:
+        text = '<b>' + LISTS[target][0] + '</b> · Открытый набор'
+        if not rows:
+            text += '\nСейчас нет подходящих проектов.'
+        for p in rows[:5]:
+            kb.button(text=p.title[:60], callback_data=f'plist:{p.id.hex}')
+        if len(rows) > 5:
+            kb.button(text='Ещё проекты', callback_data=f'plist:{target}:{offset+5}')
+        kb.button(text='Поделиться подборкой', callback_data=f'plink:{target}')
+    elif rows:
+        p = rows[0]
+        text = await project_caption(db, p)
+        if p.user_id != uid:
+            kb.button(text='Откликнуться', callback_data=f'pswipe:like:{p.id.hex}')
+            kb.button(text='Пожаловаться', callback_data=f'preport:ask:{p.id.hex}')
+        kb.button(text='Поделиться проектом', callback_data=f'plink:{p.id.hex}')
+    else:
+        text = 'Набор завершён или проект недоступен.'
+    kb.button(text='Все подборки', callback_data='plist:menu')
+    kb.adjust(1)
+    await message.answer(text, parse_mode='HTML', reply_markup=kb.as_markup())
+
+
+@router.message(Command('collections'))
+async def collections_menu(message, db, user):
+    if not user.consent_given:
+        return await message.answer('Сначала откройте /start')
+    await show_collection(message, db, user.id)
+
+
+@router.callback_query(F.data.startswith('plist:'))
+async def collection_page(callback, db, user):
+    from database.project_links import LISTS
+    _, target, *args = callback.data.split(':')
+    try:
+        if target != 'menu' and target not in LISTS:
+            uuid.UUID(target)
+        offset = int(args[0]) if args else 0
+        if offset < 0 or not user.consent_given:
+            raise ValueError
+    except ValueError:
+        return await callback.answer('Обновите меню')
+    await callback.answer()
+    await show_collection(callback.message, db, user.id, target, offset)
+
+
+@router.callback_query(F.data.startswith('plink:'))
+async def project_share(callback, db, user):
+    from database import project_links as links
+    from urllib.parse import urlencode
+    try:
+        token = await links.create(db, user.id, callback.data.split(':', 1)[1])
+    except ValueError as exc:
+        return await callback.answer(str(exc), show_alert=True)
+    await callback.answer()
+    link = links.url((await callback.bot.me()).username, token)
+    kb = InlineKeyboardBuilder()
+    kb.button(text='Отправить другу', url='https://t.me/share/url?' + urlencode({'url': link}))
+    await callback.message.answer('Ваша реферальная ссылка · StudMatch\n' + link, reply_markup=kb.as_markup())
+
+
+class PeerDraft(StatesGroup):
+    score = State()
+    note = State()
+
+
+@router.message(Command('reputation'))
+async def reputation_menu(message, db, user):
+    from database.project_reputation import mine
+    data = await mine(db, user.id)
+    kb = InlineKeyboardBuilder()
+    kb.button(text='Скрыть репутацию' if data['visible'] else 'Показывать репутацию',
+              callback_data='pr:hide' if data['visible'] else 'pr:show')
+    kb.button(text='Мои команды · Оставить отзыв', callback_data='tm:list')
+    lines = ['<b>Репутация и достижения</b>', data['text'],
+             'Учитываются завершённые проекты, в команде которых вы остались. У каждого коллеги один голос.',
+             'Публикация открывает только сводку в команде и карточках ваших проектов. Тексты отзывов не публикуются.',
+             f"Ваших отзывов на проверке: {data['pending']}"]
+    for row in data['feedback'][:5]:
+        lines.append(f"{row['score']}/5 · {esc(row['note'] or 'Без комментария', 200)}")
+    await message.answer('\n'.join(lines), parse_mode='HTML', reply_markup=kb.adjust(1).as_markup())
+
+
+async def send_peer_review(message, db, uid, state, note):
+    from database.project_reputation import review
+    data = await state.get_data()
+    if len(note)>400:
+        return await message.answer('До 400 символов. Сократите отзыв или нажмите «Отмена».')
+    try:
+        await review(db, uid, uuid.UUID(data['pid']), data['target'], data['score'], note)
+    except (ValueError, KeyError) as exc:
+        await db.rollback()
+        await state.clear()
+        return await message.answer(str(exc) if isinstance(exc, ValueError) else 'Обновите меню')
+    await state.clear()
+    await message.answer('Отзыв отправлен на проверку. Статус — в /teams.')
+
+
+@router.callback_query(F.data.startswith('pr:'))
+async def peer_action(callback, db, user, state):
+    from database import teams, project_reputation as rep
+    _, action, *args = callback.data.split(':')
+    if action in ('home', 'show', 'hide'):
+        if action != 'home':
+            await rep.visibility(db, user.id, action=='show')
+        await callback.answer()
+        return await reputation_menu(callback.message, db, user)
+    kb = InlineKeyboardBuilder()
+    if action in ('score', 'send', 'cancel'):
+        data = await state.get_data()
+        if not args or args[0] != data.get('peer_key'):
+            return await callback.answer('Обновите меню команды')
+        if action == 'cancel':
+            await state.clear()
+            return await callback.answer('Отменено')
+        if action == 'send' and 'score' in data:
+            await callback.answer()
+            return await send_peer_review(callback.message, db, user.id, state, '')
+        if action!='score' or len(args)!=2 or args[1] not in ('1','2','3','4','5') or 'score' in data:
+            return await callback.answer('Выберите участника заново')
+        await state.update_data(score=int(args[1]))
+        await state.set_state(PeerDraft.note)
+        key = args[0]
+        text = f'Оценка {args[1]}/5. Следующее текстовое сообщение станет отзывом. До 400 символов, без личных данных. После проверки текст увидит получатель.'
+        kb.button(text='Отправить без текста', callback_data=f'pr:send:{key}')
+    else:
+        try:
+            pid, target = uuid.UUID(action), int(args[0])
+            team = await teams.get_team(db, user.id, pid)
+            member = next((x for x in team['members'] if x['id']==target), None)
+            if not member or target==user.id or team['lifecycle']!='completed' or member.get('review_status'):
+                raise ValueError
+        except (ValueError, IndexError):
+            return await callback.answer('Отзыв недоступен')
+        if await state.get_state():
+            return await callback.answer('Завершите текущее действие или откройте /teams')
+        key = uuid.uuid4().hex[:12]
+        await state.set_state(PeerDraft.score)
+        await state.set_data(dict(peer_key=key,pid=pid.hex,target=target))
+        text = f"Как работалось с {member['name'][:60]} в проекте «{team['title'][:100]}»? От 1 до 5."
+        for score in range(1,6):
+            kb.button(text=str(score), callback_data=f'pr:score:{key}:{score}')
+    kb.button(text='Отмена', callback_data=f'pr:cancel:{key}')
+    await callback.answer()
+    await callback.message.answer(text, parse_mode=None, reply_markup=kb.adjust(5 if action!='score' else 1,1).as_markup())
+
+
+@router.message(PeerDraft.note, F.text, ~F.text.startswith('/'))
+async def peer_text(message, db, user, state):
+    await send_peer_review(message, db, user.id, state, message.text.strip())
+
+
+def _org_key(value):
+    import base64
+    return base64.urlsafe_b64encode(uuid.UUID(str(value)).bytes).decode().rstrip('=')
+
+
+def _org_id(value):
+    import base64
+    return uuid.UUID(bytes=base64.b64decode(value+'==', altchars=b'-_', validate=True))
+
+
+@router.message(Command('organizations'))
+async def organization_menu(message, db, user):
+    from database import project_organizations as org
+    data = await org.dashboard(db, user.id)
+    kb = InlineKeyboardBuilder()
+    for code in ('company', 'university'):
+        kb.button(text='Корпоративные проекты' if code=='company' else 'Университетские проекты',callback_data=f'plist:{code}:0')
+    text = 'Организации · Полномочия выдаёт администратор после проверки. Представитель подаёт собственный открытый проект. Аналитик видит только сводку.'
+    await message.answer(text, reply_markup=kb.adjust(1).as_markup())
+    for role in data['roles']:
+        kb = InlineKeyboardBuilder()
+        kb.button(text='Отчёт за 14 дней',callback_data=f"org:stats:{_org_key(role['id'])}:14")
+        label = f"{org.KINDS[role['kind']]} · {role['name']} · {org.ROLES[role['role']]}"
+        await message.answer(label, parse_mode=None, reply_markup=kb.as_markup())
+    for page in range(0,len(data['projects']),20):
+        kb = InlineKeyboardBuilder()
+        for p in data['projects'][page:page+20]:
+            if p['request'] and p['status']!='rejected':
+                label = 'На проверке' if p['status']=='pending' else 'Подтверждён'
+                kb.button(text=f"{label} · {p['title'][:24]} · {p['name'][:20]}",callback_data='org:ask:'+_org_key(p['request']))
+            else:
+                label = 'Отклонено · повторить' if p['status']=='rejected' else 'Привязать'
+                kb.button(text=f"{label} · {p['title'][:38]}",callback_data='org:pick:'+_org_key(p['id']))
+        await message.answer('Мои проекты · Выберите проект для привязки или снятия статуса. Редактирование карточки сбросит привязку.',reply_markup=kb.adjust(1).as_markup())
+
+
+@router.callback_query(F.data.startswith('org:'))
+async def organization_action(callback, db, user):
+    from database import project_organizations as org
+    _,action,*args=callback.data.split(':')
+    kb=InlineKeyboardBuilder()
+    try:
+        if action=='home':
+            await callback.answer()
+            return await organization_menu(callback.message,db,user)
+        key=_org_id(args[0])
+        if action=='stats':
+            s=await org.stats(db,user.id,key,int(args[1]))
+            text=(f"{s['name']} · {s['days']} дней, МСК\nПроектов сейчас: {s['projects']} · завершено: {s['completed']}\n"
+                  f"После подтверждения, за период: \nПросмотры: {s['views']} · зрители: {s['unique']}\n"
+                  f"Отклики: {s['applications']} · приглашения: {s['invited']} · вступления: {s['joined']}")
+            for days in (7,14,30):kb.button(text=f'{days} дней',callback_data=f'org:stats:{args[0]}:{days}')
+        elif action=='pick':
+            data=await org.dashboard(db,user.id)
+            project=next((x for x in data['projects'] if x['id']==str(key)),None)
+            if not project:raise ValueError('Проект недоступен')
+            text=f"«{project['title']}» · Отправить на проверку? После одобрения название организации будет публичным, а её представителям станет доступна сводная статистика."
+            for role in data['roles']:
+                if role['role']=='publisher':kb.button(text='Отправить · '+role['name'][:48],callback_data=f"org:send:{args[0]}:{_org_key(role['id'])}")
+        elif action=='ask':
+            text='Снять привязку? Проект сохранится без отметки организации. Он перестанет учитываться в отчёте.'
+            kb.button(text='Снять привязку',callback_data=f'org:remove:{args[0]}')
+        elif action in ('send','remove'):
+            if action=='send':await org.submit(db,user.id,key,_org_id(args[1]))
+            else:await org.decide(db,key,'remove',user.id)
+            await callback.answer('Отправлено на проверку' if action=='send' else 'Привязка снята')
+            return await organization_menu(callback.message,db,user)
+        else:raise ValueError('Обновите меню')
+    except (ValueError,IndexError) as exc:
+        await db.rollback()
+        return await callback.answer(str(exc)[:160],show_alert=True)
+    await callback.answer()
+    kb.button(text='К организациям',callback_data='org:home')
+    await callback.message.answer(text,parse_mode=None,reply_markup=kb.adjust(3 if action=='stats' else 1,1).as_markup())

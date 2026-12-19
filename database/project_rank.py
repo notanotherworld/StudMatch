@@ -263,6 +263,7 @@ async def rank(db, stmt, priority, viewer, personal, before, offset, limit, opts
         else None
         for p in rows
     }
+    promoted = None
     if personal or opts:
         order = opts.get("sort")
         counts = {}
@@ -294,6 +295,9 @@ async def rank(db, stmt, priority, viewer, personal, before, offset, limit, opts
             return sort_key(p), p.tier, -p.created_at.timestamp(), -p.id.int
 
         rows.sort(key=position)
+        if personal and me and not before and not opts:
+            from .project_boost import promote
+            promoted = await promote(db, viewer, rows, fits, me)
         if before:
             if len(before) == 4:
                 edge = before[3], before[2], -before[0].timestamp(), -before[1].int
@@ -313,6 +317,7 @@ async def rank(db, stmt, priority, viewer, personal, before, offset, limit, opts
             p = data[row.id]
             p.feed_priority = row.tier
             p.feed_sort_key = sort_key(row) if personal or opts else None
+            p.promoted = promoted == row.id
             p.compatibility = fits[row.id]
             result.append(p)
     return result

@@ -146,6 +146,8 @@ async def list_teams(db, uid, pid=None):
                 portfolio=uid in team.get("visible", []),
             )
         )
+    from .project_reputation import enrich
+    await enrich(db, uid, result)
     return result
 
 
@@ -252,4 +254,7 @@ async def change(
     team.update(co=sorted(co), visible=sorted(visible))
     p.details = dict(p.details or {}, _team=team)
     await life.capacity(db, p)
+    if action == 'complete':
+        from .project_notices import team_update
+        await team_update(db,p,'complete')
     await db.commit()

@@ -226,6 +226,9 @@ async def act(db, uid, pid, action, reason=""):
         stamp(p, action, _auto=False)
     else:
         raise ValueError("Этот переход недоступен")
+    if action=='completed':
+        from .project_notices import team_update
+        await team_update(db,p,'complete')
     result = state(p)
     await db.commit()
     return result
@@ -324,6 +327,8 @@ async def sweep(db):
             stamp(p, "paused", _auto=True, _notice=3)
         else:
             p.details = dict(d, _notice=level)
+        from .project_notices import enqueue
+        await enqueue(db,p.user_id,f'fresh:{p.id}:{level}:{now.date()}',f'fresh{level}',p.id)
         messages.append((p.user_id, p.title, level, p.id))
     await db.commit()
     return messages

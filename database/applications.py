@@ -127,6 +127,8 @@ async def submit(db, user_id, project_id, *, role=None, message=None, share_care
     s.action = SwipeAction.superlike if superlike else SwipeAction.like
     s.comment, s.created_at, s.skip_count = message, now, 0
     a = await _new(db, p, user_id, value, message, now, share_career=share_career, share_portfolio=share_portfolio)
+    from .project_notices import application
+    await application(db, a, p, user_id)
     result = _data(a, p, True)
     await db.commit()
     return result
@@ -135,6 +137,14 @@ async def submit(db, user_id, project_id, *, role=None, message=None, share_care
 def _expired(p):
     d = p.details or {}
     return d.get("_state") in ("completed","filled") or (not p.is_active and d.get("_state")!="archived") or d.get('recruitment') == 'closed' or bool(d.get('deadline') and d['deadline'] < moscow_today())
+
+
+async def record_join(db, p, a, actor_id, now):
+    team = dict((p.details or {}).get('_team', {}))
+    name = await db.scalar(select(Profile.name).where(Profile.user_id == actor_id))
+    event = dict(action='joined', name=name or 'Студент', role=a.role, at=now.isoformat())
+    team['events'] = (team.get('events', []) + [event])[-50:]
+    p.details = dict(p.details or {}, _team=team)
 
 
 async def transition(db, actor_id, application_id, status):
@@ -173,12 +183,13 @@ async def transition(db, actor_id, application_id, status):
                 await db.flush()
             a.match_id = match.id
     _record(db, a, actor_id, status, now)
+    from .project_notices import application
+    await application(db, a, p, actor_id)
     if status == 'joined':
-        team = dict((p.details or {}).get('_team', {}))
-        name = await db.scalar(select(Profile.name).where(Profile.user_id == actor_id))
-        event = dict(action='joined', name=name or 'Студент', role=a.role, at=now.isoformat())
-        team['events'] = (team.get('events', []) + [event])[-50:]
-        p.details = dict(p.details or {}, _team=team)
+        from .project_notices import team_update
+        await team_update(db, p, 'full')
+    if status == 'joined':
+        await record_join(db, p, a, actor_id, now)
     if status in ('invited','joined','withdrawn'):
         from .project_lifecycle import capacity
         await capacity(db,p)

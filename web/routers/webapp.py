@@ -152,7 +152,10 @@ def verify_telegram_init_data(init_data: str, bot_token: str) -> Optional[Dict[s
 
             user_raw = parsed_data.get("user")
             if user_raw:
-                return json.loads(user_raw)
+                identity = json.loads(user_raw)
+                if parsed_data.get('start_param','').startswith('px_'):
+                    identity['_project_link'] = parsed_data['start_param']
+                return identity
         else:
             logger.warning(
                 f"Telegram initData hash mismatch: calc={calculated_hash[:10]}... vs rec={received_hash[:10]}..."
@@ -409,6 +412,9 @@ async def webapp_auth(
         raise HTTPException(status_code=403, detail="Аккаунт заблокирован администрацией.")
 
     now = datetime.now(timezone.utc)
+    if tg_user.get('_project_link') and not user.consent_given:
+        from database.project_links import visit
+        await visit(db, user.id, tg_user['_project_link'])
     # Промо-акция: 2 месяца (60 дней) бесплатного Премиума всем новым пользователям до 10 октября 2026
     promo_until = datetime(2026, 10, 10, 23, 59, 59, tzinfo=timezone.utc)
     if now <= promo_until and not user.premium_until:
@@ -3186,6 +3192,8 @@ async def webapp_projects_feed(
     student: User = Depends(get_current_student),
     db: AsyncSession = Depends(get_db),
     filters: Optional[str] = None,
+    collection: Optional[str] = None,
+    shared: Optional[str] = None,
 ):
     """
     Лента студенческих проектов и стартапов:
@@ -3217,6 +3225,19 @@ async def webapp_projects_feed(
             options=Catalog.model_validate_json(filters).model_dump(exclude_defaults=True)
         except ValueError:
             raise HTTPException(422,'Проверьте параметры поиска') from None
+    if shared:
+        from database import project_links as links
+        if not catalog or filters or collection:
+            raise HTTPException(422, 'Откройте ссылку отдельно')
+        link = await links.resolve(db, shared)
+        if not link:
+            raise HTTPException(404, 'Ссылка недоступна или набор завершён')
+        options = links.filters(link.target)
+    if collection:
+        from database.project_links import LISTS
+        if not catalog or collection not in LISTS or filters:
+            raise HTTPException(422, 'Подборка недоступна')
+        options = dict(LISTS[collection][1])
     exclude_swiped = not catalog
     exclude_own = not catalog
 
@@ -3259,6 +3280,10 @@ async def webapp_projects_feed(
     from sqlalchemy import func as count_sql
     occupied = {(pid,role):n for pid,role,n in await db.execute(select(PA.project_id,PA.role,count_sql.count()).where(
         PA.project_id.in_(page_ids), PA.status.in_(['joined','invited'])).group_by(PA.project_id,PA.role))} if page_ids else {}
+    from database.project_reputation import public as public_reputation
+    reputation = await public_reputation(db, {proj.user_id for proj in projects})
+    from database.project_organizations import labels as org_labels
+    organizations = await org_labels(db, page_ids)
     cards = []
     for proj in projects:
         u = proj.user
@@ -3277,6 +3302,8 @@ async def webapp_projects_feed(
             "is_my_project": is_my_proj,
             "recent_founder": proj.feed_priority == 0,
             "remaining": {role:max(0,n-occupied.get((proj.id,role),0)) for role,n in ((proj.details or {}).get('openings') or {}).items()},
+            "organization": organizations.get(proj.id),
+            "promoted": not catalog and getattr(proj,"promoted",False),
             "compatibility": getattr(proj,"compatibility",None),
             "is_swiped": is_swiped,
             "application_status": states.get(proj.id),
@@ -3289,6 +3316,7 @@ async def webapp_projects_feed(
             "founder_verified": bool(u.is_verified) if u else False,
             "founder": {
                 "id": proj.user_id,
+                "reputation": reputation.get(proj.user_id),
                 "name": p.name if (p and p.name) else "Фаундер",
                 "university": uni_name,
                 "avatar_url": avatar_url,
@@ -3309,6 +3337,8 @@ async def webapp_projects_feed(
             "created_at": proj.created_at.isoformat() if proj.created_at else None,
         })
 
+    from database.founder_stats import issue
+    await issue(db, student, cards, 'shared' if shared else 'collection' if collection else 'saved' if 'ids' in options else 'catalog' if catalog else 'deck')
     return {
         "status": "ok",
         "count": len(cards),
@@ -3317,14 +3347,39 @@ async def webapp_projects_feed(
     }
 
 
-async def _notify_project_founder(uid, message):
+class ExposureEvent(BaseModel):
+    token: uuid.UUID
+    event: str = Field(pattern='^(view|detail|save)$')
+
+
+@router.post('/api/webapp/projects/event')
+async def project_event(payload: ExposureEvent, student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from database.founder_stats import record
+    await check_webapp_rate_limit(student.id, 'project_events', limit=30, window_seconds=1.0)
+    if not await record(db, student.id, payload.token, payload.event):
+        raise HTTPException(404, 'Событие недоступно')
+    return {'status':'ok'}
+
+
+@router.get('/api/webapp/projects/{project_id}/stats')
+async def founder_report(project_id: uuid.UUID, days: int = 14, student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from database.founder_stats import stats
+    if days not in (7,14,30):
+        raise HTTPException(422,'Выберите период')
+    try:
+        return {'status':'ok','stats':await stats(db,student.id,project_id,days)}
+    except PermissionError:
+        raise HTTPException(403,'Только для основателя') from None
+
+
+async def _notify_project_founder(uid):
     from database.session import AsyncSessionLocal
-    from bot.utils.multi_bot import send_message_to_user
+    from database.project_notices import flush
     try:
         async with AsyncSessionLocal() as db:
-            await send_message_to_user(uid, message, db=db)
+            await flush(db,uid)
     except Exception as exc:
-        logger.warning('Project notification failed: %s', type(exc).__name__)
+        logger.warning('Project queue deferred: %s',type(exc).__name__)
 
 
 @router.post("/api/webapp/projects/swipe")
@@ -3389,16 +3444,7 @@ async def webapp_projects_swipe(
             logger.debug(f"Failed to track project swipe daily quest: {qe}")
 
     if action in (SwipeAction.like, SwipeAction.superlike):
-        cand_name = student.profile.name if student.profile and student.profile.name else "Студент"
-        cand_major = student.profile.major if student.profile and student.profile.major else ""
-        note = f"\n💬 <i>«{html.escape(payload.comment)}»</i>" if payload.comment else ""
-        msg = (
-            f"💡 <b>Новый отклик в проект «{html.escape(project.title)}»!</b>\n\n"
-            f"👤 <b>{html.escape(cand_name)}</b> ({html.escape(cand_major)})\n"
-            f"хочет присоединиться к вашей команде.{note}\n\n"
-            f"👉 Откройте раздел «Мои проекты» в WebApp или боте, чтобы посмотреть анкету и принять отклик!"
-        )
-        background_tasks.add_task(_notify_project_founder, project.user_id, msg)
+        background_tasks.add_task(_notify_project_founder, project.user_id)
 
     return {"status": "ok", "action": action.value, "application": application}
 
@@ -3477,8 +3523,7 @@ async def application_decision(application_id: uuid.UUID, payload: ApplicationDe
         raise HTTPException(409, str(exc)) from None
     if row.get('changed') and row['status'] in _APPLICATION_MESSAGES:
         recipient = row['owner_id'] if student.id == row['candidate_id'] else row['candidate_id']
-        text = f"<b>{html.escape(row['title'])}</b> • {_APPLICATION_MESSAGES[row['status']]}"
-        background_tasks.add_task(_notify_project_founder, recipient, text)
+        background_tasks.add_task(_notify_project_founder, recipient)
     return {'status': 'ok', 'application': row}
 
 
@@ -6344,4 +6389,209 @@ async def webapp_economy_rewind(
     }
 
 
+class ScoutSetting(BaseModel):
+    enabled: StrictBool
 
+
+class ScoutAction(BaseModel):
+    key: str = Field(pattern=r'^[A-Za-z0-9_-]{16}$')
+    role: str = Field(min_length=1, max_length=100)
+    action: str = Field(pattern='^(invite|skip)$')
+
+
+async def _scout_call(operation):
+    try:
+        return await operation
+    except PermissionError:
+        raise HTTPException(403, 'Нет доступа') from None
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
+@router.get('/api/webapp/scouting')
+async def scout_inbox(student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from database import scouting
+    return {'status': 'ok', **await scouting.inbox(db, student.id)}
+
+
+@router.post('/api/webapp/scouting')
+async def scout_opt(payload: ScoutSetting, student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from database import scouting
+    await _scout_call(scouting.toggle(db, student.id, payload.enabled))
+    return {'status': 'ok'}
+
+
+@router.get('/api/webapp/projects/{pid}/scout')
+async def scout_search(pid: uuid.UUID, role: Optional[str] = None, offset: int = Query(0, ge=0),
+                       student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from database import scouting
+    await check_webapp_rate_limit(student.id, 'scout_search', limit=5, window_seconds=1.0)
+    return {'status': 'ok', **await _scout_call(scouting.search(db, student.id, pid, role, offset))}
+
+
+@router.post('/api/webapp/projects/{pid}/scout')
+async def scout_invite(pid: uuid.UUID, payload: ScoutAction, background_tasks: BackgroundTasks,
+                       student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from database import scouting
+    target = await _scout_call(scouting.send(db, student.id, pid, payload.key, payload.role, payload.action))
+    if target:
+        background_tasks.add_task(_notify_project_founder, target)
+    return {'status': 'ok'}
+
+
+@router.post('/api/webapp/scouting/{ident}/{action}')
+async def scout_answer(ident: uuid.UUID, action: str, student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from database import scouting
+    await _scout_call(scouting.answer(db, student.id, ident, action))
+    return {'status': 'ok'}
+
+
+class ProjectAlertOptions(BaseModel):
+    model_config = {'extra': 'forbid'}
+    mode: Optional[str] = Field(None, pattern='^(instant|daily|weekly|off)$')
+    start: Optional[StrictInt] = Field(None,ge=0,le=23)
+    end: Optional[StrictInt] = Field(None,ge=0,le=23)
+    weekly: Optional[StrictBool] = None
+    recommend: Optional[StrictBool] = None
+    favorites: Optional[StrictBool] = None
+    ids: Optional[list[uuid.UUID]] = Field(None,max_length=100)
+
+
+@router.get('/api/webapp/project-alerts')
+async def project_alert_options(student: User = Depends(get_current_student),db: AsyncSession = Depends(get_db)):
+    from database.project_notices import settings
+    return {'status':'ok','options':await settings(db,student.id)}
+
+
+@router.post('/api/webapp/project-alerts')
+async def project_alert_save(payload: ProjectAlertOptions,student: User = Depends(get_current_student),db: AsyncSession = Depends(get_db)):
+    from database.project_notices import configure
+    opts=await configure(db,student.id,**payload.model_dump(mode='json',exclude_none=True))
+    return {'status':'ok','options':opts}
+
+
+class ProjectBoostRequest(BaseModel):
+    model_config = {'extra': 'forbid'}
+    plan: str = Field(max_length=12)
+    key: uuid.UUID
+
+
+@router.get('/api/webapp/projects/{project_id}/boost')
+async def project_boost_options(project_id: uuid.UUID, student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from database.project_boost import options
+    try:
+        return {'status': 'ok', **await options(db, student.id, project_id)}
+    except ValueError as exc:
+        raise HTTPException(403, str(exc)) from None
+
+
+@router.post('/api/webapp/projects/{project_id}/boost')
+async def project_boost_buy(project_id: uuid.UUID, payload: ProjectBoostRequest, student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from database.project_boost import buy
+    try:
+        await buy(db, student.id, project_id, payload.plan, payload.key)
+    except ValueError as exc:
+        await db.rollback()
+        raise HTTPException(409, str(exc)) from None
+    return await project_boost_options(project_id, student, db)
+
+
+class ShareProject(BaseModel):
+    model_config = {'extra': 'forbid'}
+    target: str = Field(min_length=1, max_length=36)
+
+
+@router.post('/api/webapp/projects/share')
+async def share_project(payload: ShareProject, student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from database import project_links as links
+    try:
+        token = await links.create(db, student.id, payload.target)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    return {'status': 'ok', 'token': token, 'url': links.url(settings.BOT_USERNAME, token, True)}
+
+
+@router.get('/api/webapp/projects/shared/{token}')
+async def shared_project(token: str, student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from database import project_links as links
+    link = await links.resolve(db, token)
+    if not link:
+        raise HTTPException(404, 'Ссылка недоступна или набор завершён')
+    return {'status': 'ok', 'target': link.target}
+
+
+class ReputationVisibility(BaseModel):
+    model_config = {'extra': 'forbid'}
+    visible: StrictBool
+
+
+class PeerReview(BaseModel):
+    model_config = {'extra': 'forbid', 'str_strip_whitespace': True}
+    target: StrictInt = Field(gt=0, le=9223372036854775807)
+    score: StrictInt = Field(ge=1, le=5)
+    note: str = Field(default='', max_length=400)
+
+
+@router.get('/api/webapp/project-reputation')
+async def my_reputation(student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from database.project_reputation import mine
+    return {'status': 'ok', 'reputation': await mine(db, student.id)}
+
+
+@router.post('/api/webapp/project-reputation')
+async def reputation_visibility(payload: ReputationVisibility, student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from database.project_reputation import visibility
+    await visibility(db, student.id, payload.visible)
+    return await my_reputation(student, db)
+
+
+@router.post('/api/webapp/projects/{project_id}/reviews')
+async def review_peer(project_id: uuid.UUID, payload: PeerReview, student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from database.project_reputation import review
+    try:
+        rid = await review(db, student.id, project_id, payload.target, payload.score, payload.note)
+    except ValueError as exc:
+        await db.rollback()
+        raise HTTPException(409, str(exc)) from None
+    return {'status': 'ok', 'id': str(rid)}
+
+
+class OrganizationSubmission(BaseModel):
+    model_config = {'extra': 'forbid'}
+    project_id: uuid.UUID
+    representative: uuid.UUID
+
+
+@router.get('/api/webapp/project-organizations')
+async def organization_home(student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from database.project_organizations import dashboard
+    return {'status': 'ok', **await dashboard(db, student.id)}
+
+
+@router.post('/api/webapp/project-organizations/submit')
+async def organization_submit(payload: OrganizationSubmission, student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from database.project_organizations import submit
+    try:
+        await submit(db, student.id, payload.project_id, payload.representative)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    return await organization_home(student, db)
+
+
+@router.post('/api/webapp/project-organizations/remove/{rid}')
+async def organization_remove(rid: uuid.UUID, student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from database.project_organizations import decide
+    try:
+        await decide(db, rid, 'remove', student.id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    return await organization_home(student, db)
+
+
+@router.get('/api/webapp/project-organizations/{key}/stats')
+async def organization_stats(key: uuid.UUID, days: int = 14, student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from database.project_organizations import stats
+    try:
+        return {'status': 'ok', 'stats': await stats(db, student.id, key, days)}
+    except ValueError as exc:
+        raise HTTPException(403, str(exc)) from None
