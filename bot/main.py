@@ -130,6 +130,8 @@ async def main() -> None:
     # Роутеры
     dp.include_router(start.router)
     dp.include_router(auth.router)
+    from bot.handlers import applications
+    dp.include_router(applications.router)
     dp.include_router(profile.router)
     dp.include_router(vacancies.router)
     dp.include_router(browse.router)

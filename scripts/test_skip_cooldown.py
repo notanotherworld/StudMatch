@@ -78,9 +78,13 @@ async def test_duplicate_and_newer_like(deck):
 
 @pytest.mark.asyncio
 async def test_project_skip_is_not_profile_history(deck):
-    from uuid import uuid4
+    from database.models import Project
 
     db, _ = deck
-    await crud.create_swipe(db, 1, 2, SwipeAction.skip, to_project_id=uuid4())
+    p = Project(user_id=2, title='Demo', pitch='Test', description='Test')
+    db.add(p)
+    await db.commit()
+    await crud.create_swipe(db, 1, 2, SwipeAction.skip, ModeEnum.projects, to_project_id=p.id)
+    assert await db.scalar(select(Swipe.action).where(Swipe.to_project_id == p.id)) == SwipeAction.skip
     assert await crud.get_next_profile(db, 1, skipped_only=True) is None
     assert (await crud.get_next_profile(db, 1)).user_id == 2

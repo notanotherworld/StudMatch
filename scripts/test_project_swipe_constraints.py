@@ -226,7 +226,12 @@ async def run_all():
         candidate, founder, p1, p2 = await setup_test_data(session)
 
         await check_multiple_projects_same_author_swipe(session, candidate, founder, p1, p2)
-        await check_reswipe_project_updates_existing(session, candidate, founder, p1)
+        # P2 был пропущен. Для P1 повторное действие не должно менять отправленную заявку.
+        await check_reswipe_project_updates_existing(session, candidate, founder, p2)
+        await create_swipe(session, candidate.id, founder.id, SwipeAction.skip, ModeEnum.projects, to_project_id=p1.id)
+        await create_swipe(session, candidate.id, founder.id, SwipeAction.like, ModeEnum.projects, comment='retry', to_project_id=p1.id)
+        original = (await session.execute(select(Swipe).where(Swipe.to_project_id == p1.id))).scalar_one()
+        assert original.action == SwipeAction.like and original.comment == 'Хочу в бэкенд'
         await check_dating_swipe_uniqueness_intact(session, candidate, founder)
         await check_founder_swipe_candidate_multiple_projects(session, candidate, founder, p1, p2)
 

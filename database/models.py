@@ -567,6 +567,39 @@ class Match(Base):
 # ─────────────────────────────────────────────────────────────
 # Сообщения внутреннего чата (мессенджер мэтчей)
 # ─────────────────────────────────────────────────────────────
+class ProjectApplication(Base):
+    __tablename__ = "project_applications"
+    __table_args__ = (
+        UniqueConstraint("project_id", "candidate_id", name="uq_project_application_candidate"),
+        Index("idx_application_queue", "project_id", "status", "role"),
+        Index("idx_application_candidate", "candidate_id", "updated_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    candidate_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    role: Mapped[str] = mapped_column(String(100))
+    message: Mapped[str] = mapped_column(Text, default="")
+    share_career: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    share_portfolio: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    status: Mapped[str] = mapped_column(String(20))
+    match_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("matches.id", ondelete="SET NULL"), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ProjectApplicationHistory(Base):
+    __tablename__ = "project_application_history"
+    __table_args__ = (UniqueConstraint("application_id", "status", name="uq_application_history_step"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    application_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("project_applications.id", ondelete="CASCADE"))
+    actor_id: Mapped[Optional[int]] = mapped_column(BigInteger)
+    previous_status: Mapped[Optional[str]] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(20))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class ChatMessage(Base):
     __tablename__ = "chat_messages"
     __table_args__ = (

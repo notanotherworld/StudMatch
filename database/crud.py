@@ -814,6 +814,17 @@ async def create_swipe(
     Возвращает True если это взаимный лайк (мэтч).
     Повторный пропуск во время ожидания без нового лайка не меняет таймер.
     """
+    if to_project_id:
+        from . import applications as apps
+        project = await apps._lock(db, to_project_id)
+        if project.user_id != to_id or from_id == to_id or mode != ModeEnum.projects:
+            raise apps.ApplicationError('Неверные участники отклика')
+        if action in apps.POSITIVE:
+            await apps.submit(db, from_id, to_project_id, message=comment, superlike=action == SwipeAction.superlike)
+            return False
+        if await apps._ensure(db, project, from_id):
+            await db.commit()
+            return False
     try:
         now = datetime.now(timezone.utc)
         current_mode = mode or ModeEnum.dating
@@ -2093,6 +2104,7 @@ async def get_projects_feed(
 async def get_project_candidates(db: AsyncSession, project_id: uuid.UUID) -> List[Tuple[User, Swipe]]:
     """Студенты, которые лайкнули проект и ожидают решения фаундера."""
     from sqlalchemy.orm import aliased
+    from database.applications import App as Application, PENDING
     decision = aliased(Swipe)
     stmt = (
         select(User, Swipe)
@@ -2104,6 +2116,8 @@ async def get_project_candidates(db: AsyncSession, project_id: uuid.UUID) -> Lis
                 Swipe.to_project_id == project_id,
                 Swipe.mode == ModeEnum.projects,
                 Swipe.to_user_id == Project.user_id,
+                ~select(Application.id).where(Application.project_id == project_id,
+                    Application.candidate_id == User.id, Application.status.not_in(PENDING)).exists(),
                 Swipe.from_user_id != Project.user_id,
                 ~select(decision.id).where(decision.from_user_id == Project.user_id,
                     decision.to_user_id == User.id, decision.to_project_id == project_id).exists(),
@@ -2128,70 +2142,17 @@ async def founder_swipe_candidate(
     """
     Фаундер свайпает кандидата. Если action in (like, superlike), создается мэтч по проекту!
     """
-    now = datetime.now(timezone.utc)
-    match_cond = and_(
-        Swipe.from_user_id == founder_id,
-        Swipe.to_user_id == candidate_id,
-        Swipe.to_project_id == project_id,
-        Swipe.mode == ModeEnum.projects,
-    )
-    existing_swipe = await db.scalar(select(Swipe).where(match_cond))
-    if existing_swipe:
-        existing_swipe.action = action
-        existing_swipe.created_at = now
-    else:
-        try:
-            async with db.begin_nested():
-                db.add(
-                    Swipe(
-                        from_user_id=founder_id,
-                        to_user_id=candidate_id,
-                        to_project_id=project_id,
-                        mode=ModeEnum.projects,
-                        action=action,
-                        created_at=now,
-                    )
-                )
-                await db.flush()
-        except IntegrityError:
-            existing_swipe = await db.scalar(select(Swipe).where(match_cond))
-            if existing_swipe:
-                existing_swipe.action = action
-                existing_swipe.created_at = now
+    from . import applications as apps
+    if await db.scalar(select(Project.user_id).where(Project.id == project_id)) != founder_id:
+        return False
+    row = await apps.find_application(db, candidate_id, project_id)
+    if not row or row['status'] not in apps.PENDING:
+        return False
+    status = 'accepted' if action in apps.POSITIVE else 'rejected'
+    result = await apps.transition(db, founder_id, uuid.UUID(row['id']), status)
+    return bool(result['changed'] and result['match_id'])
 
-    is_match = False
-    if action in (SwipeAction.like, SwipeAction.superlike):
-        match_stmt = select(Match).where(
-            and_(
-                Match.mode == ModeEnum.projects,
-                Match.project_id == project_id,
-                or_(
-                    and_(Match.user1_id == founder_id, Match.user2_id == candidate_id),
-                    and_(Match.user1_id == candidate_id, Match.user2_id == founder_id),
-                ),
-            )
-        )
-        existing_match = (await db.execute(match_stmt)).scalar_one_or_none()
-        if not existing_match:
-            u1, u2 = (founder_id, candidate_id) if founder_id < candidate_id else (candidate_id, founder_id)
-            try:
-                async with db.begin_nested():
-                    new_match = Match(
-                        user1_id=u1,
-                        user2_id=u2,
-                        mode=ModeEnum.projects,
-                        project_id=project_id,
-                        user1_tg_approved=(founder_id == u1),
-                        user2_tg_approved=(founder_id == u2),
-                    )
-                    db.add(new_match)
-                    await db.flush()
-                is_match = True
-            except IntegrityError:
-                is_match = False
 
-    await db.commit()
-    return is_match
 
 
 # ─────────────────────────────────────────────────────────────
@@ -3765,6 +3726,9 @@ async def rewind_last_swipe(
         return RewindResult(False, "ℹ️ Нет предыдущих свайпов для отмены.", None)
 
     reverted_target_id = last_swipe.to_user_id
+    if last_swipe.to_project_id and (last_swipe.action != SwipeAction.skip or await db.scalar(
+            select(Project.user_id).where(Project.id == last_swipe.to_project_id)) == user_id):
+        return RewindResult(False, 'Управляйте заявками в разделе «Мои отклики».', None)
     reverted_project_id = str(last_swipe.to_project_id) if last_swipe.to_project_id else None
 
     # 3. Если свайп создал взаимный Match — удаляем его, чтобы избежать битого мэтча

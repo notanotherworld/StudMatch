@@ -24,7 +24,7 @@ from fastapi import APIRouter, Request, Depends, HTTPException, Header, Response
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse, Response, FileResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from web.services.project_fields import DIRECTORY, ProjectDetails, ProjectPreferences, ROLES, SKILLS, canonical, unique
-from pydantic import model_validator, BaseModel, field_validator, Field, StrictInt
+from pydantic import StrictBool, model_validator, BaseModel, field_validator, Field, StrictInt
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_, or_, desc, func, case
 from sqlalchemy.orm import selectinload
@@ -56,7 +56,7 @@ from database.crud import (
     get_or_create_user_privacy, update_user_privacy, toggle_photo_privacy,
     is_user_online_visible_to, get_user_online_status_text_for,
     create_project, get_project, get_user_projects, update_project, delete_project,
-    get_projects_feed, get_project_candidates, founder_swipe_candidate,
+    get_projects_feed, get_project_candidates,
     record_user_daily_activity, get_streak_hub_data, repair_broken_streak,
     buy_streak_freeze, claim_streak_milestone, track_daily_quest_event,
 )
@@ -3057,8 +3057,15 @@ class ProjectCreateRequest(BaseModel):
 
 class ProjectSwipeRequest(BaseModel):
     project_id: str
-    action: str  # "like", "superlike", "skip"
-    comment: Optional[str] = None
+    action: str
+    comment: Optional[str] = Field(None, max_length=1000)
+    role: Optional[str] = Field(None, max_length=100)
+    share_career: StrictBool = False
+    share_portfolio: StrictBool = False
+
+
+class ApplicationDecision(BaseModel):
+    status: str = Field(pattern='^(viewed|shortlisted|accepted|rejected|invited|joined|withdrawn)$')
 
 
 class FounderCandidateSwipeRequest(BaseModel):
@@ -3122,7 +3129,9 @@ async def webapp_projects_feed(
     projects = projects[:30]
     next_cursor = f'{projects[-1].created_at.isoformat()}|{projects[-1].id}' if more else None
 
+    from database import applications
     page_ids = [p.id for p in projects]
+    states = await applications.page_statuses(db, student.id, page_ids) if page_ids else {}
     swiped_pids = set(await db.scalars(select(Swipe.to_project_id).where(
         Swipe.from_user_id == student.id, Swipe.mode == ModeEnum.projects,
         Swipe.action.in_([SwipeAction.like, SwipeAction.superlike]),
@@ -3148,7 +3157,7 @@ async def webapp_projects_feed(
         avatar_url = resolve_photo_url(founder_photos[0]) if founder_photos else DEFAULT_FALLBACK_AVATAR
         uni_name = (u.university.short_name or u.university.name) if (u and u.university) else ""
         is_my_proj = proj.user_id == student.id
-        is_swiped = proj.id in swiped_pids
+        is_swiped = proj.id in swiped_pids or proj.id in states
         is_matched = proj.id in matched_pids
 
         cards.append({
@@ -3157,6 +3166,7 @@ async def webapp_projects_feed(
             "founder_id": proj.user_id,
             "is_my_project": is_my_proj,
             "is_swiped": is_swiped,
+            "application_status": states.get(proj.id),
             "is_matched": is_matched,
             "founder_name": p.name if (p and p.name) else "Фаундер",
             "founder_university": uni_name,
@@ -3236,31 +3246,26 @@ async def webapp_projects_swipe(
     action = action_map.get(payload.action.lower())
     if action is None:
         raise HTTPException(422, 'Некорректное действие')
-    await db.scalar(select(User.id).where(User.id == student.id).with_for_update())
-
-    existing_proj_swipe = await db.scalar(
-        select(Swipe.action)
-        .where(
-            and_(
-                Swipe.from_user_id == student.id,
-                Swipe.to_project_id == p_uuid,
-                Swipe.mode == ModeEnum.projects,
-            )
-        )
-        .limit(1)
-    )
-
-    if existing_proj_swipe in (SwipeAction.like, SwipeAction.superlike):
-        return {'status': 'ok', 'action': existing_proj_swipe.value, 'already_applied': True}
-    await create_swipe(
-        db,
-        from_id=student.id,
-        to_id=project.user_id,
-        action=action,
-        mode=ModeEnum.projects,
-        comment=payload.comment,
-        to_project_id=p_uuid,
-    )
+    from database import applications
+    existing_proj_swipe = await db.scalar(select(Swipe.action).where(
+        Swipe.from_user_id == student.id, Swipe.to_project_id == p_uuid,
+        Swipe.mode == ModeEnum.projects).limit(1))
+    application = None
+    if action == SwipeAction.skip:
+        if existing_proj_swipe in (SwipeAction.like, SwipeAction.superlike):
+            return {'status': 'ok', 'action': existing_proj_swipe.value, 'already_applied': True}
+        await create_swipe(db, from_id=student.id, to_id=project.user_id, action=action,
+                           mode=ModeEnum.projects, to_project_id=p_uuid)
+    else:
+        try:
+            application = await applications.submit(
+                db, student.id, p_uuid, role=canonical(payload.role, ROLES) if payload.role else None,
+                message=(payload.comment or '').strip() or None, superlike=action == SwipeAction.superlike,
+                share_career=payload.share_career, share_portfolio=payload.share_portfolio)
+        except applications.ApplicationError as exc:
+            raise HTTPException(409, str(exc)) from None
+        if not application.get('changed'):
+            return {'status': 'ok', 'application': application, 'action': action.value, 'already_applied': True}
 
     if existing_proj_swipe is None:
         try:
@@ -3282,7 +3287,86 @@ async def webapp_projects_swipe(
         )
         background_tasks.add_task(_notify_project_founder, project.user_id, msg)
 
-    return {"status": "ok", "action": action.value}
+    return {"status": "ok", "action": action.value, "application": application}
+
+
+@router.get('/api/webapp/applications')
+async def my_applications(student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from database import applications
+    return {'status': 'ok', 'applications': await applications.list_mine(db, student.id)}
+
+
+def _application_profile(row, profile, private_photos):
+    from urllib.parse import urlsplit
+    item = dict(row, career=None, portfolio=[], candidate={})
+    if not profile:
+        return item
+    item['candidate'] = {'name': profile.name or 'Студент', 'avatar_url': DEFAULT_FALLBACK_AVATAR}
+    if row['status'] in ('withdrawn', 'rejected', 'expired'):
+        return item
+    photo = (profile.photos or [profile.avatar_file_id])[0]
+    avatar = resolve_photo_url(photo) if photo and str(photo) not in private_photos else None
+    item['candidate'].update(avatar_url=avatar or DEFAULT_FALLBACK_AVATAR,
+        project_role=profile.project_role or '', project_skills=profile.project_skills or '',
+        project_bio=profile.project_bio or '')
+    if row.get('share_career'):
+        item['career'] = {'goal': profile.career_goal or '', 'skills': profile.career_custom_skills or '',
+                          'format': profile.career_work_format or ''}
+    if row.get('share_portfolio'):
+        links = (profile.project_preferences or {}).get('portfolio') or [profile.career_portfolio_url]
+        for link in links:
+            if not isinstance(link, str):
+                continue
+            try:
+                url = urlsplit(link)
+                if (url.scheme == 'https' and url.hostname and url.username is None and chr(92) not in link
+                        and not any(ch.isspace() or ord(ch) < 32 for ch in link)):
+                    item['portfolio'].append(link)
+            except ValueError:
+                continue
+    return item
+
+
+@router.get('/api/webapp/projects/{project_id}/applications')
+async def project_applications(project_id: uuid.UUID, student: User = Depends(get_current_student),
+                               db: AsyncSession = Depends(get_db)):
+    from database import applications
+    if await db.scalar(select(Project.user_id).where(Project.id == project_id)) != student.id:
+        raise HTTPException(403, 'Доступ только для автора проекта')
+    try:
+        rows = await applications.list_for_project(db, student.id, project_id)
+    except applications.ApplicationError as exc:
+        raise HTTPException(403, str(exc)) from None
+    ids = {row['candidate_id'] for row in rows}
+    profiles = {p.user_id: (p, set(hidden or [])) for p, hidden in await db.execute(
+        select(Profile, UserPrivacy.private_photos).outerjoin(UserPrivacy, UserPrivacy.user_id == Profile.user_id)
+        .where(Profile.user_id.in_(ids)))} if ids else {}
+    return {'status': 'ok', 'applications': [
+        _application_profile(row, *profiles.get(row['candidate_id'], (None, set()))) for row in rows]}
+
+
+_APPLICATION_MESSAGES = {
+    'viewed': 'Основатель посмотрел вашу заявку', 'shortlisted': 'Ваша заявка на рассмотрении',
+    'accepted': 'Взаимный интерес! Можно обсудить участие в проекте',
+    'rejected': 'Ваша заявка отклонена', 'invited': 'Вас приглашают в команду. Подтвердите участие в «Моих откликах»',
+    'joined': 'Кандидат принял приглашение в команду', 'withdrawn': 'Кандидат отозвал заявку',
+}
+
+
+@router.post('/api/webapp/applications/{application_id}/status')
+async def application_decision(application_id: uuid.UUID, payload: ApplicationDecision, background_tasks: BackgroundTasks,
+                               student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from database import applications
+    await check_webapp_rate_limit(student.id, 'application_decision', limit=10, window_seconds=2.0)
+    try:
+        row = await applications.transition(db, student.id, application_id, payload.status)
+    except applications.ApplicationError as exc:
+        raise HTTPException(409, str(exc)) from None
+    if row.get('changed') and row['status'] in _APPLICATION_MESSAGES:
+        recipient = row['owner_id'] if student.id == row['candidate_id'] else row['candidate_id']
+        text = f"<b>{html.escape(row['title'])}</b> • {_APPLICATION_MESSAGES[row['status']]}"
+        background_tasks.add_task(_notify_project_founder, recipient, text)
+    return {'status': 'ok', 'application': row}
 
 
 @router.get("/api/webapp/projects/my")
@@ -3502,8 +3586,8 @@ async def webapp_get_project_candidates(
             "avatar_url": photo_urls[0],
             "photos": photo_urls,
             "project_role": p.project_role or p.major,
-            "project_skills": p.project_skills or p.career_custom_skills or "",
-            "project_bio": p.project_bio or p.career_goal or p.goal or "",
+            "project_skills": p.project_skills or "",
+            "project_bio": p.project_bio or "",
             "comment": swipe.comment,
             "action": swipe.action.value,
             "swiped_at": swipe.created_at.isoformat() if swipe.created_at else None,
@@ -3518,6 +3602,7 @@ async def webapp_get_project_candidates(
 async def webapp_founder_swipe_candidate(
     project_id: str,
     payload: FounderCandidateSwipeRequest,
+    background_tasks: BackgroundTasks,
     student: User = Depends(get_current_student),
     db: AsyncSession = Depends(get_db),
 ):
@@ -3535,61 +3620,18 @@ async def webapp_founder_swipe_candidate(
     if not project or project.user_id != student.id:
         raise HTTPException(status_code=403, detail="Доступ запрещён: вы не автор проекта")
 
-    action = SwipeAction.like if payload.action.lower() == "like" else SwipeAction.skip
-    is_match = await founder_swipe_candidate(
-        db=db,
-        founder_id=student.id,
-        candidate_id=cand_id,
-        project_id=p_uuid,
-        action=action,
-    )
-
-    match_id_str = None
-    if is_match:
-        m = await get_match_between_users(db, student.id, cand_id, ModeEnum.projects, project_id=p_uuid)
-        if m:
-            match_id_str = str(m.id)
-
-        # Уведомление кандидату в Telegram с кнопками (FE-H1: startapp=chat_{match_id_str})
-        cand = await get_user(db, cand_id)
-        founder_name = student.profile.name if student.profile and student.profile.name else "Фаундер"
-        if cand:
-            msg = (
-                f"🎉 <b>Вас приняли в команду проекта «{html.escape(project.title)}»!</b>\n\n"
-                f"Фаундер <b>{html.escape(founder_name)}</b> ответил взаимностью на ваш отклик.\n"
-                f"Чат команды уже открыт в WebApp СтудМэч! 🚀"
-            )
-            try:
-                from aiogram.utils.keyboard import InlineKeyboardBuilder
-                from aiogram.types import WebAppInfo
-                from bot.utils.multi_bot import send_message_to_user
-                kb_builder = InlineKeyboardBuilder()
-                if m and m.is_tg_unlocked and student.tg_username:
-                    clean_u = student.tg_username.lstrip("@").strip()
-                    if clean_u and not any(ch.isspace() for ch in clean_u):
-                        kb_builder.button(text=f"✈️ Telegram фаундера (@{clean_u})", url=f"https://t.me/{clean_u}")
-                chat_url = f"{settings.webapp_url}?startapp=chat_{match_id_str}" if match_id_str else settings.webapp_url
-                kb_builder.button(
-                    text="💬 Открыть чат в приложении",
-                    web_app=WebAppInfo(url=chat_url)
-                )
-                kb_builder.adjust(1)
-                await send_message_to_user(
-                    cand.id,
-                    msg,
-                    source_bot_id=getattr(cand, "source_bot_id", None),
-                    db=db,
-                    reply_markup=kb_builder.as_markup(),
-                )
-            except Exception as e:
-                logger.warning(f"Failed to send candidate acceptance message: {e}")
-
-    return {
-        "status": "ok",
-        "is_match": is_match,
-        "match_id": match_id_str,
-        "match": {"id": match_id_str, "match_id": match_id_str} if match_id_str else None,
-    }
+    from database import applications
+    target = {'like': 'accepted', 'skip': 'rejected'}.get(payload.action.lower())
+    if not target:
+        raise HTTPException(422, 'Неизвестное действие')
+    row = await applications.find_application(db, cand_id, p_uuid)
+    if not row:
+        raise HTTPException(404, 'Отклик не найден')
+    result = await application_decision(uuid.UUID(str(row['id'])), ApplicationDecision(status=target),
+                                        background_tasks, student, db)
+    match_id = result['application'].get('match_id')
+    return {**result, 'is_match': bool(match_id), 'match_id': match_id,
+            'match': {'id': match_id, 'match_id': match_id} if match_id else None}
 
 
 @router.post("/api/webapp/profile/project")
@@ -4272,6 +4314,8 @@ async def webapp_reset_swipes(
                 Swipe.from_user_id == student.id,
                 or_(Swipe.mode == mode, Swipe.mode.is_(None)),
                 ~Swipe.to_user_id.in_(matched_partners_subq),
+                or_(Swipe.to_project_id.is_(None), and_(Swipe.action == SwipeAction.skip,
+                    ~Swipe.to_project_id.in_(select(Project.id).where(Project.user_id == student.id)))),
             )
         )
     )

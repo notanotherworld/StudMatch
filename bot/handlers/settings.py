@@ -501,7 +501,7 @@ async def reset_user_swipes(event, user: User, db: AsyncSession):
         return
 
     from sqlalchemy import delete, select, or_, and_, case
-    from database.models import Swipe, Match
+    from database.models import Swipe, Match, Project, SwipeAction
 
     matched_partners_subq = select(
         case(
@@ -517,6 +517,8 @@ async def reset_user_swipes(event, user: User, db: AsyncSession):
             and_(
                 Swipe.from_user_id == user.id,
                 ~Swipe.to_user_id.in_(matched_partners_subq),
+                or_(Swipe.to_project_id.is_(None), and_(Swipe.action == SwipeAction.skip,
+                    ~Swipe.to_project_id.in_(select(Project.id).where(Project.user_id == user.id)))),
             )
         )
     )

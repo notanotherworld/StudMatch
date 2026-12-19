@@ -2403,8 +2403,23 @@
     window.addEventListener("mouseup", onEnd, { signal: dragSig });
   }
 
-  function finishSwipe(card, profile, action, exitX, exitY, comment = null) {
+  async function finishSwipe(card, profile, action, exitX, exitY, comment = null) {
     state.isSwiping = true;
+    const seq = feedRequestSeq;
+    const mode = state.currentUser?.mode;
+    const project = profile.is_project || mode === 'projects';
+    const applying = project && action !== 'skip';
+    if (applying) {
+      card.style.transform = 'none';
+      card.querySelectorAll('.like-stamp,.superlike-stamp').forEach(el => el.style.opacity = 0);
+      const saved = await sendProjectSwipe(profile.id, action, comment, profile);
+      if (seq !== feedRequestSeq || mode !== state.currentUser?.mode) return;
+      if (!saved) {
+        state.isSwiping = false;
+        renderCardStack();
+        return;
+      }
+    }
     if (activeCardDragAbortController) {
       try { activeCardDragAbortController.abort(); } catch (e) {}
       activeCardDragAbortController = null;
@@ -2415,10 +2430,7 @@
 
     triggerHaptic(action === "superlike" ? "heavy" : "medium");
 
-    const seq = feedRequestSeq;
-    const mode = state.currentUser?.mode;
-    const project = profile.is_project || mode === "projects";
-    const write = project ? sendProjectSwipe(profile.id, action, comment, profile)
+    const write = applying ? true : project ? sendProjectSwipe(profile.id, action, comment, profile)
       : sendSwipe(profile.user_id, action, comment, profile);
     setTimeout(async () => {
       card.remove();
@@ -2458,7 +2470,7 @@
     if (!topCard || String(topCardId) !== targetIdStr) {
       triggerHaptic(action === "superlike" ? "heavy" : "medium");
       if (isProj) {
-        sendProjectSwipe(profile.id, action, comment, profile).then(ok => { if (!ok) showAppToast("Не удалось подтвердить отклик"); });
+        sendProjectSwipe(profile.id, action, comment, profile).then(ok => { if (ok === false) showAppToast("Не удалось подтвердить отклик"); });
       } else {
         sendSwipe(profile.user_id || profile.id, action, comment, profile);
       }
@@ -2784,6 +2796,7 @@
 
   function initDesktopKeyboardNavigation() {
     window.addEventListener("keydown", (e) => {
+      if (document.getElementById('projectApplication')?.open) return;
       const activeTag = document.activeElement ? document.activeElement.tagName.toLowerCase() : "";
       const isInput = document.activeElement && (
         document.activeElement.isContentEditable ||
@@ -2934,31 +2947,74 @@
     }
   }
 
+  const applicationLabels = new Map(Object.entries({
+    pending: 'Заявка отправлена', viewed: 'Просмотрено', shortlisted: 'В шорт-листе',
+    accepted: 'Одобрено', invited: 'Есть приглашение', joined: 'В команде',
+    rejected: 'Отклонено', withdrawn: 'Отозвано', expired: 'Срок истёк'
+  }));
+
+  function requestApplication(project, action, comment) {
+    const dialog = document.getElementById('projectApplication');
+    if (dialog.open) return null;
+    const form = dialog.querySelector('form');
+    const error = form.querySelector('[role=alert]');
+    const roles = parseRolesList(project.required_roles);
+    form.reset();
+    form.elements.role.replaceChildren(...(roles.length ? roles : ['Участник']).map(role => new Option(role, role)));
+    form.elements.comment.value = comment || '';
+    form.querySelector('h3').textContent = `Отклик: ${project.title}`;
+    error.textContent = '';
+    return new Promise(resolve => {
+      let busy = false;
+      const lock = value => {
+        busy = value;
+        for (const field of form.elements) field.disabled = value;
+      };
+      dialog.oncancel = event => { if (busy) event.preventDefault(); };
+      dialog.onclose = () => resolve(null);
+      form.querySelector('#applyCancel').onclick = () => dialog.close();
+      form.onsubmit = async event => {
+        event.preventDefault();
+        if (busy) return;
+        lock(true);
+        error.textContent = '';
+        try {
+          const res = await apiFetch('/api/webapp/projects/swipe', {
+            method: 'POST', body: JSON.stringify({
+              project_id: project.id, action, role: form.elements.role.value,
+              comment: form.elements.comment.value.trim(),
+              share_career: form.elements.shareCareer.checked,
+              share_portfolio: form.elements.sharePortfolio.checked
+            })
+          });
+          if (res?.status !== 'ok' || res._httpOk === false || !res.application) throw new Error();
+          project.is_swiped = true;
+          project.application_status = res.application.status;
+          resolve(true);
+          dialog.close();
+          showAppToast('Отклик отправлен');
+        } catch {
+          error.textContent = 'Не удалось отправить отклик. Попробуйте ещё раз.';
+        } finally {
+          lock(false);
+        }
+      };
+      dialog.showModal();
+    });
+  }
+
   async function sendProjectSwipe(projectId, action, comment = null, project = null) {
     const key = `proj_${projectId}`;
-    if (pendingSwipeIds.has(key)) {
-      console.warn("⚠️ Project swipe already in flight:", projectId);
-      return;
-    }
+    if (pendingSwipeIds.has(key)) return null;
     pendingSwipeIds.add(key);
     try {
-      const res = await apiFetch("/api/webapp/projects/swipe", {
-        method: "POST",
-        body: JSON.stringify({ project_id: projectId, action: action, comment: comment }),
+      if (action !== 'skip') return await requestApplication(project, action, comment);
+      const res = await apiFetch('/api/webapp/projects/swipe', {
+        method: 'POST', body: JSON.stringify({ project_id: projectId, action, comment })
       });
-      if (res && res.is_match) {
-        showMatchPopup(
-          {
-            name: project?.founder?.name || "Фаундер стартапа",
-            photos: [project?.founder?.avatar_url],
-            match_id: res.match?.id || res.match?.match_id,
-          },
-          project
-        );
-      }
-      return res?.status === "ok" && res._httpOk !== false;
+      return res?.status === 'ok' && res._httpOk !== false;
     } catch (e) {
-      console.error("Project swipe error:", e);
+      console.error('Project swipe error:', e);
       return false;
     } finally {
       pendingSwipeIds.delete(key);
@@ -3084,7 +3140,8 @@
     });
 
     card.addEventListener("click", () => {
-      openProjectDetailsModal(project);
+      // A drag can dispatch a final click behind the application dialog.
+      if (!state.isSwiping) openProjectDetailsModal(project);
     });
 
     return card;
@@ -5274,6 +5331,7 @@
   }
 
   function openSuperlikeModal(profile) {
+    if (profile?.is_project) return handleSwipeAction(profile, 'superlike');
     state.selectedCandidateForSuperlike = profile;
     const balance = state.currentUser?.superlike_balance || 0;
     const balanceLabel = document.getElementById("superlikeBalanceLabel");
@@ -10039,7 +10097,7 @@
           ${uiIcon("edit").outerHTML} Мой проект
         </button>
       `;
-    } else if (proj.is_matched) {
+    } else if (proj.is_matched && !proj.application_status) {
       actionBtnHtml = `
         <button class="btn-project-apply connected in-team" disabled>
           ${uiIcon("party").outerHTML} В команде
@@ -10048,7 +10106,7 @@
     } else if (proj.is_swiped) {
       actionBtnHtml = `
         <button class="btn-project-apply connected pending" disabled>
-          ${uiIcon("ok").outerHTML} Заявка отправлена
+          ${uiIcon("ok").outerHTML} ${applicationLabels.get(proj.application_status) || 'Заявка отправлена'}
         </button>
       `;
     } else {
@@ -10112,7 +10170,6 @@
       } else {
         applyBtn.disabled = false;
         applyBtn.textContent = 'Хочу в команду!';
-        showAppToast('Не удалось подтвердить отклик. Попробуйте ещё раз.');
       }
     });
 
@@ -10211,7 +10268,7 @@
           openProjectCreateModal(proj);
         });
       } else if (proj.is_matched || proj.is_swiped) {
-        footer.textContent = proj.is_matched ? 'Взаимный интерес' : 'Заявка отправлена';
+        footer.textContent = applicationLabels.get(proj.application_status) || (proj.is_matched ? 'Взаимный интерес' : 'Заявка отправлена');
       } else {
         footer.innerHTML = `
           <button class="btn-secondary" id="detailSkipBtn">${uiIcon("close").outerHTML} Пропустить</button>
@@ -10346,132 +10403,138 @@
     }
   }
 
-  async function openFounderCandidatesModal(projectId, projectTitle) {
-    const modal = document.getElementById("founderCandidatesModal");
-    const titleEl = document.getElementById("candidatesModalTitle");
-    const listEl = document.getElementById("founderCandidatesList");
-    if (!modal || !listEl) return;
+  const pastApplications = new Set(['joined', 'rejected', 'withdrawn', 'expired']);
+  const applicationActions = new Map(Object.entries({
+    shortlisted: 'В шорт-лист', accepted: 'Одобрить', rejected: 'Отклонить',
+    invited: 'Пригласить', joined: 'Принять приглашение', withdrawn: 'Отозвать отклик'
+  }));
 
-    if (titleEl) titleEl.textContent = `Отклики: ${projectTitle}`;
-    listEl.innerHTML = `
-      <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;padding:40px 20px;color:var(--text-muted);">
-        <div style="font-size:36px;margin-bottom:12px;animation:figmaHeartPulse 1s infinite;">${uiIcon("people").outerHTML}</div>
-        <div style="font-size:14px;font-weight:600;color:#F59E0B;">Загрузка кандидатов...</div>
-      </div>
-    `;
-    modal.style.display = "flex";
-    modal.classList.add("active");
+  function nextApplicationActions(status, founder) {
+    if (!applicationLabels.has(status) || pastApplications.has(status)) return [];
+    if (!founder) return status === 'invited' ? ['joined', 'withdrawn'] : ['withdrawn'];
+    if (status === 'invited') return [];
+    if (status === 'accepted') return ['invited'];
+    if (status === 'shortlisted') return ['accepted', 'rejected', 'invited'];
+    return ['shortlisted', 'accepted', 'rejected', 'invited'];
+  }
 
+  function applicationDetails(app, founder) {
+    const candidate = app.candidate || {};
+    const career = app.share_career && app.career;
+    const fields = [app.message];
+    if (founder) fields.push(candidate.project_role, candidate.project_skills, candidate.project_bio);
+    if (career) fields.push('Карьера', career.goal, career.skills, career.format);
+    const urls = app.share_portfolio && Array.isArray(app.portfolio) ? app.portfolio : [];
+    const links = urls.map(value => {
+      try {
+        const url = new URL(value);
+        if (['https:', 'http:'].includes(url.protocol)) {
+          return `<a href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer">Портфолио · ${escapeHtml(url.hostname)}</a>`;
+        }
+      } catch { /* Invalid portfolio entry */ }
+      return '';
+    });
+    return fields.filter(Boolean).map(value => `<p>${escapeHtml(String(value))}</p>`).join('') + links.join('');
+  }
+
+  async function openFounderCandidatesModal(projectId = null, projectTitle = '') {
+    const founder = projectId !== null;
+    const modal = document.getElementById('founderCandidatesModal');
+    document.getElementById('candidatesModalTitle').textContent = founder ? `Отклики: ${projectTitle}` : 'Мои отклики';
+    const panel = document.createElement('div');
+    panel.className = 'application-stack';
+    document.getElementById('founderCandidatesList').replaceChildren(panel);
+    panel.textContent = 'Загрузка…';
+    modal.style.display = 'flex';
+    modal.classList.add('active');
+    let apps;
     try {
-      const res = await apiFetch(`/api/webapp/projects/${projectId}/candidates`);
-      if (!res || !res.candidates || res.candidates.length === 0) {
-        listEl.innerHTML = `
-          <div class="career-empty-state">
-            <div class="career-empty-icon">${uiIcon("sparkles").outerHTML}</div>
-            <h3 class="career-empty-title">Пока нет новых откликов</h3>
-            <p class="career-empty-desc">
-              Как только студенты проявят интерес к проекту, их заявки и профили появятся здесь.
-            </p>
-          </div>
-        `;
-        return;
-      }
-
-      listEl.innerHTML = "";
-      res.candidates.forEach((cand) => {
-        const row = document.createElement("div");
-        row.className = "founder-candidate-card";
-
-        const candUni = [cand.university, cand.year ? `${cand.year} курс` : "", cand.major].filter(Boolean).join(" • ");
-
-        row.innerHTML = `
-          <div class="founder-candidate-header">
-            <img src="${escapeHtml(cand.avatar_url)}" class="founder-candidate-avatar" alt="${escapeHtml(cand.name)}" onerror="this.src='/static/webapp/assets/mascot_hero_3d.jpg';" />
-            <div class="founder-candidate-info">
-              <h4 class="founder-candidate-name">${escapeHtml(cand.name)}</h4>
-              ${candUni ? `<p class="founder-candidate-uni">${escapeHtml(candUni)}</p>` : ""}
-            </div>
-          </div>
-
-          ${cand.project_role ? `<div class="founder-candidate-badge">${uiIcon("target").outerHTML} Роль: ${escapeHtml(cand.project_role)}</div>` : ""}
-          ${cand.project_skills ? `<div class="founder-candidate-skills">${uiIcon("laptop").outerHTML} <b>Стек:</b> ${escapeHtml(cand.project_skills)}</div>` : ""}
-          ${cand.project_bio ? `<p class="founder-candidate-bio">"${escapeHtml(cand.project_bio)}"</p>` : ""}
-          ${cand.comment ? `<div class="founder-candidate-pitch-box"><img class="sm-icon" src="/static/webapp/icons/chat.svg" alt="" /> <b>Питч:</b> ${escapeHtml(cand.comment)}</div>` : ""}
-
-          <div class="founder-candidate-actions">
-            <button class="btn-secondary-sm" data-action="skip">${uiIcon("close").outerHTML} Пропустить</button>
-            <button class="btn-primary-sm" style="background:linear-gradient(135deg, #F59E0B, #D97706);" data-action="accept">${uiIcon("handshake").outerHTML} В команду!</button>
-          </div>
-        `;
-
-        const skipBtn = row.querySelector("[data-action='skip']");
-        skipBtn?.addEventListener("click", async () => {
-          triggerHaptic("light");
-          row.style.opacity = "0.4";
-          try {
-            await apiFetch(`/api/webapp/projects/${projectId}/swipe_candidate`, {
-              method: "POST",
-              body: JSON.stringify({
-                candidate_id: cand.user_id,
-                candidate_user_id: cand.user_id,
-                action: "skip",
-              }),
-            });
-            row.remove();
-            loadMyProjects();
-            if (listEl.children.length === 0) {
-              openFounderCandidatesModal(projectId, projectTitle);
-            }
-          } catch (e) {
-            console.error("Skip candidate error:", e);
-            row.style.opacity = "1";
-          }
-        });
-
-        const acceptBtn = row.querySelector("[data-action='accept']");
-        acceptBtn?.addEventListener("click", async () => {
-          triggerHaptic("success");
-          acceptBtn.disabled = true;
-          acceptBtn.innerHTML = symbolHTML("⏳ Принимаем...");
-          try {
-            const mRes = await apiFetch(`/api/webapp/projects/${projectId}/swipe_candidate`, {
-              method: "POST",
-              body: JSON.stringify({
-                candidate_id: cand.user_id,
-                candidate_user_id: cand.user_id,
-                action: "like",
-              }),
-            });
-            if (mRes && mRes.status === "ok") {
-              row.remove();
-              closeFounderCandidatesModal();
-              loadMyProjects();
-              const matchId = mRes.match_id || mRes.match?.id || mRes.match?.match_id;
-              showMatchPopup({
-                name: cand.name,
-                photo_url: cand.avatar_url,
-                match_id: matchId,
-              });
-              showAppToast(`🎉 ${cand.name} принят(а) в команду!`);
-            } else {
-              acceptBtn.disabled = false;
-              acceptBtn.innerHTML = symbolHTML("🤝 В команду!");
-              showAppToast(mRes?.detail || "Не удалось принять кандидата");
-            }
-          } catch (e) {
-            console.error("Accept candidate error:", e);
-            acceptBtn.disabled = false;
-            acceptBtn.innerHTML = symbolHTML("🤝 В команду!");
-            showAppToast("Ошибка при принятии кандидата");
-          }
-        });
-
-        listEl.appendChild(row);
-      });
-    } catch (e) {
-      console.error("[StudMatch] Load candidates error:", e);
-      listEl.innerHTML = `<div class="career-empty-state"><p class="career-empty-desc">Ошибка загрузки кандидатов</p></div>`;
+      const path = founder ? `projects/${encodeURIComponent(projectId)}/applications` : 'applications';
+      const res = await apiFetch(`/api/webapp/${path}`);
+      if (res?.status !== 'ok' || res._httpOk === false || !Array.isArray(res.applications)) throw new Error();
+      apps = res.applications;
+    } catch {
+      panel.innerHTML = '<p>Не удалось загрузить отклики.</p><button class="btn-secondary-sm">Повторить</button>';
+      panel.querySelector('button').onclick = () => openFounderCandidatesModal(projectId, projectTitle);
+      return;
     }
+    panel.innerHTML = `
+      <div class="application-actions">
+        <button class="btn-primary-sm">Активные</button><button class="btn-secondary-sm">История</button>
+      </div>
+      <select aria-label="Роль"><option value="">Все роли</option></select>
+      <p role="alert"></p><section></section>`;
+    const [activeBtn, historyBtn] = panel.querySelectorAll('button');
+    const filter = panel.querySelector('select');
+    const list = panel.querySelector('section');
+    const error = panel.querySelector('[role=alert]');
+    filter.hidden = !founder;
+    for (const role of new Set(apps.map(app => app.role).filter(Boolean))) filter.add(new Option(role, role));
+    let history = false;
+    const expanded = new Set();
+    const saving = new Set();
+
+    async function update(app, status) {
+      if (saving.has(app.id)) return;
+      saving.add(app.id);
+      error.textContent = '';
+      render();
+      try {
+        const res = await apiFetch(`/api/webapp/applications/${encodeURIComponent(app.id)}/status`, {
+          method: 'POST', body: JSON.stringify({ status })
+        });
+        if (res?.status !== 'ok' || res._httpOk === false || res.application?.id !== app.id) throw new Error();
+        Object.assign(app, res.application);
+        if (founder && currentProjectsView === 'my') loadMyProjects();
+        if (pastApplications.has(app.status)) showAppToast(applicationLabels.get(app.status));
+      } catch {
+        error.textContent = 'Статус не изменён. Обновите список или повторите попытку.';
+      } finally {
+        saving.delete(app.id);
+        render();
+      }
+    }
+
+    function render() {
+      activeBtn.className = history ? 'btn-secondary-sm' : 'btn-primary-sm';
+      historyBtn.className = history ? 'btn-primary-sm' : 'btn-secondary-sm';
+      list.replaceChildren();
+      for (const app of apps) {
+        if (pastApplications.has(app.status) !== history || (filter.value && app.role !== filter.value)) continue;
+        const row = document.createElement('article');
+        row.className = 'candidate-app-item';
+        const open = expanded.has(app.id);
+        const name = founder ? app.candidate?.name || 'Кандидат' : app.title;
+        const date = new Date(app.updated_at || app.created_at);
+        row.innerHTML = `
+          <strong>${escapeHtml(name)} · ${escapeHtml(app.role)}</strong>
+          <span>${applicationLabels.get(app.status) || 'Нет данных'}</span>
+          <small>${Number.isNaN(date.valueOf()) ? '' : date.toLocaleDateString('ru-RU')}</small>
+          <button class="btn-secondary-sm" aria-expanded="${open}">${open ? 'Свернуть' : 'Подробнее'}</button>
+          ${open ? applicationDetails(app, founder) : ''}
+          <div class="application-actions"></div>`;
+        row.querySelector('button').onclick = () => {
+          if (open) expanded.delete(app.id); else expanded.add(app.id);
+          if (!open && founder && app.status === 'pending') update(app, 'viewed');
+          else render();
+        };
+        for (const status of nextApplicationActions(app.status, founder)) {
+          const button = document.createElement('button');
+          button.className = 'btn-secondary-sm';
+          button.dataset.status = status;
+          button.textContent = applicationActions.get(status);
+          button.disabled = saving.has(app.id);
+          button.onclick = () => update(app, status);
+          row.lastElementChild.append(button);
+        }
+        list.append(row);
+      }
+      if (!list.childElementCount) list.textContent = history ? 'История пока пуста' : 'Нет активных откликов';
+    }
+    activeBtn.onclick = () => { history = false; render(); };
+    historyBtn.onclick = () => { history = true; render(); };
+    filter.onchange = render;
+    render();
   }
 
   function closeFounderCandidatesModal() {
@@ -10887,6 +10950,7 @@
     });
 
     // 9. Founder Candidates Modal close & backdrop
+    document.getElementById('myApplications')?.addEventListener('click', () => openFounderCandidatesModal());
     document.getElementById("founderCandidatesCloseBtn")?.addEventListener("click", () => {
       closeFounderCandidatesModal();
     });

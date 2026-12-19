@@ -474,6 +474,7 @@
 
         <!-- STUDMATCH: My Projects View -->
         <div class="projects-my-view" id="projectsMyView" style="display: none;">
+          <button class="btn-secondary" id="myApplications">Мои отклики</button>
           <div class="projects-my-header">
             <div>
               <h3 class="projects-my-title"><img class="sm-icon sm-symbol" src="/static/webapp/icons/bookmark.svg" alt="" /> Мои проекты и стартапы</h3>
@@ -1659,6 +1660,19 @@
       </div>
     </div>
   </div>
+
+  <dialog id="projectApplication" aria-labelledby="applyTitle">
+    <form class="application-stack">
+      <h3 id="applyTitle"></h3>
+      <label>Роль<select required name="role"></select></label>
+      <label>Сообщение команде<textarea name="comment" rows="4" maxlength="500" placeholder="Чем вы можете помочь проекту?"></textarea></label>
+      <label><input id="shareCareer" type="checkbox"> Поделиться карьерным профилем</label>
+      <label><input id="sharePortfolio" type="checkbox"> Поделиться портфолио</label>
+      <p role="alert"></p>
+      <button class="btn-primary" type="submit">Отправить отклик</button>
+      <button class="btn-secondary" type="button" id="applyCancel">Отмена</button>
+    </form>
+  </dialog>
 
   <!-- STUDMATCH: Founder Candidates Inbox Modal -->
   <div class="modal-overlay" id="founderCandidatesModal" style="display: none;">

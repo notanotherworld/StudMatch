@@ -1936,6 +1936,8 @@ async def pswipe_skip_callback(callback: CallbackQuery, user: User, db: AsyncSes
             )
             .limit(1)
         )
+        if existing_proj_swipe and existing_proj_swipe.action in (SwipeAction.like, SwipeAction.superlike):
+            return await callback.answer('Для отзыва заявки откройте /applications', show_alert=True)
         if existing_proj_swipe is None:
             from database.crud import track_daily_quest_event
             await track_daily_quest_event(db, user.id, "swipes_15")

@@ -1450,10 +1450,10 @@ async def _render_my_projects(message: Message, user: User, db: AsyncSession):
         lines.append(f"{idx}. <b>{html.escape(p.title)}</b> ({html.escape(str(p.stage or ''))}) — {cand_badge}")
 
         p_hex = p.id.hex
-        if cand_count > 0:
-            builder.button(text=f"👥 Отклики «{p.title[:12]}» ({cand_count})", callback_data=f"fcand:list:{p_hex}")
+        builder.button(text=f"👥 Отклики «{p.title[:12]}» ({cand_count})", callback_data=f"fcand:list:{p_hex}")
         builder.button(text=f"🗑 Удалить «{p.title[:12]}»", callback_data=f"projects:delete:{p_hex}")
 
+    builder.button(text="Мои отклики", callback_data="pi:mine:0:0")
     builder.button(text="➕ Создать ещё проект", callback_data="projects:create")
     builder.button(text="💡 Смотреть ленту проектов", callback_data="top:swipe_next")
     builder.adjust(1)

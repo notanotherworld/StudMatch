@@ -90,6 +90,11 @@ async def test_failed_swipe_and_more():
         await page.locator('#projectsDeckBtn').click()
         button = page.locator('.project-card-swipe .project-like').last
         await button.click()
+        async def submit_failure():
+            await page.locator('#projectApplication [type=submit]').click()
+            await page.locator('#projectApplication [role=alert]').wait_for()
+            await page.locator('#applyCancel').click()
+        await submit_failure()
         await page.wait_for_timeout(800)
         assert len(posts) == 1 and await button.is_visible()
         await page.locator('#btnProjectsSubnavFeed').click()
@@ -99,6 +104,7 @@ async def test_failed_swipe_and_more():
         await first.locator('[data-action=details]').click()
         assert await page.locator('#detailLikeBtn').is_visible()
         await page.locator('#detailLikeBtn').click()
+        await submit_failure()
         await page.wait_for_timeout(500)
         assert len(posts) == 2
         assert await first.locator('[data-action=apply]').is_enabled()
