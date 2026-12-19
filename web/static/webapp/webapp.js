@@ -13431,30 +13431,55 @@
     s.isSpinning = true;
     paintWheel();
     triggerHaptic('medium');
+    const rotor = fw('fortuneWheelCanvas');
+    const gentle = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    const started = performance.now();
+    const initial = s.currentRotation;
+    let angle = initial, frame;
+    function rotate(degrees) {
+      angle = degrees;
+      rotor.style.transform = `rotate(${degrees}deg)`;
+    }
+    function waiting(now) {
+      rotate(initial + Math.max(0, now - started) * (gentle ? .10 : .78));
+      frame = requestAnimationFrame(waiting);
+    }
+    frame = requestAnimationFrame(waiting);
     let resp;
     try {
       resp = await apiFetch('/api/webapp/economy/wheel/spin', {
         method:'POST', body:JSON.stringify({use_paid:usePaid}),
       });
     } catch { /* Never replay a possibly debited spin. */ }
+    cancelAnimationFrame(frame);
     if (!(resp?.ok || ['ok','success'].includes(resp?.status)) || !resp.sector) {
+      rotate(initial);
       s.isSpinning = s.ready = false;
       s.error = resp?.message || 'Результат не подтверждён. Проверьте баланс.';
       paintWheel();
       return;
     }
-    const index = s.sectors.findIndex(x => x.id === resp.sector.sector_id);
+    const index = s.sectors.findIndex(x => Number(x.id) === Number(resp.sector.sector_id));
     if (index >= 0) {
-      const rotor = fw('fortuneWheelCanvas');
-      const target = 1440 - index * 360 / s.sectors.length;
-      const from = `rotate(${s.currentRotation}deg)`, to = `rotate(${target}deg)`;
-      s.currentRotation = target % 360;
-      rotor.style.transform = `rotate(${s.currentRotation}deg)`;
-      rotor.style.setProperty('--landed', `${s.currentRotation}deg`);
-      if (rotor.animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        await rotor.animate([{transform:from},{transform:to}],{duration:2850,easing:'cubic-bezier(.15,.65,.15,1)'}).finished.catch(()=>{});
-      }
+      const landing = (360 - index * 360 / s.sectors.length) % 360;
+      const from = angle;
+      const distance = (landing - from % 360 + 360) % 360;
+      const travel = gentle ? (distance < 45 ? distance + 360 : distance) : 1080 + distance;
+      const duration = gentle ? 800 : 2900;
+      await new Promise(resolve => {
+        const start = performance.now();
+        function settle(now) {
+          const progress = Math.min(1, Math.max(0, (now - start) / duration));
+          rotate(from + travel * (1 - (1 - progress) ** 2));
+          if (progress < 1) requestAnimationFrame(settle);
+          else resolve();
+        }
+        requestAnimationFrame(settle);
+      });
+      s.currentRotation = landing;
+      rotor.style.setProperty('--landed', `${landing}deg`);
     }
+    rotate(s.currentRotation);
     s.isSpinning = false;
     if (resp.new_balance !== undefined) {
       s.balance = resp.new_balance;

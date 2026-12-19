@@ -90,3 +90,50 @@ async def test_failed_spin_refresh_does_not_repeat_charge():
         assert await page.is_disabled("#btnSpinWheelPaid")
         assert not await page.is_visible("#fortuneWinModal")
         assert attempts == [{"use_paid": False}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("motion", ["reduce", "no-preference"])
+async def test_visible_rotation_before_reply_and_landing(motion):
+    import asyncio
+
+    release = asyncio.Event()
+    calls = []
+
+    async def api(path, q, req):
+        if path == "economy/wheel/status":
+            return dict(status="success", credits_balance=10, can_spin_free=True)
+        if path == "economy/wheel/spin":
+            calls.append(req.post_data_json)
+            await release.wait()
+            return dict(
+                status="success",
+                sector=dict(
+                    sector_id=5, sector_code="boost_6h", sector_title="Буст 6 часов"
+                ),
+            )
+
+    async with deck(api) as page:
+        await page.emulate_media(reduced_motion=motion)
+        await page.click("#openShopBtn")
+        await page.click("#btnOpenFortuneWheel")
+        rotor = page.locator("#fortuneWheelCanvas")
+        await rotor.evaluate("el=>{el.animate=undefined}")
+        await page.click("#wheelCenterCapBtn")
+        try:
+            samples = []
+            for _ in range(4):
+                await page.wait_for_timeout(70)
+                samples.append(
+                    await rotor.evaluate("el=>getComputedStyle(el).transform")
+                )
+            assert len(set(samples)) >= 3
+            assert not await page.is_visible("#fortuneWinModal")
+            assert await page.is_disabled("#wheelCenterCapBtn")
+        finally:
+            release.set()
+        await page.wait_for_selector('#fortuneWinRewardPill:text("Буст")')
+        assert await rotor.evaluate(
+            "el=>{const a=el.getBoundingClientRect(),b=el.children[5].firstChild.getBoundingClientRect();return Math.abs(b.x+b.width/2-a.x-a.width/2)<2 && b.y<a.y+a.height/3}"
+        )
+        assert calls == [{"use_paid": False}]
