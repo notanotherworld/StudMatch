@@ -2064,6 +2064,7 @@ async def get_projects_feed(
     exclude_swiped: bool = True,
     exclude_own: bool = True,
     before=None,
+    catalog_options=None,
 ) -> List[Project]:
     # ISO dates sort chronologically; legacy cards have no deadline or status.
     from . import project_lifecycle as life
@@ -2107,6 +2108,7 @@ async def get_projects_feed(
                 Project.title.ilike(q_term),
                 Project.pitch.ilike(q_term),
                 Project.description.ilike(q_term),
+                func.lower(Project.details['skills'].as_string()).like(q_term.lower()),
             )
         )
 
@@ -2126,9 +2128,17 @@ async def get_projects_feed(
             free = ~func.coalesce(json_cast(Project.details['_taken'],JSONB).has_key(value),False)
         stmt = stmt.where(select(1).where(free,value.icontains(role.strip(), autoescape=True)).correlate(Project).exists())
     from .project_rank import rank
-    if before and not exclude_swiped:
+    options = catalog_options or {}
+    if 'ids' in options:
+        stmt=stmt.where(Project.id.in_(options['ids']))
+    if options.get('verified'):
+        stmt=stmt.where(User.email_verified.is_(True))
+    if options.get('skipped'):
+        stmt=stmt.where(select(Swipe.id).where(Swipe.to_project_id==Project.id,Swipe.from_user_id==viewer_user_id,
+            Swipe.to_user_id==Project.user_id,Swipe.action==SwipeAction.skip,Swipe.mode==ModeEnum.projects).exists())
+    if before and not exclude_swiped and not options:
         stmt=stmt.where(cursor_condition)
-    ranked=await rank(db,stmt,priority,viewer_user_id,exclude_swiped,before,offset,limit)
+    ranked=await rank(db,stmt,priority,viewer_user_id,exclude_swiped,before,offset,limit,options)
     if ranked is not None:
         return ranked
     if before and exclude_swiped:

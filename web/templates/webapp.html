@@ -247,13 +247,14 @@
         <!-- Projects Subnav Switcher: Swipes vs Feed vs My Projects -->
         <div class="projects-subnav-toggle" id="projectsSubnavToggle" style="display: none;">
           <button class="projects-subnav-btn active" id="btnProjectsSubnavSwipe" data-projects-view="swipe">
-            Лента
+            Для вас
           </button>
           <button class="projects-subnav-btn" id="btnProjectsSubnavFeed" data-projects-view="feed">
             Каталог
           </button>
+          <button class="projects-subnav-btn" id="btnProjectsSaved" data-projects-view="saved">Избранное</button>
           <button class="projects-subnav-btn" id="btnProjectsSubnavMy" data-projects-view="my">
-            Мои проекты
+            Мои
           </button>
         </div>
 
@@ -428,7 +429,7 @@
           <div class="projects-search-bar">
             <div class="projects-search-box">
               <img class="sm-icon" src="/static/webapp/icons/search.svg" alt="" />
-              <input type="text" id="projectsSearchInput" class="projects-search-input" placeholder="Поиск проектов, стартапов, стека..." />
+              <input type="text" id="projectsSearchInput" class="projects-search-input" placeholder="Поиск по названию и стеку" />
               <button class="projects-search-clear-btn" id="projectsSearchClearBtn" style="display:none;"><img class="sm-icon sm-symbol" src="/static/webapp/icons/close.svg" alt="Закрыть" /></button>
             </div>
             <button class="projects-create-quick-btn" id="openProjectCreateBtn" title="Создать проект">
@@ -436,6 +437,32 @@
             </button>
           </div>
 
+          <div class="px-tools">
+            <button type="button" id="pxFilters"><img class="sm-icon" alt="" src="/static/webapp/icons/filters.svg"> Фильтры <span></span></button>
+            <select id="pxSort" aria-label="Сортировка">
+              <option value="default">По актуальности</option><option value="fit">По совместимости</option>
+              <option value="new">Сначала новые</option><option value="popular">По откликам</option>
+              <option value="updated">Недавно обновлены</option><option value="urgent">Скоро дедлайн</option>
+            </select>
+          </div>
+          <dialog id="pxSheet" aria-labelledby="pxTitle"><form id="pxForm">
+            <header><h3 id="pxTitle">Фильтры проектов</h3><button type="button" aria-label="Закрыть" id="pxClose">×</button></header>
+            <div class="px-scroll"><div class="px-fields">
+              <label>Направление<input name="category" placeholder="Наука, IT…"></label>
+              <label>Роль<input name="role" placeholder="Backend"></label>
+              <label class="px-wide">Навыки через запятую<input name="skill" placeholder="Python, SQL"></label>
+              <label>Часов в неделю до<input name="hours" type="number" min="1" max="168" placeholder="10"></label>
+              <label>Формат<input name="format" placeholder="Удалённо"></label>
+              <label>Условия<input name="conditions" placeholder="Оплата"></label>
+              <label>Опыт<input name="experience" placeholder="Начальный"></label>
+              <label>Город<input name="city" placeholder="Москва"></label>
+              <label>Вуз<input name="university" placeholder="Название вуза"></label>
+            </div>
+            <label class="px-check"><input type="checkbox" name="verified"> Только проверенные основатели</label>
+            <label class="px-check"><input type="checkbox" name="skipped"> Только пропущенные проекты</label>
+            <small>В каталоге только проекты с открытым набором.</small></div>
+            <footer><button type="button" id="pxReset">Сбросить</button><button type="submit" class="btn-primary">Применить</button></footer>
+          </form></dialog>
           <!-- Stage Chips -->
           <div class="projects-stages-bar" id="projectsStageChips">
             <button class="project-stage-chip active" data-stage="all"><img class="sm-icon" src="/static/webapp/icons/feed.svg" alt="" /> Все стадии</button>
@@ -474,7 +501,7 @@
 
         <!-- STUDMATCH: My Projects View -->
         <div class="projects-my-view" id="projectsMyView" style="display: none;">
-          <button class="btn-secondary" id="myApplications">Мои отклики</button>
+          <div class="px-mine"><button id="myApplications">Мои отклики</button><button id="pxInvites">Приглашения</button><button id="pxTeams">Мои команды</button></div>
           <div class="projects-my-header">
             <div>
               <h3 class="projects-my-title"><img class="sm-icon sm-symbol" src="/static/webapp/icons/bookmark.svg" alt="" /> Мои проекты и стартапы</h3>

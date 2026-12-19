@@ -3117,6 +3117,7 @@ async def webapp_projects_feed(
     cursor: Optional[str] = None,
     student: User = Depends(get_current_student),
     db: AsyncSession = Depends(get_db),
+    filters: Optional[str] = None,
 ):
     """
     Лента студенческих проектов и стартапов:
@@ -3130,13 +3131,24 @@ async def webapp_projects_feed(
     if cursor is not None:
         try:
             stamp, pid, *tail = cursor.split('|')
-            if tail not in ([],['0'],['1']):
+            if len(tail)>2 or (tail and tail[0] not in ('0','1')):
                 raise ValueError
             before = datetime.fromisoformat(stamp), uuid.UUID(pid), int(tail[0]) if tail else 0
+            if len(tail)==2:
+                before += (int(tail[1]),)
             if not before[0].tzinfo and db.get_bind().dialect.name != 'sqlite':
                 raise ValueError
         except ValueError:
             raise HTTPException(422, 'Некорректный курсор') from None
+    options = {}
+    if catalog and filters:
+        from database.project_rank import Catalog
+        try:
+            if len(filters)>6000:
+                raise ValueError
+            options=Catalog.model_validate_json(filters).model_dump(exclude_defaults=True)
+        except ValueError:
+            raise HTTPException(422,'Проверьте параметры поиска') from None
     exclude_swiped = not catalog
     exclude_own = not catalog
 
@@ -3147,11 +3159,13 @@ async def webapp_projects_feed(
         stage=stage,
         role=role,
         exclude_swiped=exclude_swiped,
-        exclude_own=exclude_own, before=before, limit=31,
+        exclude_own=exclude_own, before=before, limit=31, catalog_options=options,
     )
     more = len(projects) > 30
     projects = projects[:30]
     next_cursor = f'{projects[-1].created_at.isoformat()}|{projects[-1].id}|{projects[-1].feed_priority}' if more else None
+    if more and getattr(projects[-1], 'feed_sort_key', None) is not None:
+        next_cursor += f'|{projects[-1].feed_sort_key}'
 
     from database import applications
     page_ids = [p.id for p in projects]
@@ -3173,6 +3187,10 @@ async def webapp_projects_feed(
     matched_res = await db.execute(matched_stmt)
     matched_pids = set(matched_res.scalars().all())
 
+    from database.models import ProjectApplication as PA
+    from sqlalchemy import func as count_sql
+    occupied = {(pid,role):n for pid,role,n in await db.execute(select(PA.project_id,PA.role,count_sql.count()).where(
+        PA.project_id.in_(page_ids), PA.status.in_(['joined','invited'])).group_by(PA.project_id,PA.role))} if page_ids else {}
     cards = []
     for proj in projects:
         u = proj.user
@@ -3189,6 +3207,8 @@ async def webapp_projects_feed(
             "user_id": proj.user_id,
             "founder_id": proj.user_id,
             "is_my_project": is_my_proj,
+            "recent_founder": proj.feed_priority == 0,
+            "remaining": {role:max(0,n-occupied.get((proj.id,role),0)) for role,n in ((proj.details or {}).get('openings') or {}).items()},
             "compatibility": getattr(proj,"compatibility",None),
             "is_swiped": is_swiped,
             "application_status": states.get(proj.id),

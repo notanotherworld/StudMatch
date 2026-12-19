@@ -1731,11 +1731,99 @@
 
   let currentProjectsView = "swipe";
 
+  const pxKey = kind => `sm:projects:${state.currentUser?.id || window.Telegram?.WebApp?.initDataUnsafe?.user?.id || 'guest'}:${kind}`;
+  function pxRead(kind, fallback) {
+    try { return JSON.parse(localStorage.getItem(pxKey(kind))) || fallback; } catch { return fallback; }
+  }
+  function pxWrite(kind, value) {
+    try { localStorage.setItem(pxKey(kind), JSON.stringify(value)); return true; }
+    catch { showAppToast('Не удалось сохранить на устройстве'); return false; }
+  }
+  const pxIds = () => { const ids=pxRead('saved', []); return Array.isArray(ids) ? ids : []; };
+  let pxOptions = {}, pxSaved = false, pxUser = '';
+  function pxRefresh() {
+    document.querySelectorAll('.save-project').forEach(button => {
+      const yes = pxIds().includes(button.dataset.id);
+      button.setAttribute('aria-pressed',String(yes));
+      button.setAttribute('aria-label',yes ? 'Убрать из избранного' : 'В избранное');
+      button.title=button.getAttribute('aria-label');
+    });
+    document.querySelector('#pxFilters span').textContent = Object.keys(pxOptions).filter(k=>k!=='sort').length || '';
+    document.getElementById('pxSort').value=pxOptions.sort || 'default';
+  }
+  function pxButtons(el, p) {
+    const box=document.createElement('div'); box.className='px-actions';
+    box.innerHTML=`<button class="save-project">${uiIcon('bookmark').outerHTML}</button><button aria-label="Поделиться проектом"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2"><path d="M9 10l6-4M9 14l6 4"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="5" r="3"/><circle cx="18" cy="19" r="3"/></svg></button>`;
+    const [save,share]=box.children;
+    save.dataset.id=String(p.id);
+    const yes=pxIds().includes(save.dataset.id);
+    save.setAttribute('aria-pressed',String(yes));
+    save.setAttribute('aria-label',yes?'Убрать из избранного':'В избранное');
+    for (const event of ['pointerdown','touchstart','mousedown','click']) box.addEventListener(event,e=>e.stopPropagation());
+    save.onclick=()=>{
+      const ids=new Set(pxIds()), id=save.dataset.id;
+      if (!ids.delete(id)) {
+        if (ids.size>=100) return showAppToast('В избранном уже 100 проектов');
+        ids.add(id);
+      }
+      if (!pxWrite('saved',[...ids])) return;
+      pxRefresh(); triggerHaptic('light');
+      if (pxSaved && currentProjectsView==='feed') loadProjectsFeed();
+      else showAppToast(ids.has(id)?'Сохранено в избранном':'Убрано из избранного');
+    };
+    share.onclick=async()=>{
+      const text=[p.title,p.pitch,parseRolesList(p.required_roles).join(' · '),safeUrl(p.demo_url,false)].filter(Boolean).join('\n');
+      try {
+        if (navigator.share) await navigator.share({text});
+        else { await navigator.clipboard.writeText(text); showAppToast('Описание скопировано'); }
+      } catch(e) { if(e.name!=='AbortError') showAppToast('Не удалось поделиться проектом'); }
+    };
+    el.append(box);
+  }
+  function pxFacts(p) {
+    const d=p.details||{};
+    const count=Object.values(p.remaining||{}).reduce((a,b)=>a+Number(b),0);
+    const items=[d.category,d.format,d.hours && `${d.hours} ч/нед.`,d.city,count && `Мест по ролям: ${count}`,d.deadline && `До ${String(d.deadline).split('-').reverse().join('.')}`];
+    const tech=Array.isArray(d.skills)?d.skills.slice(0,5):[];
+    return `<div class="px-facts">${items.filter(Boolean).map(x=>escapeHtml(String(x))).join(' · ')}${tech.length?`<div>${tech.map(x=>`<span>${escapeHtml(x)}</span>`).join('')}</div>`:''}</div>`;
+  }
+  function pxInit() {
+    const sheet=document.getElementById('pxSheet'), form=document.getElementById('pxForm');
+    const apply=()=>{pxWrite('filters',pxOptions);pxRefresh();sheet.close();loadProjectsFeed();};
+    document.getElementById('btnProjectsSaved').onclick=()=>setProjectsSubnavView('saved');
+    document.getElementById('pxFilters').onclick=()=>{
+      form.reset();
+      for(const field of form.elements) if(field.name){
+        if(field.type==='checkbox') field.checked=!!pxOptions[field.name];
+        else {field.value=pxOptions[field.name]||''; if(field.type==='text')field.maxLength=80;}
+      }
+      sheet.showModal();
+    };
+    document.getElementById('pxClose').onclick=()=>sheet.close();
+    document.getElementById('pxReset').onclick=()=>{pxOptions={};apply();};
+    form.onsubmit=e=>{
+      e.preventDefault();
+      for(const field of form.elements) if(field.name){
+        const value=field.type==='checkbox'?field.checked:field.value.trim();
+        if(value) pxOptions[field.name]=value; else delete pxOptions[field.name];
+      }
+      apply();
+    };
+    document.getElementById('pxSort').onchange=e=>{pxOptions.sort=e.target.value;apply();};
+    document.getElementById('pxInvites').onclick=()=>openFounderCandidatesModal(null,'','invited');
+    document.getElementById('pxTeams').onclick=()=>openFounderCandidatesModal(null,'','joined');
+  }
+
   function setProjectsSubnavView(view) {
+    pxSaved=view==='saved';
+    if(pxSaved) view='feed';
+    if(pxUser!==pxKey('filters')) {pxUser=pxKey('filters');pxOptions=pxRead('filters',{});}
+    pxRefresh();
+    document.getElementById('btnProjectsSaved').classList.toggle('active',pxSaved);
     currentProjectsView = view;
     triggerHaptic("light");
     document.getElementById("btnProjectsSubnavSwipe")?.classList.toggle("active", view === "swipe");
-    document.getElementById("btnProjectsSubnavFeed")?.classList.toggle("active", view === "feed");
+    document.getElementById("btnProjectsSubnavFeed")?.classList.toggle("active", view === "feed" && !pxSaved);
     document.getElementById("btnProjectsSubnavMy")?.classList.toggle("active", view === "my");
 
     const deckWrapper = document.querySelector(".deck-container");
@@ -3085,15 +3173,15 @@
 
         <div style="font-size:14px;font-weight:700;color:#F8FAFC;margin:4px 0;line-height:1.3;">
           ${projectFit(project)}
-          ${escapeHtml(project.pitch)}
+          <div class="px-summary">${escapeHtml(project.pitch)}</div>
         </div>
 
         ${rolesHtml}
 
         <div style="display:flex;align-items:center;gap:8px;margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.1);">
-          <img src="${escapeHtml(founderAvatar)}" style="width:28px;height:28px;border-radius:50%;object-fit:cover;border:1.5px solid #F59E0B;" alt="${escapeHtml(founder.name)}" />
+          <img src="${escapeHtml(founderAvatar)}" onerror="this.onerror=null;this.src='/static/webapp/assets/mascot_hero_3d.jpg'" style="width:28px;height:28px;border-radius:50%;object-fit:cover;border:1.5px solid #F59E0B;" alt="${escapeHtml(founder.name)}" />
           <div style="font-size:12px;color:#CBD5E1;">
-            <b>Фаундер:</b> ${escapeHtml(founder.name)} ${founderUni ? `(${escapeHtml(founderUni)})` : ""}
+            <b>Основатель:</b> ${escapeHtml(founder.name)} ${founder.verified ? uiIcon("verified").outerHTML : ""} ${founderUni ? `(${escapeHtml(founderUni)})` : ""}
           </div>
         </div>
 
@@ -3125,6 +3213,7 @@
       </div>
     `;
 
+    pxButtons(card.querySelector('.card-top-bar'),project);
     card.querySelectorAll(".action-btn").forEach((btn) => {
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -9965,6 +10054,20 @@
     const feedContainer = document.getElementById("projectsFeedList");
     if (!feedContainer) return;
     const reqSeq = ++projectsFeedRequestSeq;
+    document.getElementById('pxClearSaved')?.remove();
+    if (pxSaved && pxIds().length) {
+      const clear=document.createElement('button');
+      clear.id='pxClearSaved';
+      clear.className='btn-secondary';
+      clear.textContent=`Очистить избранное (${pxIds().length})`;
+      clear.onclick=()=>{
+        if(window.confirm('Удалить все закладки на этом устройстве, включая скрытые фильтрами?') && pxWrite('saved',[])) {
+          pxRefresh();
+          loadProjectsFeed();
+        }
+      };
+      feedContainer.before(clear);
+    }
 
     feedContainer.innerHTML = `
       <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;padding:40px 20px;color:var(--text-muted);">
@@ -9974,7 +10077,16 @@
     `;
 
     try {
-      let url = `/api/webapp/projects/feed?catalog=true&stage=${encodeURIComponent(projectsActiveStage)}&role=${encodeURIComponent(projectsActiveRole)}`;
+      if (pxSaved && !pxIds().length) {
+        feedContainer.innerHTML='<div class="px-empty"><h3>В избранном пока пусто</h3><p>Нажмите на закладку в карточке. Выбранные проекты сохранятся на этом устройстве.</p><button class="btn-secondary">Открыть каталог</button></div>';
+        feedContainer.querySelector('button').onclick=()=>setProjectsSubnavView('feed');
+        return;
+      }
+      const opts={...pxOptions};
+      if(pxSaved) opts.ids=pxIds();
+      if(projectsActiveRole!=='all') opts.group=projectsActiveRole;
+      let url = `/api/webapp/projects/feed?catalog=true&stage=${encodeURIComponent(projectsActiveStage)}`;
+      if(Object.keys(opts).length) url+='&filters='+encodeURIComponent(JSON.stringify(opts));
       if (projectsSearchQuery.trim()) {
         url += `&q=${encodeURIComponent(projectsSearchQuery.trim())}`;
       }
@@ -9999,6 +10111,7 @@
           </div>
         `;
         document.getElementById("resetProjectsFiltersBtn")?.addEventListener("click", () => {
+          pxOptions={};pxWrite('filters',{});pxRefresh();
           projectsActiveStage = "all";
           projectsActiveRole = "all";
           projectsSearchQuery = "";
@@ -10010,7 +10123,7 @@
           document.querySelectorAll("#projectsRoleChips .project-role-chip").forEach((c) => {
             c.classList.toggle("active", c.dataset.role === "all");
           });
-          loadProjectsFeed();
+          setProjectsSubnavView('feed');
         });
         return;
       }
@@ -10132,6 +10245,7 @@
     }
 
     card.innerHTML = `
+      <div class="px-cover">${safeUrl(proj.cover_url) && proj.cover_url!==proj.founder_avatar ? `<img loading="lazy" alt="" referrerpolicy="no-referrer" src="${escapeHtml(safeUrl(proj.cover_url))}">`:''}</div>
       <div class="project-catalog-card-header">
         <div>
           <span class="project-stage-badge ${stageInfo.cls}">${symbolHTML(stageInfo.label)}</span>
@@ -10141,6 +10255,7 @@
       </div>
 
       ${projectFit(proj)}
+      ${pxFacts(proj)}
       <div class="project-catalog-card-pitch">
         ${escapeHtml(proj.pitch)}
       </div>
@@ -10168,6 +10283,12 @@
       </div>
     `;
 
+    pxButtons(card.querySelector('.px-cover'),proj);
+    const cover=card.querySelector('.px-cover > img');
+    if(cover) cover.onerror=()=>cover.remove();
+    const by=card.querySelector('.project-catalog-founder-name');
+    if(founder.verified || proj.founder_verified) by.append(uiIcon('verified'));
+    if(proj.recent_founder) by.append(' · Недавно в сети');
     card.querySelector("[data-action='details']")?.addEventListener("click", () => {
       openProjectDetailsModal(proj);
     });
@@ -10233,7 +10354,8 @@
     const pitchEl = document.getElementById("detailProjectPitch");
     if (pitchEl) {
       pitchEl.textContent = proj.pitch || "";
-      pitchEl.insertAdjacentHTML('beforeend', projectFit(proj, true));
+      pitchEl.insertAdjacentHTML('beforeend', pxFacts(proj)+projectFit(proj, true));
+      pxButtons(pitchEl,proj);
     }
 
     const descEl = document.getElementById("detailProjectDesc");
@@ -10514,10 +10636,11 @@
     return fields.filter(Boolean).map(value => `<p>${escapeHtml(String(value))}</p>`).join('') + links.join('');
   }
 
-  async function openFounderCandidatesModal(projectId = null, projectTitle = '') {
+  async function openFounderCandidatesModal(projectId = null, projectTitle = '', subset = '') {
     const founder = projectId !== null;
     const modal = document.getElementById('founderCandidatesModal');
     document.getElementById('candidatesModalTitle').textContent = founder ? `Отклики: ${projectTitle}` : 'Мои отклики';
+    if(subset) document.getElementById('candidatesModalTitle').textContent=subset==='joined'?'Мои команды':'Приглашения';
     const panel = document.createElement('div');
     panel.className = 'application-stack';
     document.getElementById('founderCandidatesList').replaceChildren(panel);
@@ -10529,10 +10652,10 @@
       const path = founder ? `projects/${encodeURIComponent(projectId)}/applications` : 'applications';
       const res = await apiFetch(`/api/webapp/${path}`);
       if (res?.status !== 'ok' || res._httpOk === false || !Array.isArray(res.applications)) throw new Error();
-      apps = res.applications;
+      apps = subset? res.applications.filter(row=>row.status===subset):res.applications;
     } catch {
       panel.innerHTML = '<p>Не удалось загрузить отклики.</p><button class="btn-secondary-sm">Повторить</button>';
-      panel.querySelector('button').onclick = () => openFounderCandidatesModal(projectId, projectTitle);
+      panel.querySelector('button').onclick = () => openFounderCandidatesModal(projectId, projectTitle, subset);
       return;
     }
     panel.innerHTML = `
@@ -10547,7 +10670,8 @@
     const error = panel.querySelector('[role=alert]');
     filter.hidden = !founder;
     for (const role of new Set(apps.map(app => app.role).filter(Boolean))) filter.add(new Option(role, role));
-    let history = false;
+    if(subset) activeBtn.parentElement.style.display='none';
+    let history = subset==='joined';
     const expanded = new Set();
     const saving = new Set();
 
@@ -10562,6 +10686,7 @@
         });
         if (res?.status !== 'ok' || res._httpOk === false || res.application?.id !== app.id) throw new Error();
         Object.assign(app, res.application);
+        if (subset && app.status==='joined') showAppToast('Вы в команде');
         if (founder && currentProjectsView === 'my') loadMyProjects();
         if (pastApplications.has(app.status)) showAppToast(applicationLabels.get(app.status));
       } catch {
@@ -10577,6 +10702,7 @@
       historyBtn.className = history ? 'btn-primary-sm' : 'btn-secondary-sm';
       list.replaceChildren();
       for (const app of apps) {
+        if (subset && app.status!==subset) continue;
         if (pastApplications.has(app.status) !== history || (filter.value && app.role !== filter.value)) continue;
         const row = document.createElement('article');
         row.className = 'candidate-app-item';
@@ -10606,7 +10732,7 @@
         }
         list.append(row);
       }
-      if (!list.childElementCount) list.textContent = history ? 'История пока пуста' : 'Нет активных откликов';
+      if (!list.childElementCount) list.textContent = subset==='joined'?'Вы ещё не вступили в команду':subset==='invited'?'Пока нет приглашений':history ? 'История пока пуста' : 'Нет активных откликов';
     }
     activeBtn.onclick = () => { history = false; render(); };
     historyBtn.onclick = () => { history = true; render(); };
@@ -10893,6 +11019,7 @@
   }
 
   function setupProjectsListeners() {
+    pxInit();
     // 1. Projects Subnav toggle buttons
     document.getElementById("btnProjectsSubnavSwipe")?.addEventListener("click", () => {
       setProjectsSubnavView("swipe");
