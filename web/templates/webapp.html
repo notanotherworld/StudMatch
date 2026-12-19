@@ -1918,25 +1918,11 @@
         <!-- 1. Catalog View -->
         <div id="shopViewCatalog" class="shop-view-section">
           <!-- Campus Academic Grant Banner («Зачётный грант» 🎟️) -->
-          <div class="shop-fortune-banner" id="shopFortuneBanner">
-            <div class="fortune-banner-left">
-              <span class="fortune-ticket-icon"><img class="sm-icon sm-symbol" src="/static/webapp/icons/ticket.svg" alt="" /></span>
-              <div class="fortune-banner-text-wrap">
-                <div class="fortune-banner-title-row">
-                  <span class="fortune-banner-title">Зачётный грант</span>
-                  <div class="fortune-banner-badge" id="fortuneBannerBadge">
-                    <span id="fortuneBadgeText">БЕСПЛАТНЫЙ БИЛЕТ ГОТОВ!</span>
-                  </div>
-                </div>
-                <p class="fortune-banner-desc">Испытай студенческую удачу: зачёты, шпоры и подарки</p>
-              </div>
-            </div>
-            <div class="fortune-banner-right">
-              <button type="button" class="fortune-banner-spin-btn" id="btnOpenFortuneWheel">
-                <span id="fortuneBtnLabel">Получить</span>
-              </button>
-            </div>
-          </div>
+          <button type="button" id="btnOpenFortuneWheel" class="fw-ticket">
+            <img src="/static/webapp/icons/wheel.svg" width="42" height="42" alt="">
+            <span><strong>Колесо удачи</strong><small id="fortuneBadgeText">Зачёты, бонусы и подарки</small></span>
+            <span aria-hidden="true">›</span>
+          </button>
 
           <!-- Featured Deal Banner (Спецпредложение) -->
           <div class="shop-special-offer" id="shopSpecialOffer">
@@ -2384,84 +2370,31 @@
 
 
   <!-- 🎟️ Campus Academic Grant Modal («Зачётная лотерея») -->
-  <div class="bottom-sheet-overlay fortune-wheel-overlay" id="fortuneWheelModal" style="display:none;">
-    <div class="bottom-sheet-content fortune-wheel-content">
-      <div class="sheet-drag-handle-wrap">
-        <div class="sheet-drag-handle"></div>
+  <div id="fortuneWheelModal" class="bottom-sheet-overlay fortune-wheel-overlay" style="display:none" role="dialog" aria-modal="true" aria-labelledby="fwTitle">
+    <section class="fw-sheet">
+      <header><div><h2 id="fwTitle">Колесо удачи</h2><div class="fw-balance">Баланс <img src="/static/webapp/icons/credits.svg" alt="зачётов" width="20" height="20"><b id="wheelBalance">—</b></div></div>
+        <button id="closeFortuneWheelBtn" aria-label="Закрыть">×</button></header>
+      <div class="fw-scroll">
+        <div class="fw-stage">
+          <div class="fw-rotor" id="fortuneWheelCanvas" aria-hidden="true"></div>
+          <button id="wheelCenterCapBtn" disabled aria-label="Крутить"><img src="/static/webapp/icons/sparkles.svg" width="36" height="36" alt=""></button>
+          <svg class="fw-pin" viewBox="0 0 36 42" aria-hidden="true"><path fill="#ffb632" stroke="#35255d" stroke-width="3" d="M4 20a15 15 0 1 1 28 0L21 38q-3 5-6 0Z"/><circle cx="18" cy="15" r="6" fill="#fff7de"/></svg>
+        </div>
+        <details id="wheelPrizes"><summary>Что можно выиграть?</summary><ul id="fortuneSectorsLegend"></ul><small>Шансы на призы разные. Размер сектора не показывает вероятность.</small></details>
       </div>
-      <div class="fortune-wheel-header">
-        <div class="fortune-header-title-wrap">
-          <span class="fortune-badge"><img class="sm-icon" src="/static/webapp/icons/university.svg" alt="" /> СТУДЕНЧЕСКИЙ ГРАНТ</span>
-          <h2 class="fortune-modal-title">Зачётный грант кампуса</h2>
-        </div>
-        <button type="button" class="fortune-close-btn" id="closeFortuneWheelBtn" aria-label="Закрыть"><img class="sm-icon sm-symbol" src="/static/webapp/icons/close.svg" alt="" /></button>
-      </div>
-
-      <div class="fortune-wheel-body custom-scrollbar">
-        <!-- Wheel Visual Stage -->
-        <div class="wheel-stage-wrapper">
-          <div class="wheel-pointer-marker">
-            <div class="wheel-pointer-triangle"></div>
-          </div>
-          <div class="wheel-outer-ring">
-            <canvas id="fortuneWheelCanvas" width="320" height="320" class="fortune-canvas"></canvas>
-            <div class="wheel-center-cap" id="wheelCenterCapBtn" role="button" tabindex="0">
-              <span class="wheel-cap-icon"><img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
-              <span class="wheel-cap-label">КРУТИТЬ</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- Status & Cooldown Notice -->
-        <div class="fortune-status-box" id="fortuneStatusBox">
-          <div class="fortune-status-indicator ready" id="fortuneStatusIndicator"></div>
-          <div class="fortune-status-text" id="fortuneStatusText">Бесплатный грант доступен!</div>
-        </div>
-
-        <!-- Spin Action Buttons -->
-        <div class="fortune-controls-row">
-          <button type="button" class="fortune-spin-action-btn free-spin-btn" id="btnSpinWheelFree">
-            <span class="spin-btn-icon"><img class="sm-icon" src="/static/webapp/icons/gift.svg" alt="" /></span>
-            <div class="spin-btn-col">
-              <span class="spin-btn-main" id="spinFreeBtnText">Получить грант</span>
-              <span class="spin-btn-sub" id="spinFreeCooldownSub">1 раз в 24 часа</span>
-            </div>
-          </button>
-          <button type="button" class="fortune-spin-action-btn paid-spin-btn" id="btnSpinWheelPaid">
-            <span class="spin-btn-icon"><img class="sm-icon sm-symbol" src="/static/webapp/icons/ticket.svg" alt="" /></span>
-            <div class="spin-btn-col">
-              <span class="spin-btn-main" id="spinPaidBtnText">Доп. билет: 25 <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
-              <span class="spin-btn-sub" id="spinPaidSubText">Баланс: 0 <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
-            </div>
-          </button>
-        </div>
-
-        <!-- Sectors Legend (8 Prizes) -->
-        <div class="fortune-legend-heading"><img class="sm-icon" src="/static/webapp/icons/university.svg" alt="" /> Призовой фонд грантов:</div>
-        <div class="fortune-sectors-legend" id="fortuneSectorsLegend">
-          <!-- Dynamically filled or static items -->
-        </div>
-      </div>
-    </div>
+      <footer>
+        <div id="fortuneStatusText"></div>
+        <button id="btnSpinWheelFree" disabled>Крутить бесплатно</button>
+        <button id="btnSpinWheelPaid" hidden disabled>Крутить за зачёты</button>
+        <button id="wheelRetry" hidden>Обновить статус</button>
+      </footer>
+    </section>
   </div>
-
-
-  <!-- 🏆 Fortune Win Celebration Modal (Collegiate Academic Grant) -->
-  <div class="modal-overlay fortune-win-overlay" id="fortuneWinModal" style="display:none;">
-    <div class="modal-card fortune-win-card">
-      <div class="fortune-win-header-badge">
-        <span class="fortune-win-badge-dot"></span>
-        <span>АКАДЕМИЧЕСКИЙ ГРАНТ</span>
-      </div>
-      <div class="fortune-win-icon-wrapper">
-        <span class="fortune-win-emoji" id="fortuneWinEmoji"><img class="sm-icon sm-symbol" src="/static/webapp/icons/party.svg" alt="" /></span>
-      </div>
-      <h3 class="fortune-win-title" id="fortuneWinTitle">Грант получен!</h3>
-      <p class="fortune-win-desc" id="fortuneWinDesc">Награда успешно зачислена в ваш студенческий профиль.</p>
-      <div class="fortune-win-reward-pill" id="fortuneWinRewardPill">+35 <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /> Зачётов</div>
-      <button type="button" class="btn-primary fortune-win-claim-btn" id="closeFortuneWinBtn">
-        Забрать в зачётку <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" />
-      </button>
+  <div class="modal-overlay fortune-win-overlay" id="fortuneWinModal" role="dialog" aria-modal="true" aria-labelledby="fortuneWinTitle" style="display:none">
+    <div class="fw-result">
+      <span id="fortuneWinEmoji"></span><h3 id="fortuneWinTitle">Ваш выигрыш</h3>
+      <strong id="fortuneWinRewardPill"></strong><p id="fortuneWinDesc"></p>
+      <button id="closeFortuneWinBtn">Отлично</button>
     </div>
   </div>
 

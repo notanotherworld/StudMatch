@@ -1368,6 +1368,7 @@
 
   function showSpendConfirmModal({
     giftPurchase = false,
+    confirmedBalance = null,
     icon = "🎓",
     title = "Подтверждение списания",
     desc = "Вы собираетесь использовать зачёты",
@@ -1389,9 +1390,9 @@
       return;
     }
 
-    const curBal = shopState?.overview?.credits_balance !== undefined
+    const curBal = confirmedBalance ?? (shopState?.overview?.credits_balance !== undefined
       ? shopState.overview.credits_balance
-      : (state.currentUser?.credits_balance ?? likesState?.data?.credits_balance ?? 0);
+      : (state.currentUser?.credits_balance ?? likesState?.data?.credits_balance ?? 0));
 
     const remaining = curBal - cost;
     const isInsufficient = (cost > 0 && remaining < 0);
@@ -13293,350 +13294,193 @@
       { id: 7, code: "gift_bear", icon: "🧸", title: "Мишка Telegram", color: "#6366F1" },
     ],
     canSpinFree: false,
-    secondsLeft: 0,
+    seq: 0, lastCheck: 0, ready: false,
     paidPrice: 25,
     isSpinning: false,
     currentRotation: 0,
     countdownInterval: null,
   };
 
+  const fw = id => document.getElementById(id);
+  const wheelArt = {
+    credits_5: ['credits', '+5'], credits_10: ['credits', '+10'], credits_25: ['credits', '+25'],
+    rewind: ['undo', 'Шпора'], superlike: ['star', 'Суперлайк'], boost_6h: ['bolt', '6 ч'],
+    freeze: ['med', 'Справка'], gift_bear: ['gift', 'Мишка'],
+  };
+
+  function wheelIcon(code) {
+    const icon = uiIcon(wheelArt[code]?.[0] || 'gift').cloneNode();
+    if (code === 'gift_bear') {
+      icon.onerror = () => { icon.onerror = null; icon.src = uiIcon('gift').src; };
+      icon.src = getGiftImgUrl(code);
+    }
+    return icon;
+  }
+
+  function drawFortuneWheel() {
+    const rotor = fw('fortuneWheelCanvas');
+    const legend = fw('fortuneSectorsLegend');
+    const palette = ['#dcd5ff','#fff1c6','#c3f1e2','#fbd5e7','#dcd5ff','#ffe2ac','#c3f1e2','#fbd5e7'];
+    const step = 360 / wheelState.sectors.length;
+    rotor.replaceChildren();
+    legend.replaceChildren();
+    const stops = wheelState.sectors.map(({code,title}, i) => {
+      const slice = document.createElement('span');
+      slice.className = 'fw-slice';
+      slice.style.setProperty('--angle', `${step*i}deg`);
+      const label = document.createElement('b');
+      label.append(wheelIcon(code), wheelArt[code]?.[1] || title);
+      slice.append(label);
+      rotor.append(slice);
+      const item = document.createElement('li');
+      item.append(wheelIcon(code), title);
+      legend.append(item);
+      return `${palette[i%8]} ${i*step}deg ${(i+1)*step-.6}deg, #fff ${(i+1)*step-.6}deg ${(i+1)*step}deg`;
+    });
+    rotor.style.background = `conic-gradient(from ${-step/2}deg, ${stops.join(',')})`;
+  }
+
+  function formatTimeRemaining(seconds) {
+    return [Math.floor(seconds/3600), Math.floor(seconds/60)%60, seconds%60]
+      .map(n => String(n).padStart(2,'0')).join(':');
+  }
+
+  function paintWheel() {
+    const s = wheelState;
+    const free = fw('btnSpinWheelFree'), paid = fw('btnSpinWheelPaid'), cap = fw('wheelCenterCapBtn');
+    const shortage = s.balance < s.paidPrice && !s.canSpinFree;
+    const time = formatTimeRemaining(Math.max(0, Math.ceil((s.until-Date.now())/1000)));
+    fw('wheelBalance').textContent = s.balance ?? '—';
+    const status = s.canSpinFree ? 'Бесплатная попытка доступна' : `Бесплатно через ${time}`;
+    fw('fortuneStatusText').textContent = s.isSpinning ? 'Колесо вращается…' : s.error || (!s.ready ? 'Проверяем баланс…' : status);
+    if (s.ready) fw('fortuneBadgeText').textContent = status;
+    free.hidden = !s.canSpinFree || !!s.error;
+    paid.hidden = s.canSpinFree || !!s.error;
+    fw('wheelRetry').hidden = !s.error;
+    free.disabled = paid.disabled = cap.disabled = !s.ready || s.isSpinning || shortage;
+    fw('closeFortuneWheelBtn').disabled = s.isSpinning;
+    paid.textContent = !s.ready ? 'Загрузка…' : shortage ? `Не хватает ${s.paidPrice-s.balance} зач.` : `Крутить за ${s.paidPrice} зач.`;
+    cap.setAttribute('aria-label', s.canSpinFree ? free.textContent : paid.textContent);
+  }
+
+  function updateFortuneWheelUI(data, direct = false) {
+    const s = wheelState;
+    if (s.isSpinning || (!direct && fw('fortuneWheelModal').classList.contains('active'))) return;
+    s.balance = data.credits_balance ?? shopState.overview?.credits_balance ?? 0;
+    s.canSpinFree = !!data.can_spin_free;
+    s.until = Date.now() + 1000*(data.seconds_left || 0);
+    s.paidPrice = data.paid_price ?? 25;
+    if (data.sectors?.length) s.sectors = data.sectors;
+    s.ready = true;
+    s.error = '';
+    if (direct) drawFortuneWheel();
+    paintWheel();
+  }
+
   async function fetchFortuneWheelStatus() {
+    const s = wheelState;
+    const seq = ++s.seq;
+    s.ready = false;
+    s.error = '';
+    paintWheel();
     try {
-      const resp = await apiFetch("/api/webapp/economy/wheel/status");
-      const isOk = resp && (resp.status === "ok" || resp.status === "success" || resp.ok);
-      if (isOk) {
-        updateFortuneWheelUI(resp);
-      }
-    } catch (e) {
-      console.warn("Failed to fetch wheel status:", e);
+      const data = await apiFetch('/api/webapp/economy/wheel/status');
+      if (s.seq !== seq) return;
+      if (typeof data?.can_spin_free !== 'boolean') throw Error();
+      updateFortuneWheelUI(data, true);
+    } catch {
+      if (s.seq !== seq) return;
+      s.error = 'Не удалось проверить баланс';
+      paintWheel();
     }
-  }
-
-  function updateFortuneWheelUI(statusData) {
-    if (!statusData) return;
-    wheelState.canSpinFree = Boolean(statusData.can_spin_free);
-    wheelState.secondsLeft = statusData.seconds_left || 0;
-    wheelState.paidPrice = statusData.paid_price || 25;
-    if (statusData.sectors && statusData.sectors.length > 0) {
-      wheelState.sectors = statusData.sectors;
-    }
-
-    // Update banner in shop
-    const bannerBadge = document.getElementById("fortuneBadgeText");
-    const bannerBtnLabel = document.getElementById("fortuneBtnLabel");
-    if (bannerBadge) {
-      bannerBadge.textContent = wheelState.canSpinFree ? "БЕСПЛАТНЫЙ БИЛЕТ ГОТОВ!" : `БИЛЕТ ЧЕРЕЗ ${formatTimeRemaining(wheelState.secondsLeft)}`;
-    }
-    if (bannerBtnLabel) {
-      setSymbolLabel(bannerBtnLabel, wheelState.canSpinFree ? "Получить грант" : `Испытать (${wheelState.paidPrice} 🎓)`);
-    }
-
-    // Update modal controls
-    const indicator = document.getElementById("fortuneStatusIndicator");
-    const statusText = document.getElementById("fortuneStatusText");
-    const btnFree = document.getElementById("btnSpinWheelFree");
-    const freeSub = document.getElementById("spinFreeCooldownSub");
-    const btnPaid = document.getElementById("btnSpinWheelPaid");
-    const paidSub = document.getElementById("spinPaidSubText");
-
-    const userCredits = statusData.credits_balance ?? shopState.overview?.credits_balance ?? state.currentUser?.credits_balance ?? 0;
-
-    if (indicator) {
-      indicator.className = `fortune-status-indicator ${wheelState.canSpinFree ? "ready" : "waiting"}`;
-    }
-    if (statusText) {
-      statusText.textContent = wheelState.canSpinFree
-        ? "Бесплатный грант доступен!"
-        : `Следующий грант через ${formatTimeRemaining(wheelState.secondsLeft)}`;
-    }
-    if (btnFree) {
-      btnFree.disabled = !wheelState.canSpinFree || wheelState.isSpinning;
-    }
-    if (freeSub) {
-      freeSub.textContent = wheelState.canSpinFree ? "Доступно сейчас!" : formatTimeRemaining(wheelState.secondsLeft);
-    }
-    if (btnPaid) {
-      btnPaid.disabled = (userCredits < wheelState.paidPrice) || wheelState.isSpinning;
-    }
-    if (paidSub) {
-      setSymbolLabel(paidSub, `Баланс: ${userCredits} 🎓`);
-    }
-
-    renderFortuneSectorsLegend();
-  }
-
-  function formatTimeRemaining(totalSec) {
-    if (totalSec <= 0) return "00:00:00";
-    const h = Math.floor(totalSec / 3600);
-    const m = Math.floor((totalSec % 3600) / 60);
-    const s = totalSec % 60;
-    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-  }
-
-  function renderFortuneSectorsLegend() {
-    const container = document.getElementById("fortuneSectorsLegend");
-    if (!container) return;
-    container.innerHTML = wheelState.sectors.map((s) => `
-      <div class="fortune-legend-chip">
-        <span class="fortune-legend-chip-icon">
-          ${s.code === "gift_bear" ? `<img src="${getGiftImgUrl('gift_bear')}" class="tg-gift-legend-img" alt="" onerror="this.onerror=null;this.parentElement.textContent='🧸';" />` : symbolHTML(s.icon || "🎁")}
-        </span>
-        <span class="fortune-legend-chip-title">${escapeHtml(s.title)}</span>
-      </div>
-    `).join("");
   }
 
   function openFortuneWheelModal() {
-    triggerHaptic("medium");
-    const modal = document.getElementById("fortuneWheelModal");
-    if (!modal) return;
-    modal.style.display = "flex";
-    modal.classList.add("active");
-
+    const modal = fw('fortuneWheelModal');
+    modal.style.display = 'flex';
+    modal.classList.add('active');
+    fw('wheelPrizes').open = false;
+    modal.querySelector('.fw-scroll').scrollTop = 0;
+    fw('wheelRetry').onclick = fetchFortuneWheelStatus;
+    fw('closeFortuneWheelBtn').focus({preventScroll:true});
+    drawFortuneWheel();
     fetchFortuneWheelStatus();
-    drawFortuneWheel(wheelState.currentRotation);
-
-    if (wheelState.countdownInterval) clearInterval(wheelState.countdownInterval);
-    wheelState.countdownInterval = setInterval(() => {
-      if (wheelState.secondsLeft > 0) {
-        wheelState.secondsLeft--;
-        updateFortuneWheelUI({
-          can_spin_free: wheelState.secondsLeft <= 0,
-          seconds_left: wheelState.secondsLeft,
-          paid_price: wheelState.paidPrice,
-          sectors: wheelState.sectors,
-        });
-      }
+    const s = wheelState;
+    clearInterval(s.countdownInterval);
+    s.countdownInterval = setInterval(() => {
+      if (!s.ready || s.canSpinFree || s.isSpinning) return;
+      if (Date.now() >= s.until && Date.now() > s.lastCheck) {
+        s.lastCheck = Date.now()+3000;
+        fetchFortuneWheelStatus();
+      } else paintWheel();
     }, 1000);
   }
 
   function closeFortuneWheelModal() {
     if (wheelState.isSpinning) return;
-    triggerHaptic("light");
-    const modal = document.getElementById("fortuneWheelModal");
-    if (modal) {
-      modal.classList.remove("active");
-      modal.style.display = "none";
-    }
-    if (wheelState.countdownInterval) {
-      clearInterval(wheelState.countdownInterval);
-      wheelState.countdownInterval = null;
-    }
-  }
-
-  function drawFortuneWheel(rotationAngle = 0) {
-    const canvas = document.getElementById("fortuneWheelCanvas");
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    const dpr = window.devicePixelRatio || 1;
-    const size = 320;
-
-    if (canvas.width !== size * dpr) {
-      canvas.width = size * dpr;
-      canvas.height = size * dpr;
-    }
-    ctx.resetTransform();
-    ctx.scale(dpr, dpr);
-
-    const cx = size / 2;
-    const cy = size / 2;
-    const radius = 152;
-    const sectors = wheelState.sectors;
-    const numSectors = sectors.length || 8;
-    const arc = (2 * Math.PI) / numSectors;
-
-    ctx.clearRect(0, 0, size, size);
-
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(rotationAngle);
-
-    // Outer circle
-    ctx.beginPath();
-    ctx.arc(0, 0, radius, 0, 2 * Math.PI);
-    ctx.fillStyle = "#1E1B4B";
-    ctx.fill();
-
-    // Draw individual sectors
-    for (let i = 0; i < numSectors; i++) {
-      const angle = i * arc;
-      const sec = sectors[i];
-
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.arc(0, 0, radius - 4, angle, angle + arc);
-      ctx.closePath();
-
-      ctx.fillStyle = sec.color || (i % 2 === 0 ? "#4338CA" : "#312E81");
-      ctx.fill();
-
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.25)";
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-
-      // Sector Content (Icon + Title)
-      ctx.save();
-      ctx.rotate(angle + arc / 2);
-      ctx.textAlign = "right";
-      ctx.fillStyle = "#FFFFFF";
-
-      ctx.font = "24px system-ui, sans-serif";
-      const symbol = !String(sec.code).startsWith("gift_") && uiSymbols[sec.icon?.replace(/️/g, "")];
-      if (symbol && !campusIcons.has(symbol)) {
-        uiIcon(symbol).addEventListener("load", () => {
-          if (!wheelState.isSpinning) drawFortuneWheel(wheelState.currentRotation);
-        }, { once: true });
-      }
-      const image = campusIcons.get(symbol);
-      if (image?.naturalWidth) ctx.drawImage(image, radius - 46, -13, 26, 26);
-      else ctx.fillText(sec.icon || "🎁", radius - 18, 8);
-
-      ctx.font = "bold 11px system-ui, sans-serif";
-      ctx.fillText(sec.title || "", radius - 48, 4);
-
-      ctx.restore();
-    }
-
-    // Outer ring rivets / dots
-    const numRivets = 24;
-    for (let j = 0; j < numRivets; j++) {
-      const rivetAngle = (j * 2 * Math.PI) / numRivets;
-      const rx = (radius - 8) * Math.cos(rivetAngle);
-      const ry = (radius - 8) * Math.sin(rivetAngle);
-      ctx.beginPath();
-      ctx.arc(rx, ry, 2.5, 0, 2 * Math.PI);
-      ctx.fillStyle = j % 2 === 0 ? "#FDE047" : "#FFFFFF";
-      ctx.fill();
-    }
-
-    ctx.restore();
+    ++wheelState.seq;
+    clearInterval(wheelState.countdownInterval);
+    fw('fortuneWheelModal').classList.remove('active');
+    fw('fortuneWheelModal').style.display = 'none';
+    fw('btnOpenFortuneWheel').focus({preventScroll:true});
   }
 
   async function spinFortuneWheel(usePaid = false) {
-    if (wheelState.isSpinning) return;
-    wheelState.isSpinning = true;
-    triggerHaptic("medium");
-
-    const btnFree = document.getElementById("btnSpinWheelFree");
-    const btnPaid = document.getElementById("btnSpinWheelPaid");
-    if (btnFree) btnFree.disabled = true;
-    if (btnPaid) btnPaid.disabled = true;
-
+    const s = wheelState;
+    if (s.isSpinning || !s.ready || usePaid === s.canSpinFree || (usePaid && s.balance < s.paidPrice)) return;
+    s.isSpinning = true;
+    paintWheel();
+    triggerHaptic('medium');
+    let resp;
     try {
-      const resp = await apiFetch("/api/webapp/economy/wheel/spin", {
-        method: "POST",
-        body: JSON.stringify({ use_paid: usePaid }),
+      resp = await apiFetch('/api/webapp/economy/wheel/spin', {
+        method:'POST', body:JSON.stringify({use_paid:usePaid}),
       });
-
-      const isOk = resp && (resp.status === "ok" || resp.status === "success" || resp.ok);
-      if (!isOk) {
-        wheelState.isSpinning = false;
-        triggerHaptic("error");
-        showAppToast(resp?.detail || resp?.message || "Ошибка розыгрыша гранта");
-        updateFortuneWheelUI({
-          can_spin_free: wheelState.canSpinFree,
-          seconds_left: wheelState.secondsLeft,
-          paid_price: wheelState.paidPrice,
-          sectors: wheelState.sectors,
-        });
-        return;
-      }
-
-      const sectorData = resp.sector;
-      const targetSectorId = sectorData?.sector_id || 0;
-      const numSectors = wheelState.sectors.length || 8;
-      const arc = (2 * Math.PI) / numSectors;
-
-      const extraRevolutions = 6;
-      const currentNorm = wheelState.currentRotation % (2 * Math.PI);
-      const desiredAngle = -(Math.PI / 2) - (targetSectorId + 0.5) * arc;
-      const targetRotation = wheelState.currentRotation + (2 * Math.PI * extraRevolutions) + (desiredAngle - currentNorm);
-
-      const duration = 4600;
-      const startTime = performance.now();
-      const startAngle = wheelState.currentRotation;
-      const totalDelta = targetRotation - startAngle;
-
-      let lastSectorTick = -1;
-
-      function animateSpin(now) {
-        const elapsed = now - startTime;
-        const progress = Math.min(elapsed / duration, 1);
-        const ease = 1 - Math.pow(1 - progress, 4);
-        const currentAngle = startAngle + totalDelta * ease;
-
-        drawFortuneWheel(currentAngle);
-
-        const pointerNorm = ((-(Math.PI / 2) - currentAngle) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
-        const currentSectorIndex = Math.floor(pointerNorm / arc);
-        if (currentSectorIndex !== lastSectorTick) {
-          lastSectorTick = currentSectorIndex;
-          triggerHaptic("selection");
-        }
-
-        if (progress < 1) {
-          requestAnimationFrame(animateSpin);
-        } else {
-          wheelState.currentRotation = targetRotation;
-          wheelState.isSpinning = false;
-          triggerHaptic("success");
-
-          if (resp.new_balance !== undefined) {
-            if (shopState.overview) shopState.overview.credits_balance = resp.new_balance;
-            updateEconomyHeaderBadges(resp.new_balance, shopState.overview?.streak_days);
-          }
-          if (resp.superlike_balance !== undefined && state.currentUser) {
-            state.currentUser.superlike_balance = resp.superlike_balance;
-          }
-
-          showFortuneWinPopup(sectorData);
-          fetchFortuneWheelStatus();
-          loadShopData();
-        }
-      }
-
-      requestAnimationFrame(animateSpin);
-    } catch (e) {
-      wheelState.isSpinning = false;
-      triggerHaptic("error");
-      showAppToast(e.message || "Ошибка розыгрыша гранта");
-      updateFortuneWheelUI({
-        can_spin_free: wheelState.canSpinFree,
-        seconds_left: wheelState.secondsLeft,
-        paid_price: wheelState.paidPrice,
-        sectors: wheelState.sectors,
-      });
+    } catch { /* Never replay a possibly debited spin. */ }
+    if (!(resp?.ok || ['ok','success'].includes(resp?.status)) || !resp.sector) {
+      s.isSpinning = s.ready = false;
+      s.error = resp?.message || 'Результат не подтверждён. Проверьте баланс.';
+      paintWheel();
+      return;
     }
+    const index = s.sectors.findIndex(x => x.id === resp.sector.sector_id);
+    if (index >= 0) {
+      const rotor = fw('fortuneWheelCanvas');
+      const target = 1440 - index * 360 / s.sectors.length;
+      const from = `rotate(${s.currentRotation}deg)`, to = `rotate(${target}deg)`;
+      s.currentRotation = target % 360;
+      rotor.style.transform = `rotate(${s.currentRotation}deg)`;
+      rotor.style.setProperty('--landed', `${s.currentRotation}deg`);
+      if (rotor.animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        await rotor.animate([{transform:from},{transform:to}],{duration:2850,easing:'cubic-bezier(.15,.65,.15,1)'}).finished.catch(()=>{});
+      }
+    }
+    s.isSpinning = false;
+    if (resp.new_balance !== undefined) {
+      s.balance = resp.new_balance;
+      if (shopState.overview) shopState.overview.credits_balance = resp.new_balance;
+      updateEconomyHeaderBadges(resp.new_balance, shopState.overview?.streak_days);
+    }
+    if (resp.superlike_balance !== undefined && state.currentUser) state.currentUser.superlike_balance = resp.superlike_balance;
+    triggerHaptic('success');
+    showFortuneWinPopup(resp.sector);
+    fetchFortuneWheelStatus();
+    loadShopData();
   }
 
   function showFortuneWinPopup(sector) {
-    const modal = document.getElementById("fortuneWinModal");
-    if (!modal) return;
-    const emojiEl = document.getElementById("fortuneWinEmoji");
-    const descEl = document.getElementById("fortuneWinDesc");
-    const pillEl = document.getElementById("fortuneWinRewardPill");
-    if (emojiEl) {
-      const isGiftReward = (
-        sector?.reward_type === "gift_item" ||
-        sector?.sector_type === "gift" ||
-        String(sector?.sector_code || "").startsWith("gift_")
-      );
-      if (isGiftReward) {
-        const giftCode = sector?.sector_code || sector?.bonus_code || "gift_bear";
-        emojiEl.innerHTML = `<img src="${escapeHtml(getGiftImgUrl(giftCode))}" class="tg-gift-win-img" alt="" data-fallback-icon="${escapeHtml(sector?.sector_icon || '🧸')}" onerror="this.onerror=null;this.parentElement.textContent=this.dataset.fallbackIcon||'🧸';" />`;
-      } else {
-        setSymbolLabel(emojiEl, sector?.sector_icon || "🎉");
-      }
-    }
-    if (descEl) descEl.textContent = sector?.sector_title ? `Грант зачислен: ${sector.sector_title}` : "Студенческий грант успешно зачислен в профиль!";
-    if (pillEl) pillEl.textContent = `${sector?.sector_icon || "🎁"} ${sector?.sector_title || "Приз"}`;
-    modal.style.display = "flex";
+    fw('fortuneWinEmoji').replaceChildren(wheelIcon(sector.sector_code));
+    fw('fortuneWinDesc').textContent = `Начислено · Баланс: ${wheelState.balance} зач.`;
+    fw('fortuneWinRewardPill').textContent = sector.sector_title;
+    fw('fortuneWinModal').style.display = 'flex';
+    fw('closeFortuneWinBtn').focus({preventScroll:true});
   }
 
   function closeFortuneWinPopup() {
     triggerHaptic("light");
     const modal = document.getElementById("fortuneWinModal");
     if (modal) modal.style.display = "none";
+    fw("closeFortuneWheelBtn").focus({preventScroll:true});
   }
 
   // ══════════════════════════════════════════════════════════════════
@@ -14345,17 +14189,19 @@
 
     // Fortune Wheel Triggers (FE-M9: платный спин всегда через подтверждение расхода)
     const confirmPaidWheelSpin = () => {
-      const bal = shopState.overview?.credits_balance ?? state.currentUser?.credits_balance ?? 0;
-      const cost = wheelState.paidPrice || 25;
+      if (!wheelState.ready || wheelState.isSpinning || !fw('spendConfirmModal')) return;
+      const bal = wheelState.balance;
+      const cost = wheelState.paidPrice;
       if (bal < cost) {
         triggerHaptic("warning");
         showAppToast(`Недостаточно зачётов (нужно ${cost} 🎓, у вас ${bal} 🎓)`);
         return;
       }
       showSpendConfirmModal({
-        icon: "🎡",
-        title: "Крутить Колесо Фортуны?",
-        desc: `С баланса будет списано ${cost} 🎓 за дополнительный розыгрыш студенческого гранта.`,
+        icon: '🎡',
+        confirmedBalance: bal,
+        title: 'Крутить колесо удачи?',
+        desc: 'Зачёты спишутся за одну попытку. Приз выбирается случайно.',
         cost: cost,
         costLabel: `-${cost} 🎓`,
         curBalanceLabel: `${bal} 🎓`,
