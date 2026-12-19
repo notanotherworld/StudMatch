@@ -745,8 +745,21 @@ class EmployerRequest(Base):
 # ─────────────────────────────────────────────────────────────
 # Платежи (ЮКасса)
 # ─────────────────────────────────────────────────────────────
+class ShopReceipt(Base):
+    __tablename__ = 'shop_receipts'
+    user_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    request_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    code: Mapped[str] = mapped_column(String(50))
+    price: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class Payment(Base):
     __tablename__ = "payments"
+    __table_args__ = (Index('uq_payment_request', 'user_id', 'request_id', unique=True),)
+    request_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
+    snapshot: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    checkout_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"))

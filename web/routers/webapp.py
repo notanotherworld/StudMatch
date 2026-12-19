@@ -5246,7 +5246,12 @@ async def check_economy_rate_limit_async(user_id: int, action: str, min_interval
     return check_economy_rate_limit(user_id, action, min_interval)
 
 
-class BuyShopItemRequest(BaseModel):
+class ShopQuote(BaseModel):
+    expected_price: StrictInt | None = Field(None, gt=0)
+    request_id: uuid.UUID | None = None
+
+
+class BuyShopItemRequest(ShopQuote):
     item_code: str = Field(..., max_length=64)
 
 
@@ -5258,7 +5263,8 @@ class EquipFrameRequest(BaseModel):
     frame_code: Optional[str] = Field(None, max_length=64)
 
 
-class CreatePackPaymentRequest(BaseModel):
+class CreatePackPaymentRequest(ShopQuote):
+    expected_credits: StrictInt | None = Field(None, gt=0)
     pack_code: str = Field(..., max_length=64)
 
 
@@ -5294,16 +5300,17 @@ async def webapp_economy_overview(
         check_user_can_buy_starter_pack,
     )
     from bot.services.economy_service import get_frame_title
-    from bot.keyboards.shop import CREDIT_PACKAGES
+    from services.shop_catalog import packages
+    from database.crud import MSK_TZ, _to_utc_aware
 
     user = await get_user(db, student.id) or student
     streak = user.streak_days or 0
 
     now = datetime.now(timezone.utc)
-    today = now.date()
-
+    local_now = now.astimezone(MSK_TZ)
+    reset = local_now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
     can_claim_streak = True
-    if user.last_streak_date and user.last_streak_date.date() == today:
+    if user.last_streak_date and _to_utc_aware(user.last_streak_date).astimezone(MSK_TZ).date() == local_now.date():
         can_claim_streak = False
 
     next_streak = streak + 1 if can_claim_streak else streak
@@ -5430,7 +5437,7 @@ async def webapp_economy_overview(
     # Пакеты зачётов за рубли и проверка доступности стартового набора
     can_buy_starter = await check_user_can_buy_starter_pack(db, user.id)
     packages_data = []
-    for p in CREDIT_PACKAGES:
+    for p in await packages(db):
         is_starter = p.get("is_starter", False)
         is_avail = can_buy_starter if is_starter else True
         packages_data.append({
@@ -5456,6 +5463,8 @@ async def webapp_economy_overview(
         "status": "success",
         "ok": True,
         "is_premium": is_premium,
+        "server_time": now.isoformat(),
+        "next_quest_reset_at": reset.astimezone(timezone.utc).isoformat(),
         "quest_multiplier": quest_multiplier,
         "credits_balance": user.credits_balance or 0,
         "superlike_balance": user.superlike_balance or 0,
@@ -5661,7 +5670,10 @@ async def webapp_shop_buy(
     from database.crud import buy_shop_item_with_credits, get_user, get_shop_item
     item = await get_shop_item(db, req.item_code)
     item_title = item.title if item else req.item_code
-    success, msg = await buy_shop_item_with_credits(db, student.id, req.item_code)
+    if req.expected_price is None or req.request_id is None:
+        return {'status': 'error', 'ok': False, 'message': 'Обновите магазин и подтвердите стоимость заново.'}
+    success, msg = await buy_shop_item_with_credits(db, student.id, req.item_code,
+        expected_price=req.expected_price, request_id=req.request_id)
     if not success:
         return {"status": "error", "ok": False, "message": msg, "detail": msg}
 
@@ -5715,214 +5727,28 @@ async def webapp_create_pack_payment(
     """
     await check_webapp_rate_limit(student.id, "create_pack_payment", limit=3, window_seconds=10.0)
 
-    import functools
-    from bot.keyboards.shop import CREDIT_PACKAGES
-    from database.crud import create_payment, check_user_can_buy_starter_pack, confirm_payment
-    from database.models import PaymentProduct, Payment
-    from yookassa import Configuration, Payment as YKPayment
-
-    pack = next((p for p in CREDIT_PACKAGES if p["code"] == req.pack_code), None)
-    if not pack:
-        return {"status": "error", "ok": False, "message": "Пакет пополнения не найден."}
-
-    # Строгая проверка ограничения на стартовый набор
-    if pack.get("is_starter", False) or req.pack_code == "starter_pack_99":
-        can_buy = await check_user_can_buy_starter_pack(db, student.id)
-        if not can_buy:
-            return {
-                "status": "error",
-                "ok": False,
-                "message": "⚠️ Стартовый набор первокурсника уже был приобретён. Он доступен только 1 раз на аккаунт.",
-            }
-
-    prod_enum = getattr(PaymentProduct, req.pack_code, None)
-    if prod_enum is None:
-        return {"status": "error", "ok": False, "message": "Неизвестный код пакета оплаты."}
-
-    # Создаём запись платежа в статусе pending с явным product_code
-    payment = await create_payment(
-        db,
-        user_id=student.id,
-        product=prod_enum,
-        amount_rub=float(pack["price"]),
-        product_code=req.pack_code,
-    )
-
-    # Проверяем, настроена ли боевая/тестовая интеграция ЮКассы (исключая плейсхолдеры)
-    shop_id_val = str(getattr(settings, "YOOKASSA_SHOP_ID", "") or "").strip()
-    secret_key_val = str(getattr(settings, "YOOKASSA_SECRET_KEY", "") or "").strip()
-    has_yk = bool(
-        shop_id_val
-        and secret_key_val
-        and not shop_id_val.startswith("your_")
-        and not secret_key_val.startswith("your_")
-    )
-
-    is_dev_or_test = (
-        _DEBUG
-        or getattr(settings, "DEBUG", False)
-        or os.getenv("DEBUG", "false").lower() == "true"
-        or os.getenv("TESTING", "false").lower() == "true"
-        or str(settings.DATABASE_URL).startswith("sqlite")
-    )
-
-    if has_yk:
-        Configuration.account_id = shop_id_val
-        Configuration.secret_key = secret_key_val
-
-        payment_data = {
-            "amount": {"value": f"{pack['price']}.00", "currency": "RUB"},
-            "confirmation": {
-                "type": "redirect",
-                "return_url": settings.YOOKASSA_RETURN_URL,
-            },
-            "capture": True,
-            "description": f"StudMatch: {pack['title']} (user_id={student.id})",
-            "metadata": {
-                "payment_id": str(payment.id),
-                "user_id": str(student.id),
-                "product": req.pack_code,
-            },
-        }
-
-        try:
-            loop = asyncio.get_running_loop()
-            yk_payment = await loop.run_in_executor(
-                None,
-                functools.partial(YKPayment.create, payment_data, idempotency_key=str(payment.id)),
-            )
-            from sqlalchemy import update
-            await db.execute(
-                update(Payment)
-                .where(Payment.id == payment.id)
-                .values(yookassa_payment_id=yk_payment.id)
-            )
-            await db.commit()
-
-            return {
-                "status": "success",
-                "ok": True,
-                "payment_url": yk_payment.confirmation.confirmation_url,
-                "payment_id": str(payment.id),
-            }
-        except Exception as e:
-            logger.error(f"Error creating YooKassa payment in WebApp: {e}", exc_info=True)
-            if is_dev_or_test:
-                # В dev-режиме авто-симулируем успешную оплату при ошибке интеграции
-                test_yk_id = f"demo_yk_{payment.id}"
-                from sqlalchemy import update
-                await db.execute(
-                    update(Payment)
-                    .where(Payment.id == payment.id)
-                    .values(yookassa_payment_id=test_yk_id)
-                )
-                await db.commit()
-                await confirm_payment(db, test_yk_id)
-
-                return {
-                    "status": "success",
-                    "ok": True,
-                    "auto_completed": True,
-                    "payment_id": str(payment.id),
-                    "message": f"🎉 Пакет «{pack['title']}» успешно зачислен (демо-симуляция)!",
-                }
-            return {
-                "status": "error",
-                "ok": False,
-                "message": "⚠️ Ошибка связи с платёжным шлюзом. Попробуйте позже.",
-            }
-    else:
-        if not is_dev_or_test:
-            logger.error("[SECURITY] YooKassa is not configured in production, rejecting create-pack payment request")
-            return {
-                "status": "error",
-                "ok": False,
-                "message": "⚠️ Платёжный шлюз временно недоступен. Попробуйте позже.",
-            }
-
-        # Режим разработки / демо-среды (ТОЛЬКО для DEBUG / SQLite / тестов):
-        test_yk_id = f"demo_yk_{payment.id}"
-        from sqlalchemy import update
-        await db.execute(
-            update(Payment)
-            .where(Payment.id == payment.id)
-            .values(yookassa_payment_id=test_yk_id)
-        )
-        await db.commit()
-        await confirm_payment(db, test_yk_id)
-
-        return {
-            "status": "success",
-            "ok": True,
-            "auto_completed": True,
-            "payment_id": str(payment.id),
-            "message": f"🎉 Пакет «{pack['title']}» успешно зачислен (демо-режим)!",
-        }
+    from services.shop_checkout import create
+    if None in (req.expected_price, req.request_id, req.expected_credits):
+        return {'status': 'error', 'ok': False, 'message': 'Старый тариф недоступен. Обновите магазин.'}
+    return await create(db, student.id, req.pack_code, req.expected_price, req.request_id, req.expected_credits)
 
 
-@router.post("/api/webapp/economy/payments/check-status")
-async def webapp_check_payment_status(
-    req: CheckPaymentStatusRequest,
-    student: User = Depends(get_current_student),
-    db: AsyncSession = Depends(get_db),
-):
-    """Проверить статус платежа после возврата из платёжного шлюза (с fallback-синхронизацией ЮКассы)."""
-    import uuid as _uuid
-    import functools
-    from database.models import Payment, PaymentStatus
-    from database.crud import confirm_payment
+@router.get('/api/webapp/economy/payments/pending')
+async def webapp_pending_payments(student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from services.shop_checkout import pending
+    return {'status': 'success', 'ok': True, 'payments': await pending(db, student.id)}
 
+
+@router.post('/api/webapp/economy/payments/check-status')
+async def webapp_check_payment_status(req: CheckPaymentStatusRequest, student: User = Depends(get_current_student),
+                                      db: AsyncSession = Depends(get_db)):
+    from services.shop_checkout import check
+    await check_webapp_rate_limit(student.id, 'shop_status', limit=30, window_seconds=30.0)
     try:
-        p_uuid = _uuid.UUID(req.payment_id)
-    except Exception:
-        return {"status": "error", "ok": False, "message": "Неверный ID платежа"}
-
-    res = await db.execute(
-        select(Payment).where(and_(Payment.id == p_uuid, Payment.user_id == student.id))
-    )
-    p = res.scalar_one_or_none()
-    if not p:
-        return {"status": "error", "ok": False, "message": "Платёж не найден"}
-
-    # API-M3: если вебхук задержался, проверяем статус напрямую в ЮКассе
-    if p.status == PaymentStatus.pending and p.yookassa_payment_id and not str(p.yookassa_payment_id).startswith("demo_yk_"):
-        shop_id_val = str(getattr(settings, "YOOKASSA_SHOP_ID", "") or "").strip()
-        secret_key_val = str(getattr(settings, "YOOKASSA_SECRET_KEY", "") or "").strip()
-        has_yk = bool(
-            shop_id_val
-            and secret_key_val
-            and not shop_id_val.startswith("your_")
-            and not secret_key_val.startswith("your_")
-        )
-        if has_yk:
-            try:
-                from yookassa import Configuration, Payment as YKPayment
-                Configuration.account_id = shop_id_val
-                Configuration.secret_key = secret_key_val
-                loop = asyncio.get_running_loop()
-                yk_p = await loop.run_in_executor(
-                    None,
-                    functools.partial(YKPayment.find_one, p.yookassa_payment_id),
-                )
-                if yk_p and getattr(yk_p, "status", None) == "succeeded":
-                    yk_amount = float(yk_p.amount.value) if getattr(yk_p, "amount", None) else -1.0
-                    if abs(yk_amount - float(p.amount_rub)) < 0.01:
-                        await confirm_payment(db, p.yookassa_payment_id)
-                        await db.refresh(p)
-                    else:
-                        logger.error(
-                            f"[SECURITY] Payment amount mismatch in check-status for {p.id}: "
-                            f"yk={yk_amount} vs db={p.amount_rub}"
-                        )
-            except Exception as sync_err:
-                logger.warning(f"YooKassa check-status sync failed for {p.id}: {sync_err}")
-
-    return {
-        "status": "success",
-        "ok": True,
-        "payment_status": p.status.value,
-        "is_succeeded": p.status == PaymentStatus.succeeded,
-    }
+        key = uuid.UUID(req.payment_id)
+    except ValueError:
+        return {'status': 'error', 'ok': False, 'message': 'Неверный номер платежа'}
+    return await check(db, student.id, str(key))
 
 
 # ═════════════════════════════════════════════════════════════════

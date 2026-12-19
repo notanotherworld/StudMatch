@@ -16711,3 +16711,17 @@ select:has(> option[data-symbol="views"]:checked) { --campus-choice: url("/stati
 #pxShareDialog::backdrop { background:#11152b99; }
 #pxShareDialog[open] { display:grid; gap:12px; grid-template-columns:minmax(0,1fr); overflow-wrap:anywhere; }
 #pxShareDialog button { min-height:44px; }
+
+#shopModal [hidden] { display: none !important; }
+#shopModal button:disabled { opacity: .55; cursor: not-allowed; }
+#shopModal .credit-pack-card { min-width: 0; overflow-wrap: anywhere; gap: 8px; }
+#shopModal .shop-intro { grid-column: 1 / -1; border-color: #e7af45; }
+.shop-notice, .shop-payment {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  padding: 12px; margin-bottom: 12px; border-radius: 14px;
+  background: rgba(99,102,241,.12); font-size: 14px; overflow-wrap: anywhere;
+}
+.shop-payment strong { width: 100%; }
+.shop-notice button, .shop-payment button {
+  padding: 10px 14px; border-radius: 12px; border: 0; background: #4f46e5; color: white; font: inherit;
+}

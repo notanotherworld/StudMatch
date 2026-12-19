@@ -1,28 +1,21 @@
 """
 Обработчик внутреннего магазина и баланса «Зачётов» 🎓.
 """
-import asyncio
-import functools
 import html
 import logging
-import os
 import uuid
 from aiogram import Router, F
 from aiogram.filters import Command
 from aiogram.types import Message, CallbackQuery
 from aiogram.utils.keyboard import InlineKeyboardBuilder
-from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from yookassa import Configuration, Payment as YKPayment
 
-from bot.config import settings
 from bot.keyboards.shop import (
     shop_main_keyboard,
     shop_category_keyboard,
     shop_item_detail_keyboard,
     shop_inventory_keyboard,
     deposit_credits_keyboard,
-    CREDIT_PACKAGES,
     _category_name,
 )
 from bot.keyboards.swipe import main_menu_keyboard
@@ -34,10 +27,8 @@ from database.crud import (
     buy_shop_item_with_credits,
     get_user_inventory,
     equip_profile_frame,
-    create_payment,
-    confirm_payment,
 )
-from database.models import User, Payment, PaymentProduct
+from database.models import User
 
 logger = logging.getLogger(__name__)
 router = Router()
@@ -136,8 +127,12 @@ async def cb_shop_item_detail(callback: CallbackQuery, user: User, db: AsyncSess
 @router.callback_query(F.data.startswith("shop:buy:"))
 async def cb_shop_buy_credits(callback: CallbackQuery, user: User, db: AsyncSession):
     """Покупка за внутренние «Зачёты» 🎓."""
-    item_code = callback.data.split(":")[2]
-    success, msg = await buy_shop_item_with_credits(db, user.id, item_code)
+    parts = callback.data.split(':')
+    if len(parts) != 4 or not parts[3].isdigit():
+        return await callback.answer('Обновите карточку товара для подтверждения цены.', show_alert=True)
+    item_code = parts[2]
+    success, msg = await buy_shop_item_with_credits(db, user.id, item_code,
+        expected_price=int(parts[3]), request_id=_shop_request(callback))
 
     if not success:
         await callback.answer(msg, show_alert=True)
@@ -216,288 +211,76 @@ async def cb_shop_frame_action(callback: CallbackQuery, user: User, db: AsyncSes
     await callback.message.edit_text(text, parse_mode="HTML", reply_markup=keyboard)
 
 
-@router.callback_query(F.data == "shop:deposit")
-async def cb_shop_deposit(callback: CallbackQuery, user: User):
-    """Меню покупки пакетов «Зачётов» за рубли."""
-    text = (
-        f"💳 <b>Пополнение баланса «Зачётов» 🎓</b>\n\n"
-        f"Оплата через ЮКассу (СБП, Тинькофф, SberPay, банковские карты РФ).\n"
-        f"Зачёты зачисляются на аккаунт моментально после успешной оплаты!\n\n"
-        f"Выбери выгодный пакет:"
-    )
-    keyboard = deposit_credits_keyboard(has_bought_starter_pack=bool(user.has_bought_starter_pack))
-    await callback.message.edit_text(text, parse_mode="HTML", reply_markup=keyboard)
+def _shop_request(callback):
+    # Repeated taps on one rendered offer belong to the same order.
+    msg = callback.message
+    stamp = msg.edit_date or msg.date
+    return uuid.uuid5(uuid.NAMESPACE_URL, f'shop:{callback.bot.id}:{msg.chat.id}:{msg.message_id}:{stamp}:{callback.data}')
+
+
+@router.callback_query(F.data == 'shop:deposit')
+async def cb_shop_deposit(callback: CallbackQuery, user: User, db: AsyncSession):
+    from services.shop_catalog import packages
+    from services.shop_checkout import pending
+    from database.crud import check_user_can_buy_starter_pack
+    keyboard = deposit_credits_keyboard(has_bought_starter_pack=not await check_user_can_buy_starter_pack(db, user.id),
+                                        packages=await packages(db))
+    builder = InlineKeyboardBuilder()
+    for order in (await pending(db, user.id))[:10]:
+        builder.button(text=f"Проверить счёт · {order['amount_rub']} ₽ · {order['payment_id'][:6]}",
+                       callback_data='shop:status:' + str(order['payment_id']))
+    builder.adjust(1)
+    builder.attach(InlineKeyboardBuilder.from_markup(keyboard))
+    await callback.message.edit_text('Пополнение зачётов\nВыберите пакет или проверьте ранее созданный счёт.',
+                                     reply_markup=builder.as_markup())
     await callback.answer()
 
 
-@router.callback_query(F.data == "shop:starter_already_bought")
+@router.callback_query(F.data == 'shop:starter_already_bought')
 async def cb_shop_starter_already_bought(callback: CallbackQuery):
-    """Уведомление о том, что стартовый набор уже куплен."""
-    await callback.answer("⚠️ Стартовый набор первокурсника уже был приобретён. Он доступен только 1 раз на аккаунт!", show_alert=True)
+    await callback.answer('Стартовый набор уже приобретён.', show_alert=True)
 
 
-@router.callback_query(F.data.startswith("shop:deposit_pack:"))
+async def _show_order(callback, order):
+    builder = InlineKeyboardBuilder()
+    status = order.get('payment_status')
+    label = {'succeeded':'Оплата подтверждена. Покупка начислена.', 'refunded':'Платёж возвращён.',
+             'canceled':'Оплата отменена.', 'pending':'Ожидаем подтверждение оплаты. Не оплачивайте счёт повторно.'}
+    text = label.get(status, order.get('message') or 'Не удалось получить счёт. Обновите магазин.')
+    if status == 'pending' and order.get('payment_id'):
+        if order.get('payment_url'):
+            builder.button(text=f"Перейти к оплате · {order['amount_rub']} ₽", url=order['payment_url'])
+        builder.button(text='Проверить оплату', callback_data='shop:status:' + str(order['payment_id']))
+        text += '\nСчёт ' + str(order['payment_id'])[:8]
+    builder.button(text='Мои счета и пакеты', callback_data='shop:deposit')
+    builder.button(text='В магазин', callback_data='shop:main')
+    from aiogram.exceptions import TelegramBadRequest
+    try:
+        await callback.message.edit_text(text, parse_mode=None, reply_markup=builder.adjust(1).as_markup())
+    except TelegramBadRequest as exc:
+        if 'message is not modified' not in str(exc):
+            raise
+
+
+@router.callback_query(F.data.startswith('shop:status:'))
+async def cb_shop_status(callback: CallbackQuery, user: User, db: AsyncSession):
+    from services.shop_checkout import check
+    await callback.answer('Проверяем оплату…')
+    await _show_order(callback, await check(db, user.id, callback.data.split(':')[-1]))
+
+
+@router.callback_query(F.data.startswith('shop:deposit_pack:'))
+@router.callback_query(F.data.startswith('shop:buy_rub:'))
 async def cb_shop_deposit_pack(callback: CallbackQuery, user: User, db: AsyncSession):
-    """Создание ссылки на оплату пакета зачётов в ЮКассе."""
-    pack_code = callback.data.split(":")[2]
-    pack = next((p for p in CREDIT_PACKAGES if p["code"] == pack_code), None)
-    if not pack:
-        await callback.answer("Пакет не найден.", show_alert=True)
-        return
-
-    if pack_code == "starter_pack_99" and user.has_bought_starter_pack:
-        await callback.answer("⚠️ Стартовый набор доступен только 1 раз на аккаунт и уже был куплен!", show_alert=True)
-        return
-
-    # Подбираем enum PaymentProduct строго по allowlist (без fallback на premium_1m)
-    prod_enum = getattr(PaymentProduct, pack_code, None)
-    if prod_enum is None:
-        await callback.answer("❌ Данный пакет временно недоступен для оплаты.", show_alert=True)
-        return
-
-    # Создаём платежную запись
-    payment = await create_payment(
-        db,
-        user_id=user.id,
-        product=prod_enum,
-        amount_rub=float(pack["price"]),
-        product_code=pack_code,
-    )
-
-    has_yk = bool(
-        getattr(settings, "YOOKASSA_SHOP_ID", None)
-        and getattr(settings, "YOOKASSA_SECRET_KEY", None)
-        and str(settings.YOOKASSA_SHOP_ID).strip() != ""
-        and str(settings.YOOKASSA_SECRET_KEY).strip() != ""
-    )
-
-    is_dev_or_test = (
-        getattr(settings, "DEBUG", False)
-        or os.getenv("DEBUG", "false").lower() == "true"
-        or os.getenv("TESTING") == "true"
-        or str(settings.DATABASE_URL).startswith("sqlite")
-    )
-
-    if has_yk:
-        Configuration.account_id = settings.YOOKASSA_SHOP_ID
-        Configuration.secret_key = settings.YOOKASSA_SECRET_KEY
-
-        payment_data = {
-            "amount": {"value": f"{pack['price']}.00", "currency": "RUB"},
-            "confirmation": {
-                "type": "redirect",
-                "return_url": settings.YOOKASSA_RETURN_URL,
-            },
-            "capture": True,
-            "description": f"StudMatch: {pack['title']} (user_id={user.id})",
-            "metadata": {
-                "payment_id": str(payment.id),
-                "user_id": str(user.id),
-                "product": pack_code,
-            },
-        }
-
-        try:
-            loop = asyncio.get_event_loop()
-            yk_payment = await loop.run_in_executor(
-                None,
-                functools.partial(YKPayment.create, payment_data, idempotency_key=str(payment.id)),
-            )
-        except Exception as e:
-            logger.error(f"Error creating YooKassa payment for credits pack: {e}", exc_info=True)
-            await callback.answer("⚠️ Ошибка создания платежа. Попробуй позже.", show_alert=True)
-            return
-
-        await db.execute(
-            update(Payment)
-            .where(Payment.id == payment.id)
-            .values(yookassa_payment_id=yk_payment.id)
-        )
-        await db.commit()
-
-        confirmation_url = yk_payment.confirmation.confirmation_url
-        builder = InlineKeyboardBuilder()
-        builder.button(text="💳 Перейти к оплате", url=confirmation_url)
-        builder.button(text="◀️ В магазин", callback_data="shop:main")
-        builder.adjust(1)
-
-        from web.utils.legal import get_legal_urls
-        legal_urls = get_legal_urls()
-        await callback.message.edit_text(
-            f"💳 <b>Пополнение баланса</b>\n\n"
-            f"Пакет: <b>{pack['title']}</b>\n"
-            f"К оплате: <b>{pack['price']} ₽</b>\n\n"
-            f"После оплаты «Зачёты» будут начислены на твой баланс автоматически! ✅\n\n"
-            f"<i>Оплачивая, ты принимаешь <a href=\"{legal_urls['offer_url']}\">Оферту</a> и "
-            f"<a href=\"{legal_urls['refund_url']}\">Политику возвратов</a>.</i>",
-            parse_mode="HTML",
-            reply_markup=builder.as_markup(),
-            disable_web_page_preview=True,
-        )
-        await callback.answer()
-        return
-
-    if is_dev_or_test:
-        test_yk_id = f"demo_yk_{payment.id}"
-        await db.execute(
-            update(Payment)
-            .where(Payment.id == payment.id)
-            .values(yookassa_payment_id=test_yk_id)
-        )
-        await db.commit()
-
-        await confirm_payment(db, test_yk_id)
-
-        builder = InlineKeyboardBuilder()
-        builder.button(text="◀️ В магазин", callback_data="shop:main")
-        builder.adjust(1)
-
-        await callback.message.edit_text(
-            f"🎉 <b>[Тестовый режим] Пакет успешно начислен!</b>\n\n"
-            f"Пакет: <b>{pack['title']}</b> ({pack['price']} ₽)\n"
-            f"«Зачёты» и бонусы уже зачислены на твой аккаунт! ✅",
-            parse_mode="HTML",
-            reply_markup=builder.as_markup(),
-        )
-        await callback.answer("🛠 [Dev Mode] Начислено!", show_alert=False)
-        return
-
-    logger.error(f"[SECURITY] YooKassa is not configured in production, rejecting credits pack payment {pack_code}")
-    await callback.answer("⚠️ Платежи временно недоступны.", show_alert=True)
-
-
-@router.callback_query(F.data.startswith("shop:buy_rub:"))
-async def cb_shop_buy_rub(callback: CallbackQuery, user: User, db: AsyncSession):
-    """Прямая покупка товара за рубли через ЮКассу."""
-    item_code = callback.data.split(":")[2]
-    item = await get_shop_item(db, item_code)
-    if not item or not item.price_rub:
-        await callback.answer("Прямая покупка за рубли недоступна для этого товара.", show_alert=True)
-        return
-
-    # Явный маппинг товаров магазина для прямой оплаты в рублях (без опасного fallback на premium_1m)
-    SHOP_RUB_ENUM_MAP = {
-        "superlike_1": PaymentProduct.superlike_1,
-        "superlike_3": PaymentProduct.superlike_3,
-        "superlike_5": PaymentProduct.superlike_5,
-        "superlike_10": PaymentProduct.superlike_10,
-        "boost_24h": PaymentProduct.boost_24h,
-        "premium_30d": PaymentProduct.premium_1m,
-        "premium_1m": PaymentProduct.premium_1m,
-        "premium_7d": PaymentProduct.premium_1m,
-    }
-    prod_enum = SHOP_RUB_ENUM_MAP.get(item_code)
-    if prod_enum is None:
-        await callback.answer("Прямая оплата этого товара за рубли не поддерживается.", show_alert=True)
-        return
-
-    payment = await create_payment(
-        db,
-        user_id=user.id,
-        product=prod_enum,
-        amount_rub=float(item.price_rub),
-        product_code=item_code,
-    )
-
-    has_yk = bool(
-        getattr(settings, "YOOKASSA_SHOP_ID", None)
-        and getattr(settings, "YOOKASSA_SECRET_KEY", None)
-        and str(settings.YOOKASSA_SHOP_ID).strip() != ""
-        and str(settings.YOOKASSA_SECRET_KEY).strip() != ""
-    )
-
-    is_dev_or_test = (
-        getattr(settings, "DEBUG", False)
-        or os.getenv("DEBUG", "false").lower() == "true"
-        or os.getenv("TESTING") == "true"
-        or str(settings.DATABASE_URL).startswith("sqlite")
-    )
-
-    if has_yk:
-        Configuration.account_id = settings.YOOKASSA_SHOP_ID
-        Configuration.secret_key = settings.YOOKASSA_SECRET_KEY
-
-        payment_data = {
-            "amount": {"value": f"{item.price_rub}.00", "currency": "RUB"},
-            "confirmation": {
-                "type": "redirect",
-                "return_url": settings.YOOKASSA_RETURN_URL,
-            },
-            "capture": True,
-            "description": f"StudMatch: {item.title} (user_id={user.id})",
-            "metadata": {
-                "payment_id": str(payment.id),
-                "user_id": str(user.id),
-                "product": item_code,
-            },
-        }
-
-        try:
-            loop = asyncio.get_event_loop()
-            yk_payment = await loop.run_in_executor(
-                None,
-                functools.partial(YKPayment.create, payment_data, idempotency_key=str(payment.id)),
-            )
-        except Exception as e:
-            logger.error(f"Error creating YooKassa payment: {e}", exc_info=True)
-            await callback.answer("⚠️ Ошибка создания платежа.", show_alert=True)
-            return
-
-        await db.execute(
-            update(Payment)
-            .where(Payment.id == payment.id)
-            .values(yookassa_payment_id=yk_payment.id)
-        )
-        await db.commit()
-
-        confirmation_url = yk_payment.confirmation.confirmation_url
-        builder = InlineKeyboardBuilder()
-        builder.button(text="💳 Оплатить картой / СБП", url=confirmation_url)
-        builder.button(text="◀️ В магазин", callback_data="shop:main")
-        builder.adjust(1)
-
-        from web.utils.legal import get_legal_urls
-        legal_urls = get_legal_urls()
-        await callback.message.edit_text(
-            f"💳 <b>Оплата услуги: {html.escape(item.title or '')}</b>\n\n"
-            f"Сумма: <b>{item.price_rub} ₽</b>\n\n"
-            f"Нажми кнопку ниже для безопасной оплаты:\n\n"
-            f"<i>Оплачивая, ты принимаешь <a href=\"{legal_urls['offer_url']}\">Оферту</a> и "
-            f"<a href=\"{legal_urls['refund_url']}\">Политику возвратов</a>.</i>",
-            parse_mode="HTML",
-            reply_markup=builder.as_markup(),
-            disable_web_page_preview=True,
-        )
-        await callback.answer()
-        return
-
-    if is_dev_or_test:
-        test_yk_id = f"demo_yk_{payment.id}"
-        await db.execute(
-            update(Payment)
-            .where(Payment.id == payment.id)
-            .values(yookassa_payment_id=test_yk_id)
-        )
-        await db.commit()
-
-        await confirm_payment(db, test_yk_id)
-
-        builder = InlineKeyboardBuilder()
-        builder.button(text="◀️ В магазин", callback_data="shop:main")
-        builder.adjust(1)
-
-        await callback.message.edit_text(
-            f"🎉 <b>[Тестовый режим] Услуга успешно активирована!</b>\n\n"
-            f"Товар: <b>{html.escape(item.title or '')}</b> ({item.price_rub} ₽)\n"
-            f"Услуга подключена к твоему профилю! ✅",
-            parse_mode="HTML",
-            reply_markup=builder.as_markup(),
-        )
-        await callback.answer("🛠 [Dev Mode] Успешно!", show_alert=False)
-        return
-
-    logger.error(f"[SECURITY] YooKassa is not configured in production, rejecting rub payment {item_code}")
-    await callback.answer("⚠️ Платежи временно недоступны.", show_alert=True)
+    from services.shop_checkout import create
+    parts = callback.data.split(':')
+    item = parts[1] == 'buy_rub'
+    if len(parts) != (4 if item else 5) or not all(v.isdigit() for v in parts[3:]):
+        return await callback.answer('Обновите магазин для подтверждения цены.', show_alert=True)
+    await callback.answer('Проверяем счёт…')
+    result = await create(db, user.id, parts[2], int(parts[3]), _shop_request(callback),
+                          None if item else int(parts[4]), item=item)
+    await _show_order(callback, result)
 
 
 @router.callback_query(F.data == "shop:back_to_main")

@@ -490,8 +490,15 @@
         clearInterval(shopState.countdownInterval);
         shopState.countdownInterval = null;
       }
-      shopState.overview = null;
-      shopState.catalog = [];
+      shopState.generation++;
+      Object.assign(shopState, {overview: null, catalog: [], loading: false, loadedAt: 0, lastReset: null, busy: false, error: ""});
+      giftsState.request = null;
+      giftsState.loadedAt = 0;
+      giftsState.catalog = [...DEFAULT_WEBAPP_GIFTS];
+      closeSpendConfirmModal();
+      closeShopModal();
+      paymentSession = null;
+      document.getElementById("shopPayments").replaceChildren();
     }
     if (typeof wheelState !== "undefined" && wheelState) {
       if (wheelState.countdownInterval) {
@@ -1339,23 +1346,15 @@
   let pendingSpendConfirm = null;
 
   function getRecommendedCreditPack(deficit) {
-    const packs = [
-      { code: "credits_100", title: "«Шпаргалка»", credits: 100, price: 99 },
-      { code: "credits_300", title: "«Студенческий»", credits: 330, price: 249 },
-      { code: "credits_700", title: "«Сессия закрыта»", credits: 800, price: 499 },
-      { code: "credits_1500", title: "«Красный диплом»", credits: 1800, price: 899 },
-      { code: "credits_3000", title: "«Грант ректора»", credits: 3800, price: 1499 },
-      { code: "credits_6000", title: "«Кампусный инвестор»", credits: 8000, price: 2799 },
-    ];
-    const match = packs.find(p => p.credits >= deficit);
-    return match || packs[packs.length - 1];
+    return creditPacks().filter(p => p.available && !pendingPack(p.code) && p.total >= deficit)
+      .sort((a, b) => a.price - b.price || b.total - a.total)[0];
   }
 
   function highlightCreditPack(packCode) {
     setTimeout(() => {
       const grid = document.getElementById("shopCreditPacksGrid");
       if (!grid) return;
-      const card = grid.querySelector(`.credit-pack-card[data-code="${packCode}"]`);
+      const card = Array.from(grid.children).find(el => el.dataset.code === packCode);
       if (card) {
         card.scrollIntoView({ behavior: "smooth", block: "center" });
         card.classList.add("highlight-targeted-pack");
@@ -1368,6 +1367,7 @@
 
   function showSpendConfirmModal({
     giftPurchase = false,
+    payment = false,
     confirmedBalance = null,
     icon = "🎓",
     title = "Подтверждение списания",
@@ -1385,11 +1385,8 @@
       else setSymbolLabel(el, value);
     }
     const modal = document.getElementById("spendConfirmModal");
-    if (!modal) {
-      if (typeof onConfirm === "function") onConfirm();
-      return;
-    }
-
+    if (!modal) return;
+    document.getElementById("spendConfirmCalcCard").style.display = payment ? "none" : "";
     const curBal = confirmedBalance ?? (shopState?.overview?.credits_balance !== undefined
       ? shopState.overview.credits_balance
       : (state.currentUser?.credits_balance ?? likesState?.data?.credits_balance ?? 0));
@@ -1430,8 +1427,9 @@
       recPack = getRecommendedCreditPack(deficit);
       if (shortageBox) shortageBox.style.display = "flex";
       if (deficitEl) setSpendLabel(deficitEl, `${deficit} 🎓`);
-      if (packTitleEl) packTitleEl.textContent = recPack.title;
-      if (packDetailsEl) setSpendLabel(packDetailsEl, `(+${recPack.credits} 🎓 за ${recPack.price} ₽)`);
+      if (packTitleEl) packTitleEl.textContent = recPack?.title || "";
+      if (packDetailsEl) setSpendLabel(packDetailsEl, recPack ? `(+${recPack.total} 🎓 за ${recPack.price} ₽)` : "");
+      shortageBox.querySelector(".shortage-recommendation").style.display = recPack ? "" : "none";
     } else {
       if (shortageBox) shortageBox.style.display = "none";
     }
@@ -1443,7 +1441,7 @@
       submitBtn.disabled = false;
       if (isInsufficient) {
         submitBtn.classList.add("refill-action");
-        if (submitBtnText) setSpendLabel(submitBtnText, `💳 Пополнить зачёты (${recPack ? recPack.price + ' ₽' : 'от 99 ₽'})`);
+        if (submitBtnText) setSpendLabel(submitBtnText, recPack ? `Пополнить зачёты (${recPack.price} ₽)` : "К пакетам зачётов");
       } else {
         submitBtn.classList.remove("refill-action");
         if (submitBtnText) setSpendLabel(submitBtnText, submitText);
@@ -1455,7 +1453,7 @@
       onCancel,
       cost,
       isInsufficient,
-      recommendedPackCode: recPack?.code || "credits_100",
+      recommendedPackCode: recPack?.code,
     };
 
     modal.style.display = "flex";
@@ -1492,10 +1490,6 @@
     }
     if (isRefill) {
       triggerHaptic("light");
-      const isSecondary = ["credits_300", "credits_1500", "credits_3000"].includes(targetPackCode);
-      if (isSecondary && !shopState.packsExpanded) {
-        shopState.packsExpanded = true;
-      }
       openShopModal("packs");
       if (targetPackCode) {
         highlightCreditPack(targetPackCode);
@@ -12026,7 +12020,10 @@
     inventoryFilter: "all",
     questsSubTab: "daily",
     loading: false,
-    packsExpanded: false,
+    generation: 0,
+    loadedAt: 0,
+    error: "",
+    busy: false,
     countdownInterval: null,
   };
 
@@ -12206,40 +12203,66 @@
     }
   }
 
-  async function loadShopData() {
-    if (!state.token) return;
-    shopState.loading = true;
-    try {
-      if (!shopState.catalog || shopState.catalog.length === 0) {
-        const catGrid = document.getElementById("shopCatalogGrid");
-        if (catGrid && catGrid.children.length === 0) {
-          catGrid.innerHTML = getCatalogSkeletonsHtml(3);
-        }
-      }
-      const [overviewRes, catalogRes] = await Promise.all([
-        apiFetch("/api/webapp/economy/overview"),
-        apiFetch("/api/webapp/economy/shop/catalog"),
-      ]);
+  function shopOk(data) {
+    return data && data._httpOk !== false && data.status !== "error" &&
+      (data.status === "ok" || data.status === "success" || data.ok === true);
+  }
 
-      const isOverviewOk = overviewRes && (overviewRes.status === "ok" || overviewRes.status === "success" || overviewRes.ok);
-      if (isOverviewOk) {
-        shopState.overview = overviewRes;
-        updateEconomyHeaderBadges(overviewRes.credits_balance, overviewRes.streak_days);
-        if (overviewRes.wheel_status) {
-          updateFortuneWheelUI(overviewRes.wheel_status);
-        }
-      }
-      const isCatalogOk = catalogRes && (catalogRes.status === "ok" || catalogRes.status === "success" || catalogRes.ok);
-      if (isCatalogOk) {
-        shopState.catalog = catalogRes.items || [];
-      }
-      fetchGiftsCatalog();
-      renderShopTabContent();
-    } catch (err) {
-      console.warn("[Shop] Error loading shop data:", err);
-    } finally {
-      shopState.loading = false;
+  function shopNotice() {
+    const box = document.getElementById("shopNotice");
+    box.textContent = shopState.error || (shopState.loading ? "Загружаем магазин…" : "");
+    box.hidden = !box.textContent;
+    if (shopState.error) {
+      const retry = document.createElement("button");
+      retry.textContent = "Повторить";
+      retry.onclick = () => loadShopData();
+      box.append(retry);
     }
+    for (const id of ["shopViewQuests", "shopViewInventory"]) {
+      const view = document.getElementById(id);
+      view.inert = !shopState.overview || shopState.loading;
+      view.hidden = !shopState.overview && !shopState.loading;
+    }
+  }
+
+  // Opens share the initial snapshot. A mutation always invalidates older reads.
+  async function loadShopData(force = true) {
+    const uid = state.currentUser?.id;
+    if (!state.token || !uid) return;
+    if (!force && (shopState.loading || Date.now() - shopState.loadedAt < 15000)) return;
+    const generation = ++shopState.generation;
+    shopState.loading = true;
+    shopState.error = "";
+    shopNotice();
+    renderShopCatalog();
+    renderShopPacks();
+    const [ov, catalog] = await Promise.all([
+      apiFetch("/api/webapp/economy/overview").catch(() => null),
+      apiFetch("/api/webapp/economy/shop/catalog").catch(() => null),
+    ]);
+    if (generation !== shopState.generation || uid !== state.currentUser?.id) return;
+    shopState.loading = false;
+    shopState.loadedAt = Date.now();
+    shopState.overview = shopOk(ov) && Number.isSafeInteger(ov.credits_balance) ? ov : null;
+    const validCatalog = shopOk(catalog) && Array.isArray(catalog.items);
+    shopState.catalog = validCatalog ? catalog.items.filter(it => it?.code && it.active !== false && it.is_active !== false &&
+      !it.hidden && !it.is_hidden && Number.isSafeInteger(it.price_credits) && it.price_credits >= 0) : [];
+    if (!shopState.overview || !validCatalog) {
+      shopState.error = !shopState.overview ? "Не удалось загрузить баланс и задания." : "Не удалось загрузить каталог.";
+    }
+    if (shopState.overview) {
+      shopState.resetAt = Date.parse(ov.next_quest_reset_at);
+      shopState.serverOffset = Date.parse(ov.server_time) - Date.now();
+      updateEconomyHeaderBadges(ov.credits_balance, ov.streak_days);
+      if (ov.wheel_status) updateFortuneWheelUI(ov.wheel_status);
+      if (state.currentUser && Number.isFinite(ov.credits_balance)) state.currentUser.credits_balance = ov.credits_balance;
+    } else {
+      document.getElementById("shopBalanceDisplay").textContent = "—";
+      document.getElementById("shopStreakDisplay").textContent = "—";
+    }
+    shopNotice();
+    updateQuestsCountdown();
+    renderShopTabContent();
   }
 
   function updateEconomyHeaderBadges(credits, streak) {
@@ -12284,10 +12307,15 @@
   }
 
   function updateQuestsCountdown() {
-    const now = new Date();
-    // Midnight tonight (local time)
-    const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0);
-    const diffMs = Math.max(0, midnight.getTime() - now.getTime());
+    const diffMs = shopState.resetAt - (Date.now() + shopState.serverOffset);
+    if (!shopState.overview || !Number.isFinite(diffMs) || diffMs <= 0) {
+      document.getElementById("questsResetCountdown").textContent = "--:--:--";
+      if (shopState.overview && diffMs <= 0 && !shopState.loading && shopState.lastReset !== shopState.resetAt) {
+        shopState.lastReset = shopState.resetAt;
+        loadShopData();
+      }
+      return;
+    }
 
     const hours = Math.floor(diffMs / (1000 * 60 * 60));
     const mins = Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60));
@@ -12297,13 +12325,6 @@
     const resetEl = document.getElementById("questsResetCountdown");
     if (resetEl) resetEl.textContent = timeFormatted;
 
-    const specialEl = document.getElementById("shopSpecialCountdown");
-    if (specialEl) specialEl.textContent = timeFormatted;
-
-    // Auto-reload data when crossing midnight
-    if (diffMs <= 1000 && !shopState.loading) {
-      loadShopData();
-    }
   }
 
   function switchShopTab(tabName) {
@@ -12357,16 +12378,27 @@
   function renderShopCatalog() {
     const container = document.getElementById("shopCatalogGrid");
     if (!container) return;
-    if (!shopState.catalog || shopState.catalog.length === 0) {
+    const offer = document.getElementById("shopSpecialOffer");
+    const boost = shopState.catalog.find(it => it.is_available !== false &&
+      (it.bonus_type === "boost" || (!it.bonus_type && it.code.startsWith("boost_"))));
+    offer.hidden = !boost || !["all", "boost"].includes(shopState.catalogFilter);
+    if (!offer.hidden) {
+      offer.querySelector("h3").textContent = boost.title || boost.code;
+      offer.querySelector("p").textContent = boost.description || "";
+      const button = document.getElementById("btnBuySpecialOffer");
+      button.textContent = `${boost.price_credits} 🎓`;
+      button.disabled = !canShop();
+      button.onclick = () => buyShopItem(boost.code, boost.title, boost.price_credits);
+    }
+    if (!shopState.catalog.length) {
       if (shopState.loading) {
         container.innerHTML = getCatalogSkeletonsHtml(3);
         return;
       }
-      container.innerHTML = `<div style="text-align:center; padding:32px 16px; color:var(--text-muted); font-size:13.5px;">В магазине пока нет доступных товаров.</div>`;
+      container.textContent = shopState.error ? "" : "В магазине пока нет доступных товаров.";
       return;
     }
 
-    const currentBalance = shopState.overview?.credits_balance || 0;
 
     // Filter catalog items according to active filter
     const filter = shopState.catalogFilter || "all";
@@ -12392,10 +12424,9 @@
     }
 
     container.innerHTML = filteredItems.map((it) => {
-      const rubPrice = it.price_rub ? `<span class="shop-rub-price">• ${it.price_rub} ₽</span>` : "";
-      const canAfford = currentBalance >= it.price_credits;
-      const btnClass = canAfford ? "btn-buy-shop-item" : "btn-buy-shop-item disabled";
-      const isFeatured = it.code === "frame_gold" || it.code === "boost_24h";
+      const disabled = !canShop() || it.is_available === false;
+      const btnClass = "btn-buy-shop-item";
+      const isFeatured = it === boost;
 
       let tagBadge = "";
       if (it.code === "frame_gold") {
@@ -12421,10 +12452,9 @@
             </div>
           </div>
           <div class="shop-item-right">
-            <button type="button" class="${btnClass}" data-code="${escapeHtml(it.code)}" data-title="${escapeHtml(it.title || it.code)}" data-credits="${it.price_credits}">
+            <button type="button" class="${btnClass}" ${disabled ? "disabled" : ""} data-code="${escapeHtml(it.code)}" data-title="${escapeHtml(it.title || it.code)}" data-credits="${it.price_credits}">
               <span>${it.price_credits} <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
             </button>
-            ${rubPrice}
           </div>
         </div>
       `;
@@ -12440,240 +12470,210 @@
     });
   }
 
-  function renderShopPacks() {
+  function canShop() {
+    return !shopState.loading && !shopState.busy && Number.isSafeInteger(shopState.overview?.credits_balance);
+  }
+
+  function creditPacks() {
     const ov = shopState.overview;
-    const starterCard = document.getElementById("shopStarterPackCard");
-    const limitBadge = document.getElementById("starterPackLimitBadge");
-    const btnStarter = document.getElementById("btnBuyStarterPack");
+    const packs = ov?.packages || ov?.credit_packages;
+    if (!Array.isArray(packs)) return [];
+    return packs.filter(p => p?.code && !p.hidden && !p.is_hidden && p.active !== false && p.is_active !== false)
+      .map(p => ({...p, total: p.total_credits ?? (p.credits + (p.bonus ?? 0)),
+        available: p.is_available !== false && (!p.is_starter ||
+          (ov.can_buy_starter !== false && !ov.has_bought_starter_pack))}))
+      .filter(p => Number.isSafeInteger(p.price) && p.price > 0 && Number.isSafeInteger(p.total) && p.total > 0);
+  }
+
+  function renderShopPacks() {
     const grid = document.getElementById("shopCreditPacksGrid");
-    const btnToggle = document.getElementById("btnToggleAllPacks");
-    const toggleText = document.getElementById("btnTogglePacksText");
+    const packs = creditPacks();
+    grid.textContent = packs.length ? "" : shopState.loading ? "Загрузка…" : "Нет доступных пакетов";
+    for (const p of packs) {
+      const card = document.createElement("div");
+      card.className = "credit-pack-card";
+      card.dataset.code = p.code;
+      if (p.is_starter) card.classList.add("shop-intro");
+      const perks = p.is_starter && Array.isArray(p.perks) ? p.perks.join(" · ") : p.short_desc;
+      card.innerHTML = `
+        <div class="credit-pack-header">${symbolHTML(p.icon || "🎓")}
+          <span class="credit-pack-title">${escapeHtml(p.title || p.code)}</span>
+        </div>
+        <div class="credit-pack-amount">${p.total} 🎓</div>
+        ${perks ? `<small>${escapeHtml(perks)}</small>` : ""}
+        ${p.one_time ? "<small>Один раз на аккаунт</small>" : ""}
+        <button type="button" class="btn-buy-credit-pack">${p.available ? `${p.price} ₽` : "Недоступно"}</button>`;
+      const button = card.querySelector("button");
+      button.dataset.code = p.code;
+      if (p.is_starter) button.id = "btnBuyStarterPack";
+      button.disabled = !canShop() || !p.available || pendingPack(p.code);
+      button.onclick = () => buyCreditPack(p.code);
+      grid.append(card);
+    }
+  }
 
-    const canBuyStarter = ov ? (ov.can_buy_starter && !ov.has_bought_starter_pack) : true;
+  // Only persist identifiers, not checkout URLs or balance data.
+  let paymentSession = null;
+  function paymentOwner() {
+    const uid = state.currentUser?.id;
+    if (!uid || !state.token) return null;
+    if (paymentSession?.uid === uid) return paymentSession;
+    const key = `sm:shop:payments:${uid}`;
+    const pending = new Map();
+    try {
+      for (const id of JSON.parse(localStorage.getItem(key) || "[]")) {
+        if (typeof id === "string" || Number.isSafeInteger(id)) pending.set(String(id), {payment_id: id});
+      }
+    } catch {}
+    paymentSession = {uid, key, pending, checking: new Set(), finished: new Set(), listing: false};
+    return paymentSession;
+  }
 
-    // 1. Render Starter Pack card state
-    if (starterCard && limitBadge && btnStarter) {
-      if (!canBuyStarter) {
-        starterCard.classList.add("claimed");
-        setSymbolLabel(limitBadge, "✅ ПРИОБРЕТЕНО (1/1)");
-        btnStarter.classList.add("claimed");
-        btnStarter.disabled = true;
-        btnStarter.innerHTML = `<span>${uiIcon("ok").outerHTML} Уже приобретён</span>`;
-      } else {
-        starterCard.classList.remove("claimed");
-        limitBadge.textContent = "ТОЛЬКО 1 РАЗ НА АККАУНТ";
-        btnStarter.classList.remove("claimed");
-        btnStarter.disabled = false;
-        btnStarter.innerHTML = `<span><img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /> Забрать за 99 ₽</span>`;
+  function currentShop(owner) {
+    return owner && paymentSession === owner && owner.uid === state.currentUser?.id && state.token;
+  }
+
+  function openCheckout(url) {
+    if (!/^https:\/\//i.test(url)) return;
+    if (window.Telegram?.WebApp?.openLink) window.Telegram.WebApp.openLink(url);
+    else window.open(url, "_blank", "noopener,noreferrer");
+  }
+
+  function renderPayments(owner) {
+    if (!currentShop(owner)) return;
+    const box = document.getElementById("shopPayments");
+    box.replaceChildren();
+    const rows = [...owner.pending.values()];
+    try { localStorage.setItem(owner.key, JSON.stringify(rows.map(p => p.payment_id))); } catch {}
+    for (const row of rows) {
+      const card = document.createElement("div");
+      card.className = "shop-payment";
+      const title = document.createElement("strong");
+      const pack = creditPacks().find(p => p.code === row.pack_code);
+      title.textContent = ["Ожидает подтверждения", pack?.title || row.pack_code || row.payment_id,
+        row.amount_rub && `${row.amount_rub} ₽`].filter(Boolean).join(" · ");
+      card.append(title);
+      const checking = owner.checking.has(String(row.payment_id));
+      const button = (text, action) => {
+        const btn = document.createElement("button");
+        btn.textContent = text;
+        btn.disabled = checking;
+        btn.onclick = () => { if (currentShop(owner)) action(); };
+        card.append(btn);
+      };
+      button(checking ? "Проверяем…" : "Проверить оплату", () => checkPayment(owner, row));
+      if (/^https:\/\//i.test(row.payment_url)) button("К оплате", () => openCheckout(row.payment_url));
+      box.append(card);
+    }
+  }
+
+  function recordPayment(owner, row, result) {
+    const id = String(row.payment_id);
+    const message = {succeeded: "Оплата подтверждена", canceled: "Платёж отменён", refunded: "Платёж возвращён"}[result?.payment_status];
+    if (message && shopOk(result)) {
+      owner.pending.delete(id);
+      owner.finished.add(id);
+      showAppToast(message);
+      loadShopData();
+    } else {
+      owner.pending.set(id, {...row, pack_code: result?.pack_code || row.pack_code,
+        amount_rub: result?.amount_rub || row.amount_rub, payment_url: result?.payment_url || row.payment_url});
+      if (!shopOk(result)) showAppToast(result?.message || "Статус не подтверждён. Проверьте оплату позже.");
+    }
+    renderPayments(owner);
+    renderShopPacks();
+  }
+
+  async function checkPayment(owner, row) {
+    const id = String(row.payment_id);
+    if (!currentShop(owner) || owner.checking.has(id) || !owner.pending.has(id)) return;
+    owner.checking.add(id);
+    renderPayments(owner);
+    const result = await apiFetch("/api/webapp/economy/payments/check-status", {
+      method: "POST", skipAuthRetry: true, body: JSON.stringify({payment_id: row.payment_id}),
+    }).catch(() => null);
+    owner.checking.delete(id);
+    if (!currentShop(owner)) return;
+    recordPayment(owner, row, String(result?.payment_id) === id ? result : null);
+  }
+
+  async function recoverPayments() {
+    const owner = paymentOwner();
+    if (!owner || owner.listing || shopState.busy || document.hidden || isAuthenticating) return;
+    owner.listing = true;
+    const result = await apiFetch("/api/webapp/economy/payments/pending", {skipAuthRetry: true}).catch(() => null);
+    if (!currentShop(owner)) return;
+    if (shopOk(result) && Array.isArray(result.payments)) {
+      for (const row of result.payments) {
+        const id = String(row.payment_id);
+        if (row.payment_id && row.payment_status === "pending" && !owner.finished.has(id)) owner.pending.set(id, row);
       }
     }
+    renderShopPacks();
+    renderPayments(owner);
+    await Promise.all([...owner.pending.values()].map(row => checkPayment(owner, row)));
+    owner.listing = false;
+  }
 
-    // 2. Render Regular Credit Packs
-    if (!grid) return;
-    if (shopState.loading && !ov) {
-      grid.innerHTML = getPacksSkeletonsHtml();
-      if (btnToggle) btnToggle.style.display = "none";
+  function pendingPack(code) {
+    return [...(paymentOwner()?.pending.values() || [])].some(row => row.pack_code === code);
+  }
+
+  async function submitPurchase(owner, generation, path, body) {
+    if (!currentShop(owner) || !canShop() || generation !== shopState.generation) {
+      showAppToast("Данные изменились. Проверьте условия ещё раз.");
       return;
     }
-    const packs = (ov && (ov.packages || ov.credit_packages)) ? (ov.packages || ov.credit_packages) : [
-      { code: "credits_100", title: "«Шпаргалка»", credits: 100, bonus: 0, price: 99, icon: "🎒" },
-      { code: "credits_300", title: "«Студенческий»", credits: 300, bonus: 30, price: 249, icon: "📚", badge: "+10% Бонус" },
-      { code: "credits_700", title: "«Сессия закрыта»", credits: 700, bonus: 100, price: 499, icon: "⚡️", badge: "🔥 ХИТ" },
-      { code: "credits_1500", title: "«Красный диплом»", credits: 1500, bonus: 300, price: 899, icon: "👑", badge: "Выгода 20%" },
-      { code: "credits_3000", title: "«Грант ректора»", credits: 3000, bonus: 800, price: 1499, icon: "🏛", badge: "Выгода 25%" },
-      { code: "credits_6000", title: "«Кампусный инвестор»", credits: 6000, bonus: 2000, price: 2799, icon: "💎", badge: "VIP ВЫГОДА 35%" },
-    ];
-
-    const regularPacks = packs.filter(p => !p.is_starter && p.code !== "starter_pack_99");
-
-    // Curated anchors: Hit (499 ₽), Start (99 ₽), VIP (2799 ₽)
-    const hitPack = regularPacks.find(p => p.code === "credits_700") || regularPacks.find(p => p.badge && p.badge.includes("ХИТ"));
-    const startPack = regularPacks.find(p => p.code === "credits_100") || regularPacks[0];
-    const vipPack = regularPacks.find(p => p.code === "credits_6000") || regularPacks[regularPacks.length - 1];
-
-    const anchorCodes = new Set([hitPack?.code, startPack?.code, vipPack?.code].filter(Boolean));
-    const secondaryPacks = regularPacks.filter(p => !anchorCodes.has(p.code)).sort((a, b) => (a.price || 0) - (b.price || 0));
-    const primaryPacks = [hitPack, startPack, vipPack].filter(Boolean);
-    const orderedPacks = [...primaryPacks, ...secondaryPacks];
-
-    // Synchronize grid expansion state
-    if (shopState.packsExpanded) {
-      grid.classList.remove("collapsed-tiers");
-      if (btnToggle) {
-        btnToggle.classList.add("expanded");
-        if (toggleText) toggleText.textContent = "Свернуть тарифы";
-      }
-    } else {
-      grid.classList.add("collapsed-tiers");
-      if (btnToggle) {
-        btnToggle.classList.remove("expanded");
-        if (toggleText) toggleText.textContent = `Показать все тарифы (ещё ${secondaryPacks.length})`;
-      }
+    if (body.pack_code && pendingPack(body.pack_code)) return renderPayments(owner);
+    const request = {...body, request_id: crypto.randomUUID()};
+    shopState.busy = true;
+    renderShopCatalog();
+    renderShopPacks();
+    const result = await apiFetch(`/api/webapp/economy/${path}`, {
+      method: "POST", skipAuthRetry: true, body: JSON.stringify(request),
+    }).catch(() => null);
+    if (!currentShop(owner)) return;
+    shopState.busy = false;
+    renderShopCatalog();
+    renderShopPacks();
+    if (body.pack_code && result?.payment_id) {
+      recordPayment(owner, {payment_id: result.payment_id, pack_code: body.pack_code, amount_rub: body.expected_price}, result);
+      if (shopOk(result) && result.payment_status === "pending") openCheckout(result.payment_url);
+      if (!shopOk(result)) loadShopData();
+      return;
     }
-
-    if (btnToggle) {
-      btnToggle.style.display = secondaryPacks.length > 0 ? "flex" : "none";
+    if (shopOk(result) && body.item_code) showAppToast(`Куплено: ${result.item_title || body.item_code}`);
+    else {
+      showAppToast(result?.message || result?.detail || "Нет подтверждения. Проверьте баланс перед новой покупкой.");
+      if (body.pack_code) recoverPayments();
     }
+    loadShopData();
+  }
 
-    grid.innerHTML = orderedPacks.map(p => {
-      const totalCreds = (p.credits || 0) + (p.bonus || 0);
-      const bonusHtml = p.bonus ? `<span class="credit-pack-bonus">+${p.bonus} <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /> бонус</span>` : "";
-      const badgeHtml = p.badge ? `<div class="credit-pack-badge">${symbolHTML(p.badge)}</div>` : "";
-      const isFeatured = (hitPack && p.code === hitPack.code);
-      const isSecondary = !anchorCodes.has(p.code);
-
-      if (isFeatured) {
-        return `
-          <div class="credit-pack-card featured-hit-card" data-code="${escapeHtml(p.code)}">
-            ${badgeHtml}
-            <div class="featured-hit-body">
-              <div class="featured-hit-info">
-                <div class="credit-pack-header">
-                  <span class="credit-pack-icon">${symbolHTML(p.icon || "⚡️")}</span>
-                  <div>
-                    <span class="credit-pack-title">${escapeHtml(p.title)}</span>
-                    <div class="featured-hit-subtitle">Самый популярный выбор студентов</div>
-                  </div>
-                </div>
-                <div class="credit-pack-amount-box">
-                  <span class="credit-pack-amount">${totalCreds} <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
-                  ${bonusHtml}
-                </div>
-              </div>
-              <button type="button" class="btn-buy-credit-pack featured-hit-btn" data-code="${escapeHtml(p.code)}">
-                ${uiIcon("payment").outerHTML} ${p.price} ₽
-              </button>
-            </div>
-          </div>
-        `;
-      }
-
-      return `
-        <div class="credit-pack-card ${isSecondary ? 'secondary-pack-tier' : ''}" data-code="${escapeHtml(p.code)}">
-          ${badgeHtml}
-          <div class="credit-pack-header">
-            <span class="credit-pack-icon">${symbolHTML(p.icon || "🎓")}</span>
-            <span class="credit-pack-title">${escapeHtml(p.title)}</span>
-          </div>
-          <div class="credit-pack-amount-box">
-            <div class="credit-pack-amount">${totalCreds} <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></div>
-            ${bonusHtml}
-          </div>
-          <button type="button" class="btn-buy-credit-pack" data-code="${escapeHtml(p.code)}">
-            ${uiIcon("payment").outerHTML} ${p.price} ₽
-          </button>
-        </div>
-      `;
-    }).join("");
-
-    grid.querySelectorAll(".btn-buy-credit-pack").forEach(btn => {
-      btn.addEventListener("click", () => {
-        const code = btn.dataset.code;
-        if (code) buyCreditPack(code);
-      });
+  function buyCreditPack(code) {
+    const p = creditPacks().find(pack => pack.code === code);
+    if (!canShop() || !p?.available || pendingPack(code)) return;
+    const owner = paymentOwner();
+    const generation = shopState.generation;
+    showSpendConfirmModal({
+      payment: true, icon: p.icon || "🎓", title: p.title || p.code, cost: 0,
+      desc: `Пополнение на ${p.total} зачётов за ${p.price} ₽.${p.one_time ? " Только один раз." : ""}`,
+      submitText: `К оплате · ${p.price} ₽`,
+      onConfirm: () => submitPurchase(owner, generation, "payments/create-pack", {
+        pack_code: code, expected_price: p.price, expected_credits: p.total,
+      }),
     });
   }
 
-  function toggleCreditPacksExpansion() {
-    shopState.packsExpanded = !shopState.packsExpanded;
-    triggerHaptic("light");
-    const grid = document.getElementById("shopCreditPacksGrid");
-    const btnToggle = document.getElementById("btnToggleAllPacks");
-    const toggleText = document.getElementById("btnTogglePacksText");
-
-    if (shopState.packsExpanded) {
-      grid?.classList.remove("collapsed-tiers");
-      btnToggle?.classList.add("expanded");
-      if (toggleText) toggleText.textContent = "Свернуть тарифы";
-    } else {
-      grid?.classList.add("collapsed-tiers");
-      btnToggle?.classList.remove("expanded");
-      const secondaryCount = grid?.querySelectorAll(".secondary-pack-tier").length || 3;
-      if (toggleText) toggleText.textContent = `Показать все тарифы (ещё ${secondaryCount})`;
-    }
-  }
-
-  async function buyCreditPack(packCode) {
-    if (packCode === "starter_pack_99" && shopState.overview && (!shopState.overview.can_buy_starter || shopState.overview.has_bought_starter_pack)) {
-      triggerHaptic("warning");
-      showAppToast("⚠️ Стартовый набор первокурсника уже был приобретён. Он доступен только 1 раз!");
-      return;
-    }
-
-    triggerHaptic("medium");
-    try {
-      showAppToast("Создаём счёт на оплату... 💳");
-      const resp = await apiFetch("/api/webapp/economy/payments/create-pack", {
-        method: "POST",
-        body: JSON.stringify({ pack_code: packCode }),
-      });
-
-      if (!resp || resp.status === "error") {
-        triggerHaptic("error");
-        showAppToast(resp?.message || "Ошибка создания платежа");
-        return;
-      }
-
-      if (resp.auto_completed) {
-        triggerHaptic("success");
-        showAppToast(resp.message || "🎉 Пакет зачётов успешно начислен!");
-        await loadShopData();
-        return;
-      }
-
-      if (resp.payment_url) {
-        showAppToast("Переходим к оплате... 💳");
-        if (window.Telegram?.WebApp?.openLink) {
-          window.Telegram.WebApp.openLink(resp.payment_url);
-        } else {
-          window.open(resp.payment_url, "_blank");
-        }
-      }
-    } catch (e) {
-      console.warn("Buy credit pack error:", e);
-      showAppToast(e.message || "Ошибка соединения с платёжной системой");
-    }
-  }
-
-  async function buyShopItem(itemCode, itemTitle, price) {
-    const item = (shopState.catalog || []).find((it) => it.code === itemCode);
-    const title = itemTitle || item?.title || itemCode;
-    const icon = item?.icon || "🛍";
-    const desc = item?.description || "Товар будет зачислен в ваш студенческий профиль или рюкзак.";
-
+  function buyShopItem(code, title, price) {
+    const item = shopState.catalog.find(it => it.code === code);
+    if (!canShop() || !item || item.is_available === false || item.price_credits !== price) return;
+    const owner = paymentOwner();
+    const generation = shopState.generation;
     showSpendConfirmModal({
-      icon: icon,
-      title: `Купить «${title}»?`,
-      desc: desc,
-      cost: price,
-      submitText: `Купить за ${price} 🎓`,
-      onConfirm: async () => {
-        triggerHaptic("medium");
-        try {
-          const resp = await apiFetch("/api/webapp/economy/shop/buy", {
-            method: "POST",
-            body: JSON.stringify({ item_code: itemCode }),
-          });
-
-          const isOk = resp && (resp.status === "ok" || resp.status === "success" || resp.ok);
-          if (isOk) {
-            triggerHaptic("success");
-            const boughtTitle = resp.item_title || title;
-            showAppToast(`🎉 Успешно куплено: ${boughtTitle}!`);
-            await loadShopData();
-            if (itemCode.startsWith("frame_")) {
-              showAppToast("🎒 Рамка добавлена в Рюкзак профиля");
-            }
-          } else {
-            const err = resp?.detail || resp?.message || "Недостаточно зачётов или товар недоступен";
-            triggerHaptic("warning");
-            showAppToast(err);
-          }
-        } catch (e) {
-          triggerHaptic("error");
-          showAppToast(e.message || "Ошибка при покупке");
-        }
-      }
+      icon: item.icon || "🛍", title: `Купить «${title || code}»?`, desc: item.description || "",
+      cost: price, submitText: `Купить за ${price} 🎓`,
+      onConfirm: () => submitPurchase(owner, generation, "shop/buy", {item_code: code, expected_price: price}),
     });
   }
 
@@ -12777,6 +12777,7 @@
     if (questsList) {
       if (rawQuests.length === 0) {
         questsList.innerHTML = `<div style="text-align:center; padding:24px 16px; color:var(--text-muted); font-size:13px;">Все задания на сегодня обновлены.</div>`;
+        renderShopPermanentQuests();
         return;
       }
 
@@ -13267,7 +13268,8 @@
     modal.classList.add("active");
     startQuestsCountdown();
     switchShopTab(tab);
-    loadShopData();
+    loadShopData(false);
+    if (!paymentSession) recoverPayments();
   }
 
   function closeShopModal() {
@@ -13702,17 +13704,24 @@
     targetRecipient: null,
   };
 
-  async function fetchGiftsCatalog() {
-    try {
-      const resp = await apiFetch("/api/webapp/gifts/catalog");
-      const isOk = resp && (resp.status === "ok" || resp.status === "success" || resp.ok);
-      if (isOk && resp.gifts && resp.gifts.length > 0) {
+  function fetchGiftsCatalog() {
+    if (giftsState.request || Date.now() - giftsState.loadedAt < 60000) return;
+    const uid = state.currentUser?.id;
+    const request = giftsState.request = apiFetch("/api/webapp/gifts/catalog");
+    request.catch(() => null).then(resp => {
+      if (request !== giftsState.request || uid !== state.currentUser?.id) return;
+      giftsState.request = null;
+      if (shopOk(resp) && Array.isArray(resp.gifts) && resp.gifts.length) {
         giftsState.catalog = resp.gifts;
+        giftsState.loadedAt = Date.now();
+        if (!resp.gifts.some(g => g.code === giftsState.selectedGiftCode)) giftsState.selectedGiftCode = resp.gifts[0].code;
         renderShopGiftsCatalog();
+        if (document.getElementById("sendGiftModal").classList.contains("active")) {
+          renderGiftPickerGrid();
+          updateGiftSubmitButton();
+        }
       }
-    } catch (e) {
-      console.warn("Failed to load gifts catalog:", e);
-    }
+    });
   }
 
   function renderShopGiftsCatalog() {
@@ -13818,6 +13827,7 @@
       }
     }
 
+    fetchGiftsCatalog();
     renderGiftPickerGrid();
 
     const msgInput = document.getElementById("giftMessageInput");
@@ -14158,6 +14168,10 @@
   }
 
   function setupShopListeners() {
+    window.addEventListener("focus", recoverPayments);
+    window.addEventListener("pageshow", event => { if (event.persisted) recoverPayments(); });
+    document.addEventListener("visibilitychange", recoverPayments);
+    tg?.onEvent?.("activated", recoverPayments);
     document.getElementById("openShopBtn")?.addEventListener("click", () => openShopModal("catalog"));
     document.getElementById("closeShopModalBtn")?.addEventListener("click", () => closeShopModal());
     document.getElementById("tabShopCatalog")?.addEventListener("click", () => switchShopTab("catalog"));
@@ -14176,15 +14190,6 @@
       switchShopTab("packs");
     });
 
-    // Starter pack purchase button
-    document.getElementById("btnBuyStarterPack")?.addEventListener("click", () => {
-      buyCreditPack("starter_pack_99");
-    });
-
-    // Expand / collapse all credit pack tiers
-    document.getElementById("btnToggleAllPacks")?.addEventListener("click", () => {
-      toggleCreditPacksExpansion();
-    });
 
     // Quests Subtabs (Daily vs Permanent)
     document.getElementById("btnSubtabDailyQuests")?.addEventListener("click", () => {
@@ -14202,15 +14207,6 @@
       switchShopTab("quests");
     });
 
-    // Special Offer Buy Button (Шпора: Буст в ленте х3)
-    document.getElementById("btnBuySpecialOffer")?.addEventListener("click", async () => {
-      const boostItem = shopState.catalog.find(it => it.code === "boost_24h" || it.code.includes("boost")) || {
-        code: "boost_24h",
-        title: "Шпора: Буст в ленте х3",
-        price_credits: 80
-      };
-      await buyShopItem(boostItem.code, boostItem.title, boostItem.price_credits);
-    });
 
     // Fortune Wheel Triggers (FE-M9: платный спин всегда через подтверждение расхода)
     const confirmPaidWheelSpin = () => {
@@ -17186,7 +17182,8 @@
       updateMaintenanceUI(window.MAINTENANCE_DATA);
     }
     authenticateUser().then(() => {
-      loadShopData();
+      loadShopData(false);
+      recoverPayments();
       loadStreakHubData(false);
     });
   });

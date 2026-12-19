@@ -1405,10 +1405,63 @@ async def create_payment(
     return payment
 
 
+async def _settle_shop_order(db, payment, refund=False):
+    """Apply immutable checkout terms under the payment and account locks."""
+    from types import SimpleNamespace
+    data = payment.snapshot
+    uid = payment.user_id
+    user = await db.scalar(select(User).where(User.id == uid).with_for_update().execution_options(populate_existing=True))
+    now = datetime.now(timezone.utc)
+    code = data['code']
+    if data['kind'] == 'pack':
+        total = int(data['total_credits'])
+        if total <= 0:
+            raise ValueError('Invalid order credits')
+        starter = code == 'starter_pack_99'
+        if starter and not refund and user.has_bought_starter_pack:
+            raise ValueError('Starter already granted; reconcile duplicate payment')
+        operation = deduct_user_credits_forced if refund else add_user_credits
+        await operation(db, uid, total, tx_type='refund' if refund else 'donate',
+                        description=('Возврат' if refund else 'Пополнение') + f' · {payment.amount_rub} ₽',
+                        reference_id=str(payment.id), auto_commit=False)
+        if not starter:
+            return
+        user.has_bought_starter_pack = not refund
+        rewards = [('boost',24), ('rewind',3), ('freeze',1)]
+    elif data['kind'] == 'item':
+        rewards = [(data['bonus_type'], data.get('bonus_value') or 1)]
+    else:
+        raise ValueError('Invalid checkout kind')
+    for kind, value in rewards:
+        days = data.get('duration_days') or 30
+        if not refund:
+            await _apply_shop_reward(db, user, SimpleNamespace(code=code, bonus_type=kind, bonus_value=value, duration_days=days))
+        elif kind in ('boost', 'premium'):
+            field = kind + '_until'
+            expires = _to_utc_aware(getattr(user, field))
+            delta = timedelta(hours=value) if kind == 'boost' else timedelta(days=value)
+            if expires:
+                setattr(user, field, expires - delta if expires - delta > now else None)
+        elif kind in ('superlike', 'freeze'):
+            field = 'superlike_balance' if kind == 'superlike' else 'streak_freeze_count'
+            setattr(user, field, max(0, (getattr(user, field) or 0) - value))
+        elif kind in ('rewind', 'frame'):
+            inv = await db.scalar(select(UserInventoryItem).where(UserInventoryItem.user_id == uid,
+                UserInventoryItem.item_code == ('rewind' if kind == 'rewind' else code)).with_for_update())
+            if inv and kind == 'rewind':
+                inv.quantity = max(0, inv.quantity - value)
+            elif inv and inv.expires_at:
+                inv.expires_at = _to_utc_aware(inv.expires_at) - timedelta(days=days)
+                if inv.expires_at <= now:
+                    inv.is_equipped = False
+                    if user.equipped_frame == code:
+                        user.equipped_frame = None
+
+
 async def confirm_payment(db: AsyncSession, yookassa_payment_id: str) -> Optional[Payment]:
     """Подтвердить платёж и начислить товар в единой атомарной транзакции."""
     result = await db.execute(
-        select(Payment).where(Payment.yookassa_payment_id == yookassa_payment_id).with_for_update()
+        select(Payment).where(Payment.yookassa_payment_id == yookassa_payment_id).with_for_update().execution_options(populate_existing=True)
     )
     payment = result.scalar_one_or_none()
     if not payment or payment.status != PaymentStatus.pending:
@@ -1416,6 +1469,16 @@ async def confirm_payment(db: AsyncSession, yookassa_payment_id: str) -> Optiona
 
     payment.status = PaymentStatus.succeeded
     payment.updated_at = datetime.now(timezone.utc)
+
+    if payment.snapshot:
+        try:
+            await _settle_shop_order(db, payment)
+            payment.checkout_url = None
+            await db.commit()
+            return payment
+        except Exception:
+            await db.rollback()
+            raise
 
     # Начисляем товар динамически на основе каталога (без промежуточных commit!)
     try:
@@ -1543,7 +1606,7 @@ async def process_payment_refund(
     Переводит статус платежа в refunded/canceled и отзывает начисленные блага.
     """
     result = await db.execute(
-        select(Payment).where(Payment.yookassa_payment_id == yookassa_payment_id).with_for_update()
+        select(Payment).where(Payment.yookassa_payment_id == yookassa_payment_id).with_for_update().execution_options(populate_existing=True)
     )
     payment = result.scalar_one_or_none()
     if not payment:
@@ -1553,7 +1616,9 @@ async def process_payment_refund(
         return payment
 
     # Если платёж был успешно подтверждён ранее, отзываем начисленные товары
-    if payment.status == PaymentStatus.succeeded:
+    if payment.status == PaymentStatus.succeeded and payment.snapshot:
+        await _settle_shop_order(db, payment, refund=True)
+    elif payment.status == PaymentStatus.succeeded:
         user = await get_user(db, payment.user_id)
         if user:
             prod_val = (
@@ -3564,23 +3629,24 @@ async def get_shop_item(db: AsyncSession, item_code: str) -> Optional[ShopItem]:
 
 
 async def buy_shop_item_with_credits(
-    db: AsyncSession,
-    user_id: int,
-    item_code: str,
+    db: AsyncSession, user_id: int, item_code: str, *,
+    expected_price: int | None = None, request_id: uuid.UUID | None = None,
 ) -> Tuple[bool, str]:
-    """
-    Покупка товара магазина за «Зачёты» 🎓.
-    Атомарно (в одной транзакции под FOR UPDATE) списывает валюту и начисляет купленный бонус/предмет.
-    """
-    item = await get_shop_item(db, item_code)
-    if not item or not item.is_active:
-        return False, "❌ Товар не найден или временно недоступен."
-
-    u_res = await db.execute(select(User).where(User.id == user_id).with_for_update())
-    user = u_res.scalar_one_or_none()
+    from .models import ShopReceipt
+    user = await db.scalar(select(User).where(User.id == user_id).with_for_update().execution_options(populate_existing=True))
     if not user:
-        return False, "Пользователь не найден."
-
+        return False, 'Пользователь не найден.'
+    if request_id:
+        receipt = await db.get(ShopReceipt, (user_id, request_id))
+        if receipt:
+            if receipt.code != item_code or expected_price not in (None, receipt.price):
+                return False, 'Параметры покупки изменились. Обновите каталог.'
+            return True, 'Покупка уже выполнена.'
+    item = await db.scalar(select(ShopItem).where(ShopItem.code == item_code).with_for_update(read=True).execution_options(populate_existing=True))
+    if not item or not item.is_active or item.price_credits <= 0 or item.bonus_type not in SHOP_REWARDS:
+        return False, 'Товар недоступен.'
+    if expected_price is not None and item.price_credits != expected_price:
+        return False, 'Цена изменилась. Обновите каталог и подтвердите покупку заново.'
     if (user.credits_balance or 0) < item.price_credits:
         diff = item.price_credits - (user.credits_balance or 0)
         return False, f"⚠️ Недостаточно зачётов. Не хватает: <b>{diff} 🎓</b>."
@@ -3602,12 +3668,26 @@ async def buy_shop_item_with_credits(
     # Синхронизируем баланс в ORM-объекте после SQL UPDATE
     user.credits_balance = new_bal
 
+    await _apply_shop_reward(db, user, item)
+    if request_id:
+        db.add(ShopReceipt(user_id=user_id, request_id=request_id, code=item_code, price=item.price_credits))
+    reward_text = item.title
+    await db.commit()
+    return True, f"🎉 <b>Успешно куплено: {reward_text}!</b>\nОстаток на балансе: <b>{new_bal} 🎓</b>"
+
+
+SHOP_REWARDS = {'superlike', 'rewind', 'freeze', 'boost', 'premium', 'frame'}
+
+
+async def _apply_shop_reward(db, user, item):
+    user_id = user.id
+    if item.bonus_type not in SHOP_REWARDS:
+        raise ValueError('Unsupported shop reward')
     # Начисляем купленный товар
     now = datetime.now(timezone.utc)
     b_type = item.bonus_type
     b_val = item.bonus_value or 1
 
-    reward_text = item.title
 
     if b_type == "superlike":
         user.superlike_balance = (user.superlike_balance or 0) + b_val
@@ -3677,8 +3757,7 @@ async def buy_shop_item_with_credits(
             )
         user.equipped_frame = item.code
 
-    await db.commit()
-    return True, f"🎉 <b>Успешно куплено: {reward_text}!</b>\nОстаток на балансе: <b>{new_bal} 🎓</b>"
+
 
 
 # ─────────────────────────────────────────────────────────────

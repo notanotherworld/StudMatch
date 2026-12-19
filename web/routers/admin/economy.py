@@ -1,16 +1,17 @@
 """
 Управление внутренней экономикой («Зачёты» 🎓), каталогом магазина и транзакциями.
 """
-from datetime import datetime, timezone
+from urllib.parse import urlencode
 import logging
 from typing import Optional
 from fastapi import APIRouter, Request, Depends, Form, Query
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import select, func, desc, update
+from sqlalchemy import select, func, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from database.models import User, ShopItem, EconomyTransaction
+from services.shop_catalog import item_fields, packages, save_package
+from database.models import AdminAuditLog, User, ShopItem, EconomyTransaction
 from database.crud import (
     get_user,
     get_shop_catalog,
@@ -75,6 +76,7 @@ async def economy_dashboard_page(
             "request": request,
             "admin": admin,
             "items": items,
+            "packages": await packages(db, include_inactive=True),
             "total_credits": total_credits_in_circulation,
             "active_streaks": active_streaks_count,
             "total_earned": total_earned,
@@ -86,6 +88,37 @@ async def economy_dashboard_page(
             "error": error,
         },
     )
+
+
+def _error(message):
+    return RedirectResponse("/admin/economy?" + urlencode({"error": message}), status_code=303)
+
+
+async def _commit_catalog(db, admin, action, code, details, target_type="shop_item"):
+    # Catalog changes and their audit records must commit together.
+    db.add(AdminAuditLog(admin_id=admin.id, admin_login=admin.login, action=action,
+                         target_type=target_type, target_id=code, details=details))
+    await db.commit()
+
+
+@router.post("/economy/packages/edit", dependencies=[Depends(check_csrf)])
+async def edit_credit_package(
+    admin=Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+    code: str = Form(...),
+    title: str = Form(...),
+    price: int = Form(...),
+    credits: int = Form(...),
+    bonus: int = Form(...),
+    is_active: bool = Form(False),
+):
+    try:
+        fields = await save_package(db, code, title=title, price=price, credits=credits,
+                                    bonus=bonus, is_active=is_active)
+    except ValueError as exc:
+        return _error(str(exc))
+    await _commit_catalog(db, admin, "edit_credit_package", code, str(fields), "credit_package")
+    return RedirectResponse("/admin/economy?success=Пакет+обновлён", status_code=303)
 
 
 @router.post("/economy/items/add", dependencies=[Depends(check_csrf)])
@@ -108,38 +141,17 @@ async def add_shop_item_endpoint(
     """Добавление нового товара в каталог."""
 
     clean_code = code.strip().lower()
+    try:
+        fields = item_fields(clean_code, title, description, category, price_credits, price_rub,
+                             icon, bonus_type, bonus_value, duration_days, sort_order)
+    except ValueError as exc:
+        return _error(str(exc))
     existing = await get_shop_item(db, clean_code)
     if existing:
         return RedirectResponse("/admin/economy?error=Товар+с+таким+кодом+уже+существует", status_code=303)
 
-    parsed_price_rub = int(price_rub.strip()) if price_rub and price_rub.strip().isdigit() else None
-    parsed_duration = int(duration_days.strip()) if duration_days and duration_days.strip().isdigit() else None
-
-    new_item = ShopItem(
-        code=clean_code,
-        title=title.strip(),
-        description=description.strip() if description else None,
-        category=category.strip(),
-        price_credits=max(0, price_credits),
-        price_rub=parsed_price_rub,
-        icon=icon.strip() or "🛍",
-        bonus_type=bonus_type.strip() if bonus_type else None,
-        bonus_value=max(1, bonus_value),
-        duration_days=parsed_duration,
-        is_active=True,
-        sort_order=sort_order,
-    )
-    db.add(new_item)
-    await db.commit()
-
-    await log_admin_action(
-        db,
-        admin=admin,
-        action="add_shop_item",
-        target_type="shop_item",
-        target_id=clean_code,
-        details=f"Добавлен товар {title} ({price_credits} 🎓)",
-    )
+    db.add(ShopItem(code=clean_code, is_active=True, **fields))
+    await _commit_catalog(db, admin, "add_shop_item", clean_code, str(fields))
 
     return RedirectResponse("/admin/economy?success=Товар+успешно+добавлен", status_code=303)
 
@@ -168,31 +180,15 @@ async def edit_shop_item_endpoint(
     if not item:
         return RedirectResponse("/admin/economy?error=Товар+не+найден", status_code=303)
 
-    parsed_price_rub = int(price_rub.strip()) if price_rub and price_rub.strip().isdigit() else None
-    parsed_duration = int(duration_days.strip()) if duration_days and duration_days.strip().isdigit() else None
-
-    item.title = title.strip()
-    item.description = description.strip() if description else None
-    item.category = category.strip()
-    item.price_credits = max(0, price_credits)
-    item.price_rub = parsed_price_rub
-    item.icon = icon.strip() or "🛍"
-    item.bonus_type = bonus_type.strip() if bonus_type else None
-    item.bonus_value = max(1, bonus_value)
-    item.duration_days = parsed_duration
-    item.sort_order = sort_order
-    item.is_active = is_active in ("true", "1", "on", "yes", True)
-
-    await db.commit()
-
-    await log_admin_action(
-        db,
-        admin=admin,
-        action="edit_shop_item",
-        target_type="shop_item",
-        target_id=item.code,
-        details=f"Обновлен товар {title} ({price_credits} 🎓)",
-    )
+    try:
+        fields = item_fields(item.code, title, description, category, price_credits, price_rub,
+                             icon, bonus_type, bonus_value, duration_days, sort_order)
+    except ValueError as exc:
+        return _error(str(exc))
+    fields["is_active"] = is_active in ("true", "1", "on", "yes", True)
+    for key, value in fields.items():
+        setattr(item, key, value)
+    await _commit_catalog(db, admin, "edit_shop_item", item.code, str(fields))
 
     return RedirectResponse("/admin/economy?success=Товар+успешно+обновлён", status_code=303)
 
@@ -210,8 +206,15 @@ async def toggle_shop_item_endpoint(
     if not item:
         return RedirectResponse("/admin/economy?error=Товар+не+найден", status_code=303)
 
+    if not item.is_active:
+        try:
+            item_fields(item.code, item.title, item.description, item.category, item.price_credits,
+                        item.price_rub, item.icon, item.bonus_type, item.bonus_value,
+                        item.duration_days, item.sort_order)
+        except ValueError as exc:
+            return _error(str(exc))
     item.is_active = not item.is_active
-    await db.commit()
+    await _commit_catalog(db, admin, "toggle_shop_item", item.code, f"is_active={item.is_active}")
 
     return RedirectResponse("/admin/economy?success=Статус+товара+изменён", status_code=303)
 

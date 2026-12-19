@@ -8,6 +8,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from database.models import ShopItem, UserInventoryItem, UserDailyQuest
 from database.crud import DEFAULT_DAILY_QUESTS_CONFIG
 from bot.config import settings
+from services.shop_catalog import CREDIT_PACKAGES as CREDIT_PACKAGES
 
 
 def shop_main_keyboard(credits_balance: int, streak_days: int) -> InlineKeyboardMarkup:
@@ -55,16 +56,15 @@ def shop_item_detail_keyboard(item: ShopItem, user_credits: int) -> InlineKeyboa
     """Карточка товара с кнопками покупки."""
     builder = InlineKeyboardBuilder()
 
-    can_afford = user_credits >= item.price_credits
-    btn_credits_text = f"🎓 Купить за {item.price_credits} 🎓" if can_afford else f"⚠️ Не хватает {item.price_credits - user_credits} 🎓"
-    
-    if can_afford:
-        builder.button(text=btn_credits_text, callback_data=f"shop:buy:{item.code}")
-    else:
-        builder.button(text=btn_credits_text, callback_data="shop:deposit")
-
-    if item.price_rub:
-        builder.button(text=f"💳 Купить за {item.price_rub} ₽", callback_data=f"shop:buy_rub:{item.code}")
+    credit_quote = f"shop:buy:{item.code}:{item.price_credits}"
+    rub_quote = f"shop:buy_rub:{item.code}:{item.price_rub}"
+    if item.price_credits > 0 and ":" not in item.code and len(credit_quote.encode()) <= 64:
+        if user_credits >= item.price_credits:
+            builder.button(text=f"🎓 Купить за {item.price_credits} 🎓", callback_data=credit_quote)
+        else:
+            builder.button(text=f"⚠️ Не хватает {item.price_credits - user_credits} 🎓", callback_data="shop:deposit")
+    if (item.price_rub or 0) > 0 and ":" not in item.code and len(rub_quote.encode()) <= 64:
+        builder.button(text=f"💳 Купить за {item.price_rub} ₽", callback_data=rub_quote)
 
     builder.button(text=f"◀️ Назад в «{_category_name(item.category)}»", callback_data=f"shop:cat:{item.category}")
     builder.adjust(1)
@@ -114,126 +114,20 @@ def _frame_title(code: str) -> str:
     return names.get(code, code)
 
 
-CREDIT_PACKAGES = [
-    {
-        "code": "starter_pack_99",
-        "credits": 300,
-        "bonus": 0,
-        "price": 99,
-        "title": "🚀 Стартовый набор первокурсника",
-        "icon": "🚀",
-        "is_starter": True,
-        "one_time": True,
-        "badge": "ВЫГОДА 500%",
-        "short_desc": "300 🎓 + Буст 24ч + 3 Шпоры + 1 Справка",
-        "perks": [
-            "300 Зачётов 🎓 (в 3 раза больше стандарта!)",
-            "Буст анкеты ⚡️ в топ на 24 часа",
-            "3 «Шпоры» 🔄 (откат свайпа в ленте)",
-            "1 «Справка» 🩺 (защита стрика)",
-        ],
-    },
-    {
-        "code": "credits_100",
-        "credits": 100,
-        "bonus": 0,
-        "price": 99,
-        "title": "«Шпаргалка» (100 🎓)",
-        "icon": "🎒",
-        "is_starter": False,
-        "one_time": False,
-        "badge": None,
-        "short_desc": "100 Зачётов на баланс",
-        "perks": ["100 Зачётов 🎓"],
-    },
-    {
-        "code": "credits_300",
-        "credits": 300,
-        "bonus": 30,
-        "price": 249,
-        "title": "«Студенческий» (330 🎓)",
-        "icon": "📚",
-        "is_starter": False,
-        "one_time": False,
-        "badge": "+10% Бонус",
-        "short_desc": "330 🎓 (300 + 30 бонус)",
-        "perks": ["300 Зачётов 🎓", "Бонус +30 🎓"],
-    },
-    {
-        "code": "credits_700",
-        "credits": 700,
-        "bonus": 100,
-        "price": 499,
-        "title": "«Сессия закрыта» (800 🎓)",
-        "icon": "⚡️",
-        "is_starter": False,
-        "one_time": False,
-        "badge": "🔥 ХИТ",
-        "short_desc": "800 🎓 (700 + 100 бонус)",
-        "perks": ["700 Зачётов 🎓", "Бонус +100 🎓"],
-    },
-    {
-        "code": "credits_1500",
-        "credits": 1500,
-        "bonus": 300,
-        "price": 899,
-        "title": "«Красный диплом» (1800 🎓)",
-        "icon": "👑",
-        "is_starter": False,
-        "one_time": False,
-        "badge": "Выгода 20%",
-        "short_desc": "1800 🎓 (1500 + 300 бонус)",
-        "perks": ["1500 Зачётов 🎓", "Бонус +300 🎓"],
-    },
-    {
-        "code": "credits_3000",
-        "credits": 3000,
-        "bonus": 800,
-        "price": 1499,
-        "title": "«Грант ректора» (3800 🎓)",
-        "icon": "🏛",
-        "is_starter": False,
-        "one_time": False,
-        "badge": "Выгода 25%",
-        "short_desc": "3800 🎓 (3000 + 800 бонус)",
-        "perks": ["3000 Зачётов 🎓", "Бонус +800 🎓"],
-    },
-    {
-        "code": "credits_6000",
-        "credits": 6000,
-        "bonus": 2000,
-        "price": 2799,
-        "title": "💎 «Кампусный инвестор» (8000 🎓)",
-        "icon": "💎",
-        "is_starter": False,
-        "one_time": False,
-        "badge": "VIP ВЫГОДА 35%",
-        "short_desc": "8000 🎓 (6000 + 2000 бонус)",
-        "perks": ["6000 Зачётов 🎓", "Бонус +2000 🎓"],
-    },
-]
-
-
-def deposit_credits_keyboard(has_bought_starter_pack: bool = False) -> InlineKeyboardMarkup:
+def deposit_credits_keyboard(has_bought_starter_pack: bool = False, packages=None) -> InlineKeyboardMarkup:
     """Пакеты пополнения баланса за рубли через ЮКассу."""
     builder = InlineKeyboardBuilder()
-
-    for p in CREDIT_PACKAGES:
-        if p["code"] == "starter_pack_99":
-            if has_bought_starter_pack:
-                # Уже куплен - показываем как недоступный или пропускаем
-                builder.button(
-                    text="✅ 🚀 Стартовый набор (Куплен 1/1)",
-                    callback_data="shop:starter_already_bought",
-                )
-            else:
-                builder.button(
-                    text=f"🔥 🚀 Стартовый набор (300🎓+Буст) — {p['price']} ₽",
-                    callback_data=f"shop:deposit_pack:{p['code']}",
-                )
-        else:
-            btn_text = f"🎓 {p['title']} — {p['price']} ₽"
-            builder.button(text=btn_text, callback_data=f"shop:deposit_pack:{p['code']}")
+    for p in (CREDIT_PACKAGES if packages is None else packages):
+        if not p.get("is_active", True):
+            continue
+        if p["is_starter"] and has_bought_starter_pack:
+            builder.button(text=f"✅ {p['title']} (Куплен 1/1)", callback_data="shop:starter_already_bought")
+            continue
+        total = p["credits"] + p["bonus"]
+        quote = f"shop:deposit_pack:{p['code']}:{p['price']}:{total}"
+        amount = "" if p["title"].endswith(f"({total} 🎓)") else f" · {total} 🎓"
+        if len(quote.encode()) <= 64:
+            builder.button(text=f"{p['title']}{amount} — {p['price']} ₽", callback_data=quote)
 
     builder.button(text="◀️ В магазин", callback_data="shop:main")
     builder.adjust(1)

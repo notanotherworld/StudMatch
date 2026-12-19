@@ -172,7 +172,6 @@
                   {% if it.is_active %}⏸{% else %}▶️{% endif %}
                 </button>
               </form>
-            </div>
           </td>
         </tr>
         {% endfor %}
@@ -180,6 +179,31 @@
     </table>
   </div>
 </div>
+
+<section class="card" style="margin-bottom:24px;">
+  <h2 style="font-size:18px;">💳 Пакеты пополнения</h2>
+  <p style="color:var(--muted);">В итог входят зачёты и бонус. Стартовый набор доступен один раз и дополнительно даёт буст на 24 часа, 3 шпоры и 1 справку.</p>
+  {% for p in packages %}
+  <details style="padding:12px 0;border-bottom:1px solid var(--border);">
+    <summary style="cursor:pointer;overflow-wrap:anywhere;">
+      <span class="badge {{ 'badge-success' if p.is_active else 'badge-danger' }}">{{ 'Активен' if p.is_active else 'Отключён' }}</span>
+      <strong>{{ p.title }}</strong> · {{ p.total_credits }} 🎓 за {{ p.price }} ₽
+    </summary>
+    <form method="POST" action="/admin/economy/packages/edit" style="margin-top:12px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:12px;align-items:end;">
+      <input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}">
+      <input type="hidden" name="code" value="{{ p.code }}">
+      <label style="grid-column:1/-1;">Название · {{ p.code }}
+        <input style="width:100%;" name="title" maxlength="100" value="{{ p.title }}" required>
+      </label>
+      {% for field, label, minimum in [('price','Цена ₽',1),('credits','Зачёты',1),('bonus','Бонус',0)] %}
+      <label>{{ label }}<input style="width:100%;" type="number" name="{{ field }}" min="{{ minimum }}" max="1000000" value="{{ p[field] }}" required></label>
+      {% endfor %}
+      <label><input style="width:auto;" type="checkbox" name="is_active" {% if p.is_active %}checked{% endif %}> В продаже</label>
+      <button class="btn btn-primary" type="submit">Сохранить пакет</button>
+    </form>
+  </details>
+  {% endfor %}
+</section>
 
 <!-- Журнал транзакций -->
 <div class="card">
@@ -255,7 +279,7 @@
       
       <div class="form-group" style="margin-bottom:12px;">
         <label>Уникальный код (лат.):</label>
-        <input type="text" name="code" placeholder="superlike_10" required>
+        <input type="text" name="code" maxlength="40" pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,39}" placeholder="superlike_10" required>
       </div>
 
       <div class="form-group" style="margin-bottom:12px;">
@@ -300,24 +324,24 @@
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px;">
         <div class="form-group">
           <label>Цена в 🎓 (Зачёты):</label>
-          <input type="number" name="price_credits" value="50" required>
+          <input type="number" name="price_credits" min="1" max="1000000" value="50" required>
         </div>
 
         <div class="form-group">
           <label>Цена в ₽ (необяз.):</label>
-          <input type="number" name="price_rub" placeholder="99">
+          <input type="number" name="price_rub" min="1" max="1000000" placeholder="99">
         </div>
       </div>
 
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:16px;">
         <div class="form-group">
-          <label>Значение бонуса (кол-во/часы):</label>
-          <input type="number" name="bonus_value" value="1">
+          <label>Количество / часы буста / дни премиума:</label>
+          <input type="number" name="bonus_value" min="1" max="1000000" required value="1">
         </div>
 
         <div class="form-group">
           <label>Срок действия (дней):</label>
-          <input type="number" name="duration_days" placeholder="30">
+          <input type="number" name="duration_days" min="1" max="3650" placeholder="30">
         </div>
       </div>
 
@@ -379,24 +403,24 @@
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px;">
         <div class="form-group">
           <label>Цена в 🎓 (Зачёты):</label>
-          <input type="number" id="edit_price_credits" name="price_credits" required>
+          <input type="number" id="edit_price_credits" name="price_credits" min="1" max="1000000" required>
         </div>
 
         <div class="form-group">
           <label>Цена в ₽ (необяз.):</label>
-          <input type="number" id="edit_price_rub" name="price_rub">
+          <input type="number" id="edit_price_rub" name="price_rub" min="1" max="1000000">
         </div>
       </div>
 
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:16px;">
         <div class="form-group">
           <label>Значение бонуса:</label>
-          <input type="number" id="edit_bonus_value" name="bonus_value">
+          <input type="number" id="edit_bonus_value" name="bonus_value" min="1" max="1000000" required>
         </div>
 
         <div class="form-group">
           <label>Срок действия (дней):</label>
-          <input type="number" id="edit_duration_days" name="duration_days">
+          <input type="number" id="edit_duration_days" name="duration_days" min="1" max="3650">
         </div>
       </div>
 

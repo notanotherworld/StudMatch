@@ -350,14 +350,14 @@ async def test_09_webapp_economy_api():
         assert len(cat["items"]) > 0
 
         # 4. Shop Buy
-        buy_res = await webapp_shop_buy(req=BuyShopItemRequest(item_code="superlike_1"), student=student, db=db)
+        buy_res = await webapp_shop_buy(req=BuyShopItemRequest(item_code="superlike_1", expected_price=15, request_id=uuid.uuid4()), student=student, db=db)
         assert buy_res["status"] == "success"
         assert buy_res["new_balance"] == 189  # 200 + 4 (streak day 1) - 15 (superlike) = 189
 
         # 5. Equip Frame & Overview & Profile serialization
         from web.routers.webapp import webapp_profile
         # Покупаем рамку Отличник
-        buy_frame_res = await webapp_shop_buy(req=BuyShopItemRequest(item_code="frame_gold"), student=student, db=db)
+        buy_frame_res = await webapp_shop_buy(req=BuyShopItemRequest(item_code="frame_gold", expected_price=150, request_id=uuid.uuid4()), student=student, db=db)
         assert buy_frame_res["status"] == "success"
 
         # Проверяем, что рамка надета и в overview is_equipped == True
@@ -478,7 +478,7 @@ async def test_11_credit_packs_and_starter_pack():
 
         # 2. Покупка обычного пакета (credits_300 -> 330 🎓)
         buy_reg = await webapp_create_pack_payment(
-            req=CreatePackPaymentRequest(pack_code="credits_300"),
+            req=CreatePackPaymentRequest(pack_code="credits_300", expected_price=249, request_id=uuid.uuid4(), expected_credits=330),
             student=user,
             db=db,
         )
@@ -488,7 +488,7 @@ async def test_11_credit_packs_and_starter_pack():
 
         # 3. Покупка супер-стартового набора за 99 руб (300 🎓 + буст 24ч + 3 шпоры + 1 справка)
         buy_starter = await webapp_create_pack_payment(
-            req=CreatePackPaymentRequest(pack_code="starter_pack_99"),
+            req=CreatePackPaymentRequest(pack_code="starter_pack_99", expected_price=99, request_id=uuid.uuid4(), expected_credits=300),
             student=user,
             db=db,
         )
@@ -508,7 +508,7 @@ async def test_11_credit_packs_and_starter_pack():
 
         # 4. Проверяем строгий запрет на повторную покупку стартового набора
         buy_starter_again = await webapp_create_pack_payment(
-            req=CreatePackPaymentRequest(pack_code="starter_pack_99"),
+            req=CreatePackPaymentRequest(pack_code="starter_pack_99", expected_price=99, request_id=uuid.uuid4(), expected_credits=300),
             student=user,
             db=db,
         )
@@ -535,7 +535,7 @@ async def test_11_credit_packs_and_starter_pack():
 
         bal_before = user.credits_balance
         buy_6000 = await webapp_create_pack_payment(
-            req=CreatePackPaymentRequest(pack_code="credits_6000"),
+            req=CreatePackPaymentRequest(pack_code="credits_6000", expected_price=2799, request_id=uuid.uuid4(), expected_credits=8000),
             student=user,
             db=db,
         )
@@ -569,7 +569,7 @@ async def test_12_fortune_wheel_and_campus_gifts():
 
     async with AsyncSessionLocal() as db:
         # Создаём двух тестовых студентов
-        user1 = await get_or_create_user(db, user_id=888001, tg_username="wheel_tester_1")
+        user1 = await get_or_create_user(db, user_id=888031, tg_username="wheel_tester_1")
         user1.first_name = "Алексей"
         user2 = await get_or_create_user(db, user_id=888002, tg_username="gift_receiver_2")
         user2.first_name = "Мария"

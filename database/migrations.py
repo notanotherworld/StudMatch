@@ -330,7 +330,7 @@ MIGRATION_STATEMENTS = [
         ('freeze_streak', '🩺 «Справка от врача»', 'Защита серии посещений: спасает стрик при пропуске одного дня', 'insurance', 25, NULL, '🩺', 'freeze', 1, NULL, 50),
         ('premium_1d', '💎 Премиум 1 день', 'Суточный тест-драйв всех премиум возможностей', 'subscription', 30, NULL, '💎', 'premium', 1, 1, 60),
         ('premium_7d', '💎 Премиум 7 дней', 'Неделя безлимитных лайков, фильтров и режима инкогнито', 'subscription', 120, NULL, '💎', 'premium', 7, 7, 70),
-        ('premium_30d', '💎 Премиум 30 дней', 'Месяц максимального комфорта и привилегий', 'subscription', 400, 199, '💎', 'premium', 30, 30, 80),
+        ('premium_30d', '💎 Премиум 30 дней', 'Месяц максимального комфорта и привилегий', 'subscription', 250, 199, '💎', 'premium', 30, 30, 80),
         ('frame_gold', '🥇 Рамка «Отличник»', 'Золотая статусная рамка профиля на 30 дней', 'cosmetic', 150, NULL, '🥇', 'frame', 1, 30, 90),
         ('frame_headman', '👔 Рамка «Староста»', 'Официальный бейдж лидера на 30 дней', 'cosmetic', 150, NULL, '👔', 'frame', 1, 30, 100),
         ('frame_neon', '🌌 Неоновый стиль', 'Яркий киберпанк градиент карточки на 30 дней', 'cosmetic', 200, NULL, '🌌', 'frame', 1, 30, 110)
@@ -388,7 +388,7 @@ MIGRATION_STATEMENTS = [
     # 032_audit_remediation: product_code, matches/employer unique indexes, деактивация premium_1d в PG
     "ALTER TABLE payments ADD COLUMN IF NOT EXISTS product_code VARCHAR(100);",
     "UPDATE shop_items SET is_active = FALSE WHERE code = 'premium_1d';",
-    "UPDATE shop_items SET price_credits = 250 WHERE code = 'premium_30d' AND price_credits = 400;",
+
     """
     CREATE UNIQUE INDEX IF NOT EXISTS uq_matches_pair_mode
     ON matches (LEAST(user1_id, user2_id), GREATEST(user1_id, user2_id), mode)
@@ -656,14 +656,14 @@ ALEMBIC_SYNC_STATEMENT = """
     BEGIN
         IF EXISTS (SELECT FROM information_schema.tables WHERE table_name = 'alembic_version') THEN
             ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(128);
-            IF NOT EXISTS (SELECT 1 FROM alembic_version WHERE version_num = '051_project_orgs') THEN
+            IF NOT EXISTS (SELECT 1 FROM alembic_version WHERE version_num = '052_shop_checkout') THEN
                 INSERT INTO first_matches (user_id, mode, matched_at) SELECT uid, kind, MIN(stamp) FROM (SELECT user1_id AS uid, CAST(mode AS VARCHAR) AS kind, created_at AS stamp FROM matches WHERE project_id IS NULL UNION ALL SELECT user2_id, CAST(mode AS VARCHAR), created_at FROM matches WHERE project_id IS NULL) AS pairs WHERE kind IN ('dating','career') GROUP BY uid, kind ON CONFLICT (user_id, mode) DO UPDATE SET matched_at = excluded.matched_at WHERE excluded.matched_at < first_matches.matched_at;
-                UPDATE alembic_version SET version_num = '051_project_orgs';
+                UPDATE alembic_version SET version_num = '052_shop_checkout';
             END IF;
         ELSE
             CREATE TABLE alembic_version (version_num VARCHAR(128) NOT NULL, CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num));
             INSERT INTO first_matches (user_id, mode, matched_at) SELECT uid, kind, MIN(stamp) FROM (SELECT user1_id AS uid, CAST(mode AS VARCHAR) AS kind, created_at AS stamp FROM matches WHERE project_id IS NULL UNION ALL SELECT user2_id, CAST(mode AS VARCHAR), created_at FROM matches WHERE project_id IS NULL) AS pairs WHERE kind IN ('dating','career') GROUP BY uid, kind ON CONFLICT (user_id, mode) DO UPDATE SET matched_at = excluded.matched_at WHERE excluded.matched_at < first_matches.matched_at;
-            INSERT INTO alembic_version (version_num) VALUES ('051_project_orgs');
+            INSERT INTO alembic_version (version_num) VALUES ('052_shop_checkout');
         END IF;
     END $$;
 """
@@ -711,6 +711,7 @@ def _format_sqlite_default(col) -> str:
 
 async def ensure_database_schema(engine: AsyncEngine) -> None:
     """Выполняет DDL-скрипты добавления новых колонок при старте без остановки приложения."""
+    from database.shop_schema import upgrade as upgrade_shop
     if engine.dialect.name == "sqlite":
         from database.models import Base, ShopItem, Admin, AdminRole
         from sqlalchemy.ext.asyncio import async_sessionmaker, AsyncSession
@@ -741,6 +742,7 @@ async def ensure_database_schema(engine: AsyncEngine) -> None:
             await conn.run_sync(sync_sqlite_columns)
             await conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_project_participants ON swipes (from_user_id, to_user_id, to_project_id) WHERE to_project_id IS NOT NULL;"))
             await conn.execute(text("DROP INDEX IF EXISTS uq_swipe_pair_project;"))
+            await conn.run_sync(upgrade_shop)
             await conn.run_sync(upgrade_campuses)
 
             def create_sqlite_indexes(sync_conn):
@@ -840,9 +842,7 @@ async def ensure_database_schema(engine: AsyncEngine) -> None:
                 await session.execute(
                     update(ShopItem).where(ShopItem.code == "premium_1d").values(is_active=False)
                 )
-                await session.execute(
-                    update(ShopItem).where(ShopItem.code == "premium_30d").values(price_credits=250)
-                )
+
                 await session.commit()
 
             # H12: Предсказуемый пароль по умолчанию удален во избежание уязвимости.
@@ -868,6 +868,7 @@ async def ensure_database_schema(engine: AsyncEngine) -> None:
                 logger.warning(f"⚠️ Ошибка выполнения миграции '{stmt[:40]}...': {e}")
     # Новые поля обязательны для ORM даже при сбое одной из старых миграций.
     async with engine.begin() as conn:
+        await conn.run_sync(upgrade_shop)
         await conn.run_sync(upgrade_campuses)
         from database.models import ProjectApplication, ProjectApplicationHistory, ProjectExposure, ScoutConsent, ScoutInvite, ProjectNoticeSettings, ProjectNotice, ProjectBoost, ProjectLink, ProjectReview, ProjectReputationOptIn, ProjectRepresentative, ProjectAffiliation
         for table in (ProjectApplication.__table__, ProjectApplicationHistory.__table__, ProjectExposure.__table__, ScoutConsent.__table__, ScoutInvite.__table__, ProjectNoticeSettings.__table__, ProjectNotice.__table__, ProjectBoost.__table__, ProjectLink.__table__, ProjectReview.__table__, ProjectReputationOptIn.__table__, ProjectRepresentative.__table__, ProjectAffiliation.__table__):

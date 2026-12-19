@@ -1915,6 +1915,8 @@
 
       <!-- Tab Content Area -->
       <div class="shop-modal-body custom-scrollbar">
+        <div id="shopNotice" class="shop-notice" role="status" hidden></div>
+        <div id="shopPayments" aria-live="polite"></div>
         <!-- 1. Catalog View -->
         <div id="shopViewCatalog" class="shop-view-section">
           <!-- Campus Academic Grant Banner («Зачётный грант» 🎟️) -->
@@ -1924,32 +1926,13 @@
             <span aria-hidden="true">›</span>
           </button>
 
-          <!-- Featured Deal Banner (Спецпредложение) -->
-          <div class="shop-special-offer" id="shopSpecialOffer">
-            <div class="shop-special-top">
-              <div class="shop-badge-hot">
-                <span class="shop-badge-hot-icon"><img class="sm-icon sm-symbol" src="/static/webapp/icons/bolt.svg" alt="" /></span>
-                <span>Спецпредложение дня</span>
-              </div>
-              <div class="shop-badge-timer" id="shopSpecialTimer">
-                <span><img class="sm-icon sm-symbol" src="/static/webapp/icons/timer.svg" alt="" /></span>
-                <span id="shopSpecialCountdown">--:--:--</span>
-              </div>
-            </div>
+          <div class="shop-special-offer" id="shopSpecialOffer" hidden>
             <div class="shop-special-middle">
               <div class="shop-special-info">
-                <h3 class="shop-special-title">Шпора: Буст в ленте х3</h3>
-                <p class="shop-special-desc">Профиль увидят в 3 раза больше студентов кампуса</p>
+                <h3 class="shop-special-title"></h3>
+                <p class="shop-special-desc"></p>
               </div>
-              <div class="shop-special-actions">
-                <div class="shop-special-price-wrap">
-                  <span class="shop-special-credits">80 <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
-                  <span class="shop-special-rub">99 ₽</span>
-                </div>
-                <button type="button" class="shop-special-buy-btn" id="btnBuySpecialOffer">
-                  <span>Забрать</span>
-                </button>
-              </div>
+              <button type="button" class="shop-special-buy-btn" id="btnBuySpecialOffer" disabled></button>
             </div>
           </div>
 
@@ -1991,7 +1974,7 @@
 
           <!-- Bottom Refill Prompt Banner -->
           <div class="shop-refill-banner">
-            <p class="shop-refill-text">Пополни баланс пакетами от 99 ₽ или выполняй задания!</p>
+            <p class="shop-refill-text">Пополни баланс пакетами или выполняй задания!</p>
             <div class="shop-refill-actions">
               <button type="button" class="shop-refill-btn highlight" id="btnGoToPacksFromShop"><img class="sm-icon sm-symbol" src="/static/webapp/icons/payment.svg" alt="" /> Пополнить</button>
               <button type="button" class="shop-refill-btn secondary" id="btnGoToQuestsFromShop">К заданиям</button>
@@ -2001,121 +1984,9 @@
 
         <!-- 2. Credit Packs View (Зачёты за рубли) -->
         <div id="shopViewPacks" class="shop-view-section" style="display:none;">
-          <!-- Starter Pack Hero Banner (Limited 1 per account) -->
-          <div class="starter-pack-card" id="shopStarterPackCard">
-            <div class="starter-pack-glow"></div>
-            <div class="starter-pack-top">
-              <div class="starter-badge-discount"><img class="sm-icon" src="/static/webapp/icons/streak.svg" alt="" /> ВЫГОДА 500%</div>
-              <div class="starter-badge-limit" id="starterPackLimitBadge">ТОЛЬКО 1 РАЗ НА АККАУНТ</div>
-            </div>
-
-            <div class="starter-pack-content">
-              <div class="starter-pack-icon-title">
-                <span class="starter-pack-icon"><img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /></span>
-                <div>
-                  <h3 class="starter-pack-title">Стартовый набор первокурсника</h3>
-                  <p class="starter-pack-subtitle">Всё для максимального старта в кампусе по супер-цене</p>
-                </div>
-              </div>
-
-              <!-- Perks Grid / Chips -->
-              <div class="starter-perks-grid">
-                <div class="starter-perk-item">
-                  <span class="starter-perk-icon"><img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
-                  <div class="starter-perk-text">
-                    <span class="starter-perk-val">+300 Зачётов</span>
-                    <span class="starter-perk-sub">в 3 раза больше стандарта</span>
-                  </div>
-                </div>
-                <div class="starter-perk-item">
-                  <span class="starter-perk-icon"><img class="sm-icon sm-symbol" src="/static/webapp/icons/bolt.svg" alt="" /></span>
-                  <div class="starter-perk-text">
-                    <span class="starter-perk-val">Буст в топ 24ч</span>
-                    <span class="starter-perk-sub">первое место в лентах</span>
-                  </div>
-                </div>
-                <div class="starter-perk-item">
-                  <span class="starter-perk-icon"><img class="sm-icon sm-symbol" src="/static/webapp/icons/refresh.svg" alt="Обновить" /></span>
-                  <div class="starter-perk-text">
-                    <span class="starter-perk-val">3 «Шпоры»</span>
-                    <span class="starter-perk-sub">откат случайных свайпов</span>
-                  </div>
-                </div>
-                <div class="starter-perk-item">
-                  <span class="starter-perk-icon"><img class="sm-icon sm-symbol" src="/static/webapp/icons/med.svg" alt="" /></span>
-                  <div class="starter-perk-text">
-                    <span class="starter-perk-val">1 «Справка»</span>
-                    <span class="starter-perk-sub">страховка и защита стрика</span>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Price & Action Row -->
-              <div class="starter-pack-action-row">
-                <div class="starter-price-box">
-                  <span class="starter-old-price">549 ₽</span>
-                  <span class="starter-new-price">99 ₽</span>
-                </div>
-                <button type="button" class="btn-buy-starter-pack" id="btnBuyStarterPack" data-code="starter_pack_99">
-                  <span><img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /> Забрать за 99 ₽</span>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <!-- Regular Credit Packs Section -->
-          <div class="shop-section-heading">
-            <span class="shop-section-title">Пакеты пополнения</span>
-            <span class="shop-section-sub">Мгновенное зачисление зачётов</span>
-          </div>
-
-          <!-- Credit Packs Grid (Default: 3 Curated Tiers, Expandable) -->
-          <div class="credit-packs-grid collapsed-tiers" id="shopCreditPacksGrid">
-            <div class="credit-pack-skeleton featured-hit-skeleton" aria-hidden="true">
-              <div class="skeleton-pack-header">
-                <div class="skeleton-shimmer skeleton-pack-icon"></div>
-                <div class="skeleton-shimmer skeleton-pack-title"></div>
-              </div>
-              <div class="skeleton-shimmer skeleton-pack-amount"></div>
-              <div class="skeleton-shimmer skeleton-pack-btn"></div>
-            </div>
-            <div class="credit-pack-skeleton" aria-hidden="true">
-              <div class="skeleton-pack-header">
-                <div class="skeleton-shimmer skeleton-pack-icon"></div>
-                <div class="skeleton-shimmer skeleton-pack-title"></div>
-              </div>
-              <div class="skeleton-shimmer skeleton-pack-amount"></div>
-              <div class="skeleton-shimmer skeleton-pack-btn"></div>
-            </div>
-            <div class="credit-pack-skeleton" aria-hidden="true">
-              <div class="skeleton-pack-header">
-                <div class="skeleton-shimmer skeleton-pack-icon"></div>
-                <div class="skeleton-shimmer skeleton-pack-title"></div>
-              </div>
-              <div class="skeleton-shimmer skeleton-pack-amount"></div>
-              <div class="skeleton-shimmer skeleton-pack-btn"></div>
-            </div>
-          </div>
-
-          <!-- Expand / Collapse All Tiers Button -->
-          <button type="button" class="btn-toggle-all-packs" id="btnToggleAllPacks" style="display:none;">
-            <span id="btnTogglePacksText">Показать все тарифы (ещё 3)</span>
-            <span class="toggle-packs-arrow" id="btnTogglePacksArrow"><img class="sm-icon sm-symbol" src="/static/webapp/icons/down.svg" alt="Развернуть" /></span>
-          </button>
-
-          <!-- Trust & Security Box -->
+          <div class="shop-section-heading"><span class="shop-section-title">Пакеты пополнения</span></div>
+          <div class="credit-packs-grid" id="shopCreditPacksGrid"></div>
           <div class="payment-trust-box">
-            <div class="payment-trust-header">
-              <span class="payment-trust-shield"><img class="sm-icon sm-symbol" src="/static/webapp/icons/shield.svg" alt="" /></span>
-              <span class="payment-trust-text">Безопасная оплата через ЮКассу</span>
-            </div>
-            <div class="payment-trust-methods">
-              <span class="pay-method-badge">СБП</span>
-              <span class="pay-method-badge">Мир</span>
-              <span class="pay-method-badge">Банковские карты</span>
-              <span class="pay-method-badge">T-Pay / SberPay</span>
-            </div>
-            <p class="payment-trust-note">Зачёты и бонусы поступают на баланс автоматически сразу после проведения транзакции.</p>
             <p class="payment-trust-note" style="margin-top:8px;font-size:11.5px;opacity:0.88;">
               Оплачивая заказ, вы соглашаетесь с
               <a href="/offer" data-legal-link="/offer" style="color:inherit;text-decoration:underline;">Офертой</a>,
@@ -2499,8 +2370,8 @@
             <span class="shortage-badge"><img class="sm-icon sm-symbol" src="/static/webapp/icons/warning.svg" alt="" /> Не хватает <b id="spendConfirmDeficit">0 <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></b></span>
           </div>
           <div class="shortage-recommendation">
-            Рекомендуем тариф <b id="spendConfirmPackTitle">«Шпаргалка»</b>
-            <span class="shortage-pack-details" id="spendConfirmPackDetails">(100 <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /> за 99 ₽)</span>
+            Рекомендуем пакет <b id="spendConfirmPackTitle"></b>
+            <span class="shortage-pack-details" id="spendConfirmPackDetails"></span>
           </div>
         </div>
 
