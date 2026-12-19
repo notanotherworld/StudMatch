@@ -4955,6 +4955,27 @@
     if (projectRoleInput) projectRoleInput.value = u.project_role || "";
     if (projectSkillsInput) projectSkillsInput.value = u.project_skills || "";
     if (projectBioInput) projectBioInput.value = u.project_bio || "";
+    const prefs = u.project_preferences || {};
+    for (const [key, input] of projectPreferenceFields()) {
+      const value = prefs[key];
+      input.value = Array.isArray(value) ? value.join(key === "portfolio" ? "\n" : ", ") : value ?? "";
+    }
+    document.getElementById("copyProjectCareer").onclick = () => {
+      const pairs = [
+        [projectSkillsInput, careerSkillsInput.value],
+        [projectBioInput, careerGoalInput.value],
+        [document.getElementById("editProjectFormat"), u.career_work_format || careerFormatSelect.value !== "Удалённо" ? careerFormatSelect.value : ""],
+        [document.getElementById("editProjectPortfolio"), careerPortfolioInput.value],
+      ];
+      let copied = false;
+      for (const [input, value] of pairs) {
+        if (!input.value.trim() && value.trim()) {
+          input.value = value.trim();
+          copied = true;
+        }
+      }
+      showAppToast(copied ? "Проверьте заполненные поля перед сохранением" : "Нет данных для переноса в пустые поля");
+    };
 
     // Мгновенно активируем и отображаем модальное окно
     modal.classList.add("active");
@@ -5003,6 +5024,49 @@
     if (datingPane) datingPane.classList.toggle("active", tabName === "dating");
     if (careerPane) careerPane.classList.toggle("active", tabName === "career");
     if (projectsPane) projectsPane.classList.toggle("active", tabName === "projects");
+    if (tabName === "projects") loadProfileProjectDirectory();
+  }
+
+  async function loadProfileProjectDirectory() {
+    try {
+      const data = await apiFetch("/api/webapp/projects/directory");
+      for (const [key, name] of [["roles", "Role"], ["skills", "Skills"], ["categories", "Categories"]]) {
+        if (!Array.isArray(data?.[key])) continue;
+        document.getElementById(`profile${name}Options`).replaceChildren(
+          ...data[key].map(value => new Option(value, value))
+        );
+      }
+    } catch { /* Подсказки необязательны, ручной ввод доступен. */ }
+  }
+
+  function projectPreferenceFields() {
+    return ["Roles", "Experience", "Categories", "Hours", "Conditions", "Format", "Portfolio"]
+      .map(name => [name.toLowerCase(), document.getElementById(`editProject${name}`)]);
+  }
+
+  function readProjectPreferences() {
+    const prefs = {};
+    for (const [key, input] of projectPreferenceFields()) {
+      const value = input.value.trim();
+      const invalid = message => {
+        switchProfileEditTab("projects");
+        input.focus();
+        showAppToast(message);
+        return null;
+      };
+      if (key === "hours" && !input.validity.valid) return invalid("Укажите целое число часов от 1 до 168");
+      if (!value) continue;
+      if (key === "hours") prefs.hours = Number(value);
+      else if (key === "experience" || key === "format") prefs[key] = value;
+      else {
+        const items = value.split(key === "portfolio" ? "\n" : ",").map(item => item.trim()).filter(Boolean);
+        if (key === "portfolio" && items.some(url => !/^https:\/\/[^\s]+$/i.test(url) || !URL.canParse(url))) {
+          return invalid("Укажите корректные HTTPS-ссылки, каждую с новой строки");
+        }
+        if (items.length) prefs[key] = items;
+      }
+    }
+    return prefs;
   }
 
   async function renderProfileEditTags(u) {
@@ -5098,6 +5162,8 @@
     const projectRole = document.getElementById("editProjectRole")?.value.trim() || "";
     const projectSkills = document.getElementById("editProjectSkills")?.value.trim() || "";
     const projectBio = document.getElementById("editProjectBio")?.value.trim() || "";
+    const projectPreferences = readProjectPreferences();
+    if (!projectPreferences) return;
 
     const payload = {
       name: name,
@@ -5116,6 +5182,7 @@
       project_role: projectRole,
       project_skills: projectSkills,
       project_bio: projectBio,
+      project_preferences: projectPreferences,
     };
     if (editUniversity.changed) payload.university_id = editUniversity.id;
 
@@ -10105,6 +10172,7 @@
 
     const condEl = document.getElementById("detailProjectConditions");
     if (condEl) condEl.textContent = proj.conditions || "По договорённости";
+    renderProjectExtras(proj.details || {});
 
     const demoLink = document.getElementById("detailDemoLink");
     if (demoLink) {
@@ -10414,6 +10482,121 @@
     modal.style.display = "none";
   }
 
+  const projectFields = [
+    ['category', 'Категория'], ['skills', 'Навыки'], ['openings', 'Свободные места', 'textarea'],
+    ['experience', 'Опыт'], ['format', 'Формат работы'], ['hours', 'Часов в неделю', 'number'],
+    ['city', 'Город'], ['university', 'Вуз'], ['start_date', 'Начало', 'date'],
+    ['end_date', 'Окончание', 'date'], ['deadline', 'Приём заявок до', 'date'],
+    ['team_size', 'Размер команды', 'number'], ['recruitment', 'Набор', 'select'],
+  ];
+  const recruitmentLabels = { open: 'Открыт', paused: 'Приостановлен', closed: 'Закрыт' };
+
+  function projectFieldText(key, value) {
+    if (key === 'skills') return parseRolesList(value).join(', ');
+    if (key === 'openings') return Object.entries(value || {}).map(([role, n]) => `${role}: ${n}`).join('\n');
+    return String(value ?? '');
+  }
+
+  function renderProjectExtras(details) {
+    const box = document.getElementById('detailProjectExtras');
+    box.replaceChildren();
+    for (const [key, label, type] of projectFields) {
+      let text = projectFieldText(key, details[key]);
+      if (!text) continue;
+      if (type === 'date') text = text.split('-').reverse().join('.');
+      if (key === 'recruitment') text = recruitmentLabels[text] || text;
+      const row = document.createElement('p');
+      row.className = 'project-detail-desc';
+      row.textContent = `${label}: ${text.replaceAll('\n', ', ')}`;
+      box.append(row);
+    }
+    box.hidden = !box.childElementCount;
+  }
+
+  async function loadProjectDirectory() {
+    try {
+      const data = await apiFetch('/api/webapp/projects/directory');
+      for (const key of ['roles', 'skills', 'categories']) {
+        const list = document.getElementById('project' + key[0].toUpperCase() + key.slice(1));
+        if (Array.isArray(data?.[key])) list.replaceChildren(...data[key].map(v => new Option(v, v)));
+      }
+    } catch { /* Свободный ввод работает и без справочника. */ }
+  }
+
+  function setupProjectExtras(details) {
+    document.getElementById('projectExtras').open = !!Object.keys(details).length;
+    const box = document.getElementById('projectExtraFields');
+    box.replaceChildren();
+    for (const [key, title, type = 'text'] of projectFields) {
+      const label = document.createElement('label');
+      label.className = 'filter-label';
+      label.style.display = 'block';
+      label.textContent = title;
+      const field = document.createElement(['select', 'textarea'].includes(type) ? type : 'input');
+      field.dataset.projectField = key;
+      field.className = type === 'select' ? 'filter-select' : type === 'textarea' ? 'career-textarea' : 'filter-input';
+      if (field.tagName === 'INPUT') field.type = type;
+      if (type === 'number') field.min = '1';
+      if (key === 'hours') field.max = '168';
+      if (key === 'category') field.setAttribute('list', 'projectCategories');
+      if (key === 'skills') {
+        field.setAttribute('list', 'projectSkills');
+        field.placeholder = 'Через запятую';
+      }
+      if (key === 'openings') {
+        label.textContent += ' (по одной роли на строку)';
+        field.placeholder = 'Дизайнер: 2\nАналитик: 1';
+      }
+      if (key === 'recruitment') {
+        field.add(new Option('Не указан', ''));
+        for (const [value, text] of Object.entries(recruitmentLabels)) field.add(new Option(text, value));
+      }
+      field.value = projectFieldText(key, details[key]);
+      label.append(field);
+      box.append(label);
+    }
+    loadProjectDirectory();
+  }
+
+  function readProjectExtras() {
+    const details = {};
+    for (const field of document.querySelectorAll('#projectExtras [data-project-field]')) {
+      const key = field.dataset.projectField;
+      const value = field.value.trim();
+      const invalid = message => {
+        document.getElementById('projectExtras').open = true;
+        field.focus();
+        showAppToast(message);
+        return null;
+      };
+      if (!field.validity.valid) return invalid(field.type === 'date' ? 'Проверьте дату' :
+        key === 'hours' ? 'Укажите целое число часов от 1 до 168' : 'Укажите целое положительное число участников');
+      if (!value) continue;
+      if (key === 'skills') {
+        const skills = [...new Set(parseRolesList(value))];
+        if (skills.length) details.skills = skills;
+      } else if (key === 'openings') {
+        const openings = new Map();
+        for (const line of value.split('\n').filter(s => s.trim())) {
+          const match = line.match(/^(.+):\s*([1-9]\d*)\s*$/);
+          const role = match?.[1].trim();
+          if (!role || !Number.isSafeInteger(Number(match[2])) || openings.has(role)) {
+            return invalid('Укажите каждую роль один раз, например «Дизайнер: 2»');
+          }
+          openings.set(role, Number(match[2]));
+        }
+        details.openings = Object.fromEntries(openings);
+      } else if (field.type === 'number') {
+        if (!Number.isSafeInteger(field.valueAsNumber)) return invalid('Проверьте число');
+        details[key] = field.valueAsNumber;
+      } else {
+        if (key === 'end_date' && details.start_date > value) return invalid('Окончание не может быть раньше начала');
+        details[key] = value;
+      }
+    }
+    return details;
+  }
+
   function openProjectCreateModal(projectToEdit = null) {
     const modal = document.getElementById("projectCreateModal");
     if (!modal) return;
@@ -10432,6 +10615,7 @@
     const deckNameEl = document.getElementById("projectDeckFileName");
     const saveBtn = document.getElementById("saveProjectBtn");
 
+    setupProjectExtras(projectToEdit?.details || {});
     if (projectToEdit) {
       if (titleEl) titleEl.textContent = "Редактировать проект";
       if (editIdInput) editIdInput.value = projectToEdit.id;
@@ -10484,7 +10668,7 @@
     const pitch = document.getElementById("projectInputPitch")?.value.trim() || "";
     const description = document.getElementById("projectInputDesc")?.value.trim() || "";
     const stage = document.getElementById("projectInputStage")?.value || "idea";
-    const conditions = document.getElementById("projectInputConditions")?.value || "За опыт / pet-проект";
+    const conditions = document.getElementById("projectInputConditions")?.value.trim() || "За опыт / pet-проект";
     const rawRoles = document.getElementById("projectInputRoles")?.value.trim() || "";
     const required_roles = rawRoles ? rawRoles.split(",").map((r) => r.trim()).filter(Boolean) : [];
     const demo_url = document.getElementById("projectInputDemo")?.value.trim() || null;
@@ -10503,6 +10687,8 @@
       showAppToast("Опишите ваш проект и цели");
       return;
     }
+    const details = readProjectExtras();
+    if (!details) return;
 
     if (saveBtn) {
       saveBtn.disabled = true;
@@ -10516,6 +10702,7 @@
       stage,
       conditions,
       required_roles,
+      details,
       demo_url,
       pitchdeck_url,
     };

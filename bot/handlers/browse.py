@@ -75,6 +75,17 @@ def _build_project_caption(project: Project) -> str:
         f"\n📝 <b>О проекте:</b>\n{html.escape(project.description)}",
     ]
 
+    details = getattr(project, 'details', None) or {}
+    labels = [details.get(k) for k in ('category', 'format', 'city', 'experience')]
+    if details.get('hours'):
+        labels.append(f"{details['hours']} ч/нед.")
+    if any(labels):
+        parts.append(' · '.join(html.escape(v) for v in labels if v))
+    if details.get('skills'):
+        parts.append('Навыки: ' + html.escape(', '.join(details['skills'])[:180]))
+    if details.get('deadline'):
+        parts.append('Набор до ' + html.escape(details['deadline']))
+
     roles = project.required_roles
     if isinstance(roles, str):
         try:
@@ -1808,8 +1819,9 @@ async def pswipe_like_callback(callback: CallbackQuery, user: User, db: AsyncSes
         return
 
     project = await get_project(db, proj_id)
-    if not project:
-        await callback.answer("Проект больше не найден.", show_alert=True)
+    from database.project_availability import is_recruiting
+    if not project or not is_recruiting(project):
+        await callback.answer("Набор в проект закрыт или приостановлен.", show_alert=True)
         return
 
     if project.user_id == user.id:
@@ -1954,8 +1966,9 @@ async def pswipe_superlike_callback(callback: CallbackQuery, user: User, db: Asy
         return
 
     project = await get_project(db, proj_id)
-    if not project:
-        await callback.answer("Проект больше не найден.", show_alert=True)
+    from database.project_availability import is_recruiting
+    if not project or not is_recruiting(project):
+        await callback.answer("Набор в проект закрыт или приостановлен.", show_alert=True)
         return
 
     if project.user_id == user.id:

@@ -1467,17 +1467,40 @@
         <!-- Tab 3: Projects Profile -->
         <div class="profile-edit-pane" id="paneEditProjects">
           <p class="career-modal-subtitle">
-            Укажите вашу проектную роль и стек, чтобы находить единомышленников и команды для стартапов и хакатонов.
+            Все поля необязательны. Из карьерной анкеты можно перенести навыки, цель, формат и портфолио только в пустые поля.
+          </p>
+          <button type="button" class="btn-secondary" id="copyProjectCareer">Заполнить из карьерной анкеты</button>
+          <datalist id="profileRoleOptions"></datalist>
+          <datalist id="profileSkillsOptions"></datalist>
+          <datalist id="profileCategoriesOptions"></datalist>
+          <div class="filter-group">
+            <label class="filter-label" for="editProjectRoles">Дополнительные роли</label>
+            <input id="editProjectRoles" class="filter-input" list="profileRoleOptions" placeholder="Аналитик, редактор">
+            <label class="filter-label" for="editProjectExperience">Опыт</label>
+            <input id="editProjectExperience" class="filter-input" maxlength="100" placeholder="Например, год в разработке">
+            <label class="filter-label" for="editProjectCategories">Интересующие направления</label>
+            <input id="editProjectCategories" class="filter-input" list="profileCategoriesOptions" placeholder="Наука, образование">
+            <label class="filter-label" for="editProjectHours">Часов в неделю</label>
+            <input id="editProjectHours" class="filter-input" type="number" min="1" max="168" step="1" inputmode="numeric" placeholder="8">
+            <label class="filter-label" for="editProjectConditions">Желаемые условия</label>
+            <input id="editProjectConditions" class="filter-input" placeholder="Оплата, доля, опыт">
+            <label class="filter-label" for="editProjectFormat">Формат работы</label>
+            <input id="editProjectFormat" class="filter-input" maxlength="100" placeholder="Удалённо, очно или гибрид">
+            <label class="filter-label" for="editProjectPortfolio">Портфолио · по одной HTTPS-ссылке на строку</label>
+            <textarea id="editProjectPortfolio" class="career-textarea" rows="3" placeholder="https://github.com/…"></textarea>
+          </div>
+          <p class="career-modal-subtitle">
+            Несколько ролей, навыков, направлений или условий указывайте через запятую.
           </p>
 
           <div class="filter-group">
             <label class="filter-label" for="editProjectRole"><img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /> Ваша роль в проектах:</label>
-            <input type="text" id="editProjectRole" class="filter-input" placeholder="Например: Фаундер, Frontend-разработчик, UI/UX дизайнер" maxlength="100" />
+            <input type="text" id="editProjectRole" list="profileRoleOptions" class="filter-input" placeholder="Например: Фаундер, Frontend-разработчик, UI/UX дизайнер" maxlength="100" />
           </div>
 
           <div class="filter-group">
             <label class="filter-label" for="editProjectSkills"><img class="sm-icon sm-symbol" src="/static/webapp/icons/tools.svg" alt="" /> Стек и навыки (через запятую):</label>
-            <input type="text" id="editProjectSkills" class="filter-input" placeholder="React, Node.js, Figma, AI/LLM, No-code" />
+            <input type="text" id="editProjectSkills" list="profileSkillsOptions" class="filter-input" placeholder="React, Node.js, Figma, AI/LLM, No-code" />
           </div>
 
           <div class="filter-group">
@@ -1535,18 +1558,27 @@
 
         <div class="filter-group">
           <label class="filter-label"><img class="sm-icon" src="/static/webapp/icons/matches.svg" alt="" /> Условия участия:</label>
-          <select id="projectInputConditions" class="filter-select">
-            <option value="За опыт / pet-проект" data-symbol="sprout">За опыт / pet-проект</option>
-            <option value="За долю в стартапе (Equity)" data-symbol="growth">За долю (Equity)</option>
-            <option value="Грант / Хакатон" data-symbol="rating">Грант / Хакатон</option>
-            <option value="Оплачиваемый проект" data-symbol="credits">Оплачиваемо</option>
-          </select>
+          <input id="projectInputConditions" class="filter-input" list="projectConditions" aria-label="Условия участия" />
+          <datalist id="projectConditions">
+            <option value="За опыт / pet-проект"></option>
+            <option value="За долю в стартапе (Equity)"></option>
+            <option value="Грант / Хакатон"></option>
+            <option value="Оплачиваемый проект"></option>
+          </datalist>
         </div>
 
         <div class="filter-group">
           <label class="filter-label"><img class="sm-icon sm-symbol" src="/static/webapp/icons/people.svg" alt="" /> Кого ищете в команду (через запятую):</label>
-          <input type="text" id="projectInputRoles" class="filter-input" placeholder="Frontend React, Backend Python, UI/UX дизайнер, Маркетолог" />
+          <input type="text" id="projectInputRoles" list="projectRoles" class="filter-input" placeholder="Frontend React, Backend Python, UI/UX дизайнер, Маркетолог" />
+          <datalist id="projectRoles"></datalist>
         </div>
+
+        <details id="projectExtras" class="filter-group">
+          <summary class="filter-label">Команда, формат и сроки (необязательно)</summary>
+          <datalist id="projectCategories"></datalist>
+          <datalist id="projectSkills"></datalist>
+          <div id="projectExtraFields"></div>
+        </details>
 
         <div class="filter-group">
           <label class="filter-label"><img class="sm-icon sm-symbol" src="/static/webapp/icons/link.svg" alt="" /> Ссылка на демо / сайт / GitHub:</label>
@@ -1609,6 +1641,7 @@
           <span id="detailProjectConditions" class="project-conditions-badge">По договорённости</span>
         </div>
 
+        <div class="project-detail-section" id="detailProjectExtras" hidden></div>
         <div class="project-links-row" id="detailProjectLinks">
           <a href="#" target="_blank" rel="noopener noreferrer" class="project-link-btn" id="detailDemoLink" style="display:none;">
             <img class="sm-icon sm-symbol" src="/static/webapp/icons/globe.svg" alt="" /> Открыть демо / сайт

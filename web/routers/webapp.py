@@ -23,7 +23,8 @@ from PIL import Image
 from fastapi import APIRouter, Request, Depends, HTTPException, Header, Response, Query, WebSocket, WebSocketDisconnect, File, UploadFile, Form
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse, Response, FileResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, field_validator, Field, StrictInt
+from web.services.project_fields import DIRECTORY, ProjectDetails, ProjectPreferences, ROLES, SKILLS, canonical, unique
+from pydantic import model_validator, BaseModel, field_validator, Field, StrictInt
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_, or_, desc, func, case
 from sqlalchemy.orm import selectinload
@@ -2031,6 +2032,7 @@ async def webapp_profile(
             "has_career_resume": bool(p and p.career_resume_url),
             "career_resume_filename": p.career_resume_filename if (p and p.career_resume_url) else None,
             "career_resume_url": f"/api/vacancies/resume/{student.id}" if (p and p.career_resume_url) else None,
+            "project_preferences": (p.project_preferences or {}) if p else {},
             "project_role": p.project_role if p else "",
             "project_skills": p.project_skills if p else "",
             "project_bio": p.project_bio if p else "",
@@ -2085,6 +2087,16 @@ def sanitize_portfolio_url(url: Optional[str]) -> Optional[str]:
     )
 
 
+def _apply_project_fields(p, data):
+    if data.project_preferences is not None:
+        p.project_preferences = data.project_preferences.stored()
+    if data.project_role is not None:
+        p.project_role = canonical(data.project_role, ROLES)[:100]
+    if data.project_skills is not None:
+        items = [s for s in data.project_skills.split(',') if s.strip()]
+        p.project_skills = ', '.join(unique(items, SKILLS))[:1000]
+
+
 class ProfileUpdateRequest(BaseModel):
     university_id: Optional[StrictInt] = None
     name: Optional[str] = None
@@ -2100,6 +2112,7 @@ class ProfileUpdateRequest(BaseModel):
     career_custom_skills: Optional[str] = None
     career_work_format: Optional[str] = None
     career_portfolio_url: Optional[str] = None
+    project_preferences: Optional[ProjectPreferences] = None
     project_role: Optional[str] = None
     project_skills: Optional[str] = None
     project_bio: Optional[str] = None
@@ -2198,10 +2211,7 @@ async def webapp_update_profile(
         p.career_is_complete = True
 
     # Проектная анкета
-    if body.project_role is not None:
-        p.project_role = body.project_role.strip()[:100]
-    if body.project_skills is not None:
-        p.project_skills = body.project_skills.strip()[:1000]
+    _apply_project_fields(p, body)
     if body.project_bio is not None:
         p.project_bio = body.project_bio.strip()[:2000]
 
@@ -2994,6 +3004,15 @@ async def webapp_career_feed(
 
 # ─── API: Проекты и стартапы (Желтая лента «Проекты») ───
 class ProjectCreateRequest(BaseModel):
+    details: Optional[ProjectDetails] = None
+
+    @model_validator(mode='after')
+    def validate_positions(self):
+        if self.details and self.details.openings:
+            if not set(self.details.openings).issubset(self.required_roles or []):
+                raise ValueError('Укажите роли для всех свободных мест')
+        return self
+
     title: str
     pitch: str
     description: str
@@ -3007,11 +3026,10 @@ class ProjectCreateRequest(BaseModel):
     @field_validator("required_roles", mode="before")
     @classmethod
     def parse_required_roles(cls, v):
-        if isinstance(v, str):
-            return [r.strip() for r in v.split(",") if r.strip()]
-        if isinstance(v, list):
-            return [str(r).strip() for r in v if str(r).strip()]
-        return []
+        items = v.split(',') if isinstance(v, str) else v or []
+        if not isinstance(items, list) or not all(isinstance(role, str) for role in items):
+            raise ValueError('Некорректный список ролей')
+        return unique([role for role in items if role.strip()], ROLES)
 
     @field_validator("cover_url", "conditions", mode="before")
     @classmethod
@@ -3050,9 +3068,15 @@ class FounderCandidateSwipeRequest(BaseModel):
 
 
 class ProjectProfileUpdateRequest(BaseModel):
+    project_preferences: Optional[ProjectPreferences] = None
     project_role: Optional[str] = None
     project_skills: Optional[str] = None
     project_bio: Optional[str] = None
+
+
+@router.get("/api/webapp/projects/directory")
+async def project_directory(student: User = Depends(get_current_student)):
+    return {"status": "ok", **DIRECTORY}
 
 
 @router.get("/api/webapp/projects/feed")
@@ -3154,6 +3178,7 @@ async def webapp_projects_feed(
             "description": proj.description,
             "stage": proj.stage,
             "required_roles": proj.required_roles or [],
+            "details": proj.details or {},
             "conditions": proj.conditions or "По договорённости",
             "demo_url": proj.demo_url,
             "pitchdeck_url": proj.pitchdeck_url,
@@ -3196,7 +3221,8 @@ async def webapp_projects_swipe(
         raise HTTPException(status_code=400, detail="Неверный ID проекта")
 
     project = await get_project(db, p_uuid)
-    if not project or not project.is_active:
+    from database.project_availability import is_recruiting
+    if not project or not is_recruiting(project):
         raise HTTPException(status_code=404, detail="Проект не найден или скрыт")
 
     if project.user_id == student.id:
@@ -3276,6 +3302,7 @@ async def webapp_get_my_projects(
             "description": proj.description,
             "stage": proj.stage,
             "required_roles": proj.required_roles or [],
+            "details": proj.details or {},
             "conditions": proj.conditions,
             "demo_url": proj.demo_url,
             "pitchdeck_url": proj.pitchdeck_url,
@@ -3309,6 +3336,7 @@ async def webapp_create_project(
         description=payload.description,
         stage=payload.stage or "idea",
         required_roles=payload.required_roles or [],
+        **({"details": payload.details.stored()} if payload.details is not None else {}),
         conditions=payload.conditions,
         demo_url=payload.demo_url,
         pitchdeck_url=payload.pitchdeck_url,
@@ -3339,6 +3367,7 @@ async def webapp_update_project(
         description=payload.description.strip(),
         stage=payload.stage or "idea",
         required_roles=payload.required_roles or [],
+        **({"details": payload.details.stored()} if payload.details is not None else {}),
         conditions=payload.conditions,
         demo_url=payload.demo_url,
         pitchdeck_url=payload.pitchdeck_url,
@@ -3571,10 +3600,7 @@ async def webapp_update_project_profile(
 ):
     """Обновление проектной анкеты студента."""
     p = await get_or_create_profile(db, student.id)
-    if payload.project_role is not None:
-        p.project_role = payload.project_role.strip()
-    if payload.project_skills is not None:
-        p.project_skills = payload.project_skills.strip()
+    _apply_project_fields(p, payload)
     if payload.project_bio is not None:
         p.project_bio = payload.project_bio.strip()
 
@@ -3582,6 +3608,7 @@ async def webapp_update_project_profile(
     await db.commit()
     return {
         "status": "ok",
+        "project_preferences": p.project_preferences or {},
         "project_role": p.project_role,
         "project_skills": p.project_skills,
         "project_bio": p.project_bio,
@@ -6004,6 +6031,7 @@ async def webapp_economy_rewind(
                     "stage": stage_val,
                     "conditions": proj.conditions or "",
                     "required_roles": proj.required_roles or [],
+                    "details": proj.details or {},
                     "demo_url": proj.demo_url,
                     "pitchdeck_url": proj.pitchdeck_url,
                     "cover_url": cover_url or f_photo or DEFAULT_FALLBACK_AVATAR,

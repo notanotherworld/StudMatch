@@ -337,6 +337,7 @@ class Profile(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), unique=True)
 
+    project_preferences: Mapped[Optional[dict]] = mapped_column(JSON(none_as_null=True), nullable=True)
     # Анкета (5 вопросов)
     name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)        # 1
     age: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)              # Возраст студента (16–35)
@@ -431,6 +432,7 @@ class Project(Base):
     required_roles: Mapped[Optional[List[str]]] = mapped_column(ARRAY(String).with_variant(JSON, "sqlite"), nullable=True)  # ["Frontend", "Design"]
     conditions: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)  # "experience", "equity", "pet", "grant", "paid"
     demo_url: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    details: Mapped[Optional[dict]] = mapped_column(JSON(none_as_null=True), nullable=True)
     pitchdeck_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     cover_url: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")

@@ -646,6 +646,9 @@ MIGRATION_STATEMENTS = [
     "CREATE INDEX IF NOT EXISTS idx_emp_pay_employer_created ON employer_payments (employer_id, created_at);",
     "CREATE UNIQUE INDEX IF NOT EXISTS uq_emp_pay_yk_id ON employer_payments (yookassa_payment_id);",
     "CREATE INDEX IF NOT EXISTS idx_emp_pay_status ON employer_payments (status);",
+    # 043_project_fields
+    "ALTER TABLE projects ADD COLUMN IF NOT EXISTS details JSON;",
+    "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS project_preferences JSON;",
 ]
 
 ALEMBIC_SYNC_STATEMENT = """
@@ -653,14 +656,14 @@ ALEMBIC_SYNC_STATEMENT = """
     BEGIN
         IF EXISTS (SELECT FROM information_schema.tables WHERE table_name = 'alembic_version') THEN
             ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(128);
-            IF NOT EXISTS (SELECT 1 FROM alembic_version WHERE version_num = '042_project_pairs') THEN
+            IF NOT EXISTS (SELECT 1 FROM alembic_version WHERE version_num = '043_project_fields') THEN
                 INSERT INTO first_matches (user_id, mode, matched_at) SELECT uid, kind, MIN(stamp) FROM (SELECT user1_id AS uid, CAST(mode AS VARCHAR) AS kind, created_at AS stamp FROM matches WHERE project_id IS NULL UNION ALL SELECT user2_id, CAST(mode AS VARCHAR), created_at FROM matches WHERE project_id IS NULL) AS pairs WHERE kind IN ('dating','career') GROUP BY uid, kind ON CONFLICT (user_id, mode) DO UPDATE SET matched_at = excluded.matched_at WHERE excluded.matched_at < first_matches.matched_at;
-                UPDATE alembic_version SET version_num = '042_project_pairs';
+                UPDATE alembic_version SET version_num = '043_project_fields';
             END IF;
         ELSE
             CREATE TABLE alembic_version (version_num VARCHAR(128) NOT NULL, CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num));
             INSERT INTO first_matches (user_id, mode, matched_at) SELECT uid, kind, MIN(stamp) FROM (SELECT user1_id AS uid, CAST(mode AS VARCHAR) AS kind, created_at AS stamp FROM matches WHERE project_id IS NULL UNION ALL SELECT user2_id, CAST(mode AS VARCHAR), created_at FROM matches WHERE project_id IS NULL) AS pairs WHERE kind IN ('dating','career') GROUP BY uid, kind ON CONFLICT (user_id, mode) DO UPDATE SET matched_at = excluded.matched_at WHERE excluded.matched_at < first_matches.matched_at;
-            INSERT INTO alembic_version (version_num) VALUES ('042_project_pairs');
+            INSERT INTO alembic_version (version_num) VALUES ('043_project_fields');
         END IF;
     END $$;
 """

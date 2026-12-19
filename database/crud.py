@@ -29,6 +29,7 @@ def _to_utc_aware(dt: Optional[datetime]) -> Optional[datetime]:
     return dt.astimezone(timezone.utc)
 
 from database.campuses import education_filters
+from database.project_availability import STOPPED_RECRUITMENT, moscow_today
 from database.models import (
     User, Profile, University, EmailToken, Achievement,
     Swipe, Match, ChatMessage, Admin, Employer, EmployerProfileAccess, Payment, Report,
@@ -1951,6 +1952,7 @@ async def create_project(
     demo_url: Optional[str] = None,
     pitchdeck_url: Optional[str] = None,
     cover_url: Optional[str] = None,
+    details: Optional[dict] = None,
 ) -> Project:
     project = Project(
         id=uuid.uuid4(),
@@ -1964,6 +1966,7 @@ async def create_project(
         demo_url=demo_url,
         pitchdeck_url=pitchdeck_url,
         cover_url=cover_url,
+        details=details,
         is_active=True,
     )
     db.add(project)
@@ -2031,7 +2034,13 @@ async def get_projects_feed(
     exclude_own: bool = True,
     before=None,
 ) -> List[Project]:
-    where_conditions = [Project.is_active.is_(True)]
+    # ISO dates sort chronologically; legacy cards have no deadline or status.
+    deadline = Project.details["deadline"].as_string()
+    where_conditions = [
+        Project.is_active.is_(True),
+        func.coalesce(Project.details["recruitment"].as_string(), "").not_in(STOPPED_RECRUITMENT),
+        or_(deadline.is_(None), deadline == "", deadline >= moscow_today()),
+    ]
     if exclude_own:
         where_conditions.append(Project.user_id != viewer_user_id)
 
