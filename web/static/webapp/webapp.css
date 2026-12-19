@@ -16722,6 +16722,87 @@ select:has(> option[data-symbol="views"]:checked) { --campus-choice: url("/stati
   background: rgba(99,102,241,.12); font-size: 14px; overflow-wrap: anywhere;
 }
 .shop-payment strong { width: 100%; }
+
+/* Campus market: fixed wallet, independent browsing area */
+#shopModal {
+  --paper:#fff; --ink:#292442; --hint:#625f77; --rule:#eae8f3;
+  --veil:#f5f4fb; --tint:#eeeaff; --action:#5741ca;
+}
+[data-theme=dark] #shopModal {
+  --paper:#1d1b2b; --ink:#f7f5ff; --hint:#c6c1dc; --rule:#39364c;
+  --veil:#292639; --tint:#393157; --action:#c5b9ff;
+}
+#shopModal .shop-modal-content { background:var(--paper); color:var(--ink); max-height:94dvh; height:94dvh; }
+#shopModal .shop-modal-header { padding:0 18px 8px; }
+#shopModal .shop-modal-title { color:var(--ink); font-size:25px; letter-spacing:-.8px; }
+#shopModal .shop-close-btn { background:var(--veil); border:0; }
+#shopModal .shop-balance-chips-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:7px; padding:0 14px 10px; }
+#shopModal .shop-chip { background:var(--veil); color:var(--ink); border:none; border-radius:15px; padding:9px 11px; gap:6px; min-height:48px; box-shadow:none; }
+#shopModal #shopChipCredits { background:#312952; color:white; flex-wrap:wrap; }
+#shopModal .shop-chip-name, #shopModal .shop-chip-value { color:inherit; font:inherit; font-weight:700; font-size:13px; }
+#shopModal .shop-chip-value { font-size:16px; font-variant-numeric:tabular-nums; }
+#shopModal .shop-chip-right { flex:1; justify-content:space-between; gap:6px; flex-wrap:wrap; }
+#shopModal .shop-chip-refill-badge { width:auto; height:30px; border-radius:10px; padding:0 9px; background:#ffdf89; color:#332539; font-size:12px; box-shadow:none; }
+#shopModal .shop-chip-streak .shop-chip-name {display:none}
+#shopModal .shop-nav-tabs { margin:0 10px; background:none; border:0; padding:0; gap:0; box-shadow:none; }
+#shopModal .shop-tab-btn { border-radius:0; color:var(--hint); background:transparent; box-shadow:none; border:0; border-bottom:3px solid transparent; padding:5px 0 8px; }
+#shopModal .shop-tab-btn.active { border-color:var(--action); color:var(--action); }
+#shopModal .shop-tab-text { color:inherit; font-size:clamp(10px,2.95vw,13px); }
+#shopModal .shop-modal-body { background:var(--paper); border-top:1px solid var(--rule); padding:14px 14px calc(28px + env(safe-area-inset-bottom)); }
+#shopModal #btnOpenFortuneWheel { background:var(--tint); border:0; color:var(--ink); margin-bottom:8px; min-height:62px; padding:11px 14px; }
+#shopModal #fortuneBadgeText { color:var(--hint); }
+#shopModal #shopSpecialOffer { border:0; background:#fff0c8; color:#332539; padding:14px; border-radius:17px; margin:0; box-shadow:none; }
+#shopModal .shop-special-title { color:inherit; font-size:16px; }
+#shopModal .shop-special-desc { font-size:13px; color:#625031; line-height:1.35; }
+#shopModal .market-heading { display:flex; align-items:center; justify-content:space-between; margin:10px 0 4px; font-size:20px; letter-spacing:-.5px; }
+#shopAffordable { display:flex; align-items:center; gap:7px; background:none; color:var(--hint); font:inherit; font-size:13px; font-weight:600; min-height:44px; padding:0; border:0; }
+#shopAffordable::after { content:''; width:34px; height:20px; background:radial-gradient(circle at 10px center,white 7px, transparent 8px),#9793ab; border-radius:11px; }
+#shopAffordable[aria-pressed=true]::after { background:radial-gradient(circle at 24px center,white 7px,transparent 8px),#6650da; }
+#shopModal #shopCatalogFilters { display:grid; grid-template-columns:.7fr 1fr 1fr 1.15fr; gap:3px; margin:0; padding:0; mask-image:none; }
+#shopCatalogFilters .shop-filter-pill { min-height:44px; padding:0; background:var(--veil); color:var(--hint); border:0; border-radius:12px; box-shadow:none; }
+#shopCatalogFilters .shop-filter-pill.active { color:var(--paper); background:var(--ink); }
+#shopModal #shopCatalogGrid { gap:0; margin-top:5px; }
+#shopModal .shop-card-item { padding:15px 0; gap:8px; background:none; border:0; border-bottom:1px solid var(--rule); border-radius:0; box-shadow:none; }
+#shopModal .shop-item-icon-box { background:var(--veil); width:42px; height:42px; border:0; }
+#shopModal .shop-item-left { gap:10px; min-width:0; }
+#shopModal .shop-item-title-row { flex-wrap:wrap; }
+#shopModal :is(.shop-item-title,.shop-item-desc) { white-space:normal; overflow-wrap:anywhere; display:block; line-height:1.35; }
+#shopModal .shop-item-title { color:var(--ink); font-size:15px; }
+#shopModal .shop-item-desc { color:var(--hint); font-size:13px; }
+#shopModal :is(.btn-buy-shop-item,#btnBuySpecialOffer,.btn-buy-credit-pack) { min-width:76px; min-height:44px; color:var(--action); background:var(--tint); border-radius:14px; border:0; font-size:15px; font-weight:750; box-shadow:none; padding:0 10px; font-variant-numeric:tabular-nums; }
+#shopModal #btnBuySpecialOffer { background:#312952; color:white; display:flex; gap:5px; align-items:center; justify-content:center; }
+#shopModal #shopCreditPacksGrid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+#shopModal .credit-pack-card { background:var(--veil); color:var(--ink); padding:15px; border:0; border-radius:18px; box-shadow:none; align-items:stretch; text-align:left; }
+#shopModal .shop-intro { background:var(--tint); }
+#shopModal .credit-pack-amount { color:var(--ink); font-size:23px; text-align:left; }
+#shopModal .credit-pack-title { color:var(--ink); font-size:14px; white-space:normal; }
+#shopModal .credit-pack-card small { color:var(--hint); line-height:1.45; }
+#shopModal #shopCreditPacksGrid .btn-buy-credit-pack { background:#5943ca; color:white; margin-top:auto; }
+#shopModal .shop-intro { order:-1; }
+#shopModal .payment-trust-note { color:var(--hint); }
+#shopModal #shopSpecialOffer .shop-special-middle { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; align-items:center; }
+#shopModal #shopSpecialOffer :is(.shop-special-info,.shop-special-desc,.shop-special-title) { display:block; white-space:normal; overflow-wrap:anywhere; max-height:none; height:auto; width:auto; }
+#shopModal .shop-modal-content { padding-inline:0; }
+#shopModal .shop-nav-tabs { margin-inline:14px; width:calc(100% - 28px); grid-template-columns:repeat(5,minmax(0,1fr)); }
+#shopModal .shop-modal-body { padding-inline:16px; }
+@media (max-height:620px) {
+  #shopModal .shop-modal-header { padding-bottom:3px; }
+  #shopModal .shop-balance-chips-row { padding-bottom:3px; }
+  #shopModal .shop-modal-title { font-size:21px; }
+  #shopModal .shop-modal-body { padding:8px 12px 30px; }
+  #shopModal #shopSpecialOffer { padding:10px; }
+  #shopModal .market-heading { margin:0; }
+}
+#shopModal :focus-visible { outline:2px solid var(--action); outline-offset:-2px; }
+@media (max-width:365px) {
+  #shopModal .shop-chip-credits .shop-chip-name { display:none; }
+  #shopModal .shop-chip { padding:6px 8px; }
+  #shopModal .shop-item-icon-box { width:34px; height:34px; }
+  #shopModal .shop-item-left { gap:6px; }
+  #shopModal .shop-item-title { font-size:14px; }
+  #shopModal .shop-item-desc { font-size:12px; }
+  #shopModal .credit-pack-card { padding:12px; }
+}
 .shop-notice button, .shop-payment button {
   padding: 10px 14px; border-radius: 12px; border: 0; background: #4f46e5; color: white; font: inherit;
 }

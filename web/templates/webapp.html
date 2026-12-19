@@ -1857,11 +1857,7 @@
       <!-- Modal Header -->
       <div class="shop-modal-header">
         <div class="shop-header-title-wrap">
-          <div class="shop-title-badge">
-            <span class="shop-gold-dot"></span>
-            <span>КАМПУС-МАРКЕТ</span>
-          </div>
-          <h2 class="shop-modal-title">Магазин и Зачётка</h2>
+          <h2 class="shop-modal-title">Магазин</h2>
         </div>
         <button class="shop-close-btn" id="closeShopModalBtn" title="Закрыть" aria-label="Закрыть"><img class="sm-icon sm-symbol" src="/static/webapp/icons/close.svg" alt="" /></button>
       </div>
@@ -1876,7 +1872,7 @@
           </div>
           <div class="shop-chip-right">
             <span class="shop-chip-value" id="shopBalanceDisplay">0</span>
-            <span class="shop-chip-refill-badge">+</span>
+            <span class="shop-chip-refill-badge">Пополнить</span>
           </div>
         </div>
         <!-- Chip 2: Streak -->
@@ -1937,11 +1933,12 @@
           </div>
 
           <!-- Category Filter Pills -->
+          <div class="market-heading"><strong>Каталог</strong><button type="button" id="shopAffordable" aria-pressed="false">По карману</button></div>
           <div class="shop-filter-pills" id="shopCatalogFilters">
             <button type="button" class="shop-filter-pill active" data-filter="all">Все</button>
-            <button type="button" class="shop-filter-pill" data-filter="boost">Бусты ленты</button>
-            <button type="button" class="shop-filter-pill" data-filter="frames">Рамки и кастом</button>
-            <button type="button" class="shop-filter-pill" data-filter="merch">Премиум & Мерч</button>
+            <button type="button" class="shop-filter-pill" data-filter="boost">Бонусы</button>
+            <button type="button" class="shop-filter-pill" data-filter="frames">Рамки</button>
+            <button type="button" class="shop-filter-pill" data-filter="merch">Премиум</button>
           </div>
 
           <!-- Catalog Items Grid/List -->

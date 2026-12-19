@@ -12381,12 +12381,15 @@
     const offer = document.getElementById("shopSpecialOffer");
     const boost = shopState.catalog.find(it => it.is_available !== false &&
       (it.bonus_type === "boost" || (!it.bonus_type && it.code.startsWith("boost_"))));
-    offer.hidden = !boost || !["all", "boost"].includes(shopState.catalogFilter);
+    const affordable = document.getElementById('shopAffordable');
+    affordable.disabled = !canShop();
+    const withinBudget = affordable.getAttribute('aria-pressed') === 'true';
+    offer.hidden = withinBudget || !boost || shopState.catalogFilter !== 'all';
     if (!offer.hidden) {
       offer.querySelector("h3").textContent = boost.title || boost.code;
       offer.querySelector("p").textContent = boost.description || "";
       const button = document.getElementById("btnBuySpecialOffer");
-      button.textContent = `${boost.price_credits} 🎓`;
+      button.innerHTML = `${Number(boost.price_credits)} <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="зачётов">`;
       button.disabled = !canShop();
       button.onclick = () => buyShopItem(boost.code, boost.title, boost.price_credits);
     }
@@ -12403,6 +12406,8 @@
     // Filter catalog items according to active filter
     const filter = shopState.catalogFilter || "all";
     const filteredItems = shopState.catalog.filter((it) => {
+      if (withinBudget && (!canShop() || it.is_available === false || it.price_credits > shopState.overview.credits_balance)) return false;
+      if (!offer.hidden && it === boost && shopState.catalog.length > 1) return false;
       if (filter === "all") return true;
       const cat = (it.category || "").toLowerCase();
       const code = (it.code || "").toLowerCase();
@@ -14292,6 +14297,14 @@
     }
 
     // Catalog Filter Pills
+    document.getElementById('shopAffordable')?.addEventListener('click', event => {
+      const btn = event.currentTarget;
+      btn.setAttribute('aria-pressed', String(btn.getAttribute('aria-pressed') !== 'true'));
+      renderShopCatalog();
+    });
+    document.getElementById('shopChipCredits')?.addEventListener('keydown', event => {
+      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.currentTarget.click(); }
+    });
     const catalogFilterContainer = document.getElementById("shopCatalogFilters");
     if (catalogFilterContainer) {
       catalogFilterContainer.querySelectorAll(".shop-filter-pill").forEach((btn) => {
