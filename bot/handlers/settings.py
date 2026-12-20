@@ -21,6 +21,7 @@ from bot.keyboards.swipe import (
 )
 from bot.services.signup import campus_name, navigate_universities, prompt_university
 from bot.states.fsm import ProfileState, FilterState
+from database import visibility
 from database.crud import (
     set_user_mode, get_or_create_user_privacy, update_user_privacy,
     toggle_photo_privacy, is_user_online_visible_to, get_user_online_status_text_for,
@@ -41,6 +42,8 @@ def format_age(age: Optional[int]) -> str:
     else:
         suffix = "лет"
     return f", {age} {suffix}"
+
+from services.profile_editor import snapshot
 
 router = Router()
 
@@ -110,6 +113,7 @@ async def edit_interests_prompt(callback: CallbackQuery, user: User, state: FSMC
         selected_interests=selected,
         custom_interests=custom_interests,
         editing_from_settings=True,
+        original_fields=snapshot(user.profile, "interest_ids custom_interests"),
     )
     await state.set_state(ProfileState.waiting_interests)
 
@@ -160,6 +164,37 @@ async def back_to_settings_callback(callback: CallbackQuery, user: User, state: 
             parse_mode="HTML",
             reply_markup=settings_keyboard(user.mode.value, is_visible=is_vis, email_verified=user.email_verified),
         )
+
+
+@router.callback_query(F.data.startswith("visibility:"))
+async def discovery_settings(callback: CallbackQuery, user: User, db: AsyncSession):
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+    actions = {f"visibility:{key}:{action}": visibility.Change(**{key: action == 'on'})
+               for key in visibility.CHANNELS for action in ('on', 'off')}
+    actions.update({f"visibility:pause:{p}": visibility.Change(pause=p) for p in visibility.PERIODS})
+    state = await visibility.settings(db, user.id, actions.get(callback.data))
+    await callback.answer()
+    kb = InlineKeyboardBuilder()
+    for key, label in visibility.CHANNELS.items():
+        enabled = state[key]
+        kb.button(text=f"{'✅' if enabled else '⚪'} {label}",
+                  callback_data=f"visibility:{key}:{'off' if enabled else 'on'}")
+    for period, label in visibility.PERIODS.items():
+        if period != 'resume' or state['paused']:
+            kb.button(text=label, callback_data=f"visibility:pause:{period}")
+    kb.button(text="← Настройки", callback_data="settings:back_to_settings")
+    kb.adjust(1, 1, 1, 1, 3, 1)
+    status = 'Пауза выключена'
+    if state['paused']:
+        status = 'Пауза до ' + state['until'][:16].replace('T', ' ') + ' UTC' if state['until'] else 'Пауза без срока'
+    text = (f"Видимость и пауза · {status}\n\n"
+            "Пауза отключает все показы и новые приглашения, сохраняя выбор, мэтчи, чаты и команды. "
+            "Общее скрытие анкеты и отдельные согласия на приглашения и доступ HR остаются в силе.")
+    try:
+        await callback.message.edit_text(text, reply_markup=kb.as_markup())
+    except TelegramBadRequest as exc:
+        if 'message is not modified' not in str(exc):
+            await callback.message.answer(text, reply_markup=kb.as_markup())
 
 
 @router.callback_query(F.data == "settings:privacy")
@@ -301,22 +336,21 @@ async def manage_photo_privacy(callback: CallbackQuery, user: User, db: AsyncSes
 
 @router.callback_query(F.data.startswith("privacy:toggle_photo:"))
 async def toggle_photo_callback(callback: CallbackQuery, user: User, db: AsyncSession):
-    idx_str = callback.data.split("privacy:toggle_photo:")[1]
-    try:
-        idx = int(idx_str)
-    except ValueError:
-        await callback.answer("Ошибка индекса фото")
-        return
-
+    from bot.keyboards.swipe import photo_callback
     p = user.profile
-    photos = list(p.photos) if (p and p.photos) else ([p.avatar_file_id] if (p and p.avatar_file_id) else [])
-    photos = [x for x in photos if x]
-    if idx < 0 or idx >= len(photos):
-        await callback.answer("Фото не найдено")
+    photos = list(p.photos or [p.avatar_file_id]) if p else []
+    try:
+        _, _, pos, flag, _ = callback.data.split(":")
+        idx = int(pos)
+        private = flag == "1"
+        if idx < 0 or callback.data != photo_callback(idx, photos[idx], private):
+            raise ValueError
+        privacy, is_now_private = await toggle_photo_privacy(
+            db, user.id, photos[idx], expected_private=private, index=idx)
+        photos = list(p.photos or [p.avatar_file_id])
+    except (ValueError, IndexError):
+        await callback.answer("Галерея изменилась. Открой её заново.", show_alert=True)
         return
-
-    photo_id = photos[idx]
-    privacy, is_now_private = await toggle_photo_privacy(db, user.id, photo_id)
     status_text = "🔒 Теперь доступно только взаимным мэтчам!" if is_now_private else "👁 Теперь открыто для всех!"
     await callback.answer(f"Фото {idx + 1}: {status_text}", show_alert=True)
     kb = photo_privacy_keyboard(photos, privacy.private_photos or [])
@@ -328,15 +362,17 @@ async def toggle_photo_callback(callback: CallbackQuery, user: User, db: AsyncSe
 
 
 @router.callback_query(F.data == "settings:edit_profile")
-async def edit_profile_prompt(callback: CallbackQuery, state: FSMContext):
+async def edit_profile_prompt(callback: CallbackQuery, state: FSMContext, user: User):
     await callback.answer()
     from bot.handlers.profile import start_profile_creation
     await start_profile_creation(callback.message, state, quick=False)
+    await state.update_data(original_fields=snapshot(user.profile,
+        "name age year major goal gender target_gender interest_ids custom_interests photos avatar_file_id video_file_id"))
 
 
 @router.callback_query(F.data == "settings:edit_gender")
-async def edit_gender_prompt(callback: CallbackQuery, state: FSMContext):
-    await state.update_data(editing_gender_from_settings=True)
+async def edit_gender_prompt(callback: CallbackQuery, state: FSMContext, user: User):
+    await state.update_data(editing_gender_from_settings=True, original_fields=snapshot(user.profile, "gender target_gender"))
     await state.set_state(ProfileState.waiting_gender)
     await callback.answer()
     await callback.message.answer(
@@ -383,7 +419,7 @@ async def edit_career_photo_prompt(callback: CallbackQuery, state: FSMContext, u
     from bot.states.fsm import CareerProfileState
     from bot.keyboards.swipe import career_photo_upload_keyboard
     await state.set_state(CareerProfileState.waiting_career_photo)
-    await state.update_data(editing_career_photo_only=True)
+    await state.update_data(editing_career_photo_only=True, original_fields=snapshot(user.profile, "career_avatar_file_id"))
 
     has_dating_photo = bool(user.profile and user.profile.avatar_file_id)
     await callback.message.answer(
@@ -465,10 +501,11 @@ async def toggle_visibility(callback: CallbackQuery, user: User, db: AsyncSessio
         return
 
     new_state = not user.profile.is_visible
-    await db.execute(
-        update(Profile).where(Profile.user_id == user.id).values(is_visible=new_state)
-    )
-    await db.commit()
+    try:
+        await visibility.settings(db, user.id, visibility.Change(visible=new_state))
+    except visibility.NotReady as exc:
+        await callback.answer(str(exc), show_alert=True)
+        return
 
     label = "включена в поиске" if new_state else "скрыта из поиска"
     await callback.answer(f"Твоя анкета {label}!")
@@ -480,9 +517,9 @@ async def toggle_visibility(callback: CallbackQuery, user: User, db: AsyncSessio
         pass
 
     msg = (
-        "👀 <b>Твоя анкета снова отображается в поиске!</b>\nДругие студенты смогут находить тебя при свайпах."
+        "Общая видимость включена. Пауза и ограничения по направлениям сохраняются."
         if new_state
-        else "🔒 <b>Твоя анкета скрыта из поиска!</b>\nОна не будет появляться при свайпах, но останется в Зале славы."
+        else "🔒 <b>Твоя анкета скрыта из поиска.</b>"
     )
     await callback.message.answer(msg, parse_mode="HTML")
 

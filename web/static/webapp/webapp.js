@@ -3582,16 +3582,17 @@
       deleteBtn.style.visibility = currentGalleryIsOwn ? "visible" : "hidden";
       deleteBtn.onclick = () => {
         triggerHaptic("medium");
+        const currentGalleryIndexAtClick = currentGalleryIndex;
+        const photoUrl = currentGalleryPhotos[currentGalleryIndexAtClick];
         const doDelete = async () => {
           try {
-            const photoUrl = currentGalleryPhotos[currentGalleryIndex];
             const resp = await apiFetch("/api/webapp/profile/photos", {
               method: "DELETE",
-              body: JSON.stringify({ index: currentGalleryIndex, photo_url: photoUrl }),
+              body: JSON.stringify({ index: currentGalleryIndexAtClick, photo_url: photoUrl }),
             });
             if (resp && resp.status === "ok") {
               triggerHaptic("success");
-              showAppToast("Фото удалено");
+              showAppToast(resp.no_public_photo ? "Фото удалено. Анкета скрыта до добавления открытого фото." : "Фото удалено");
               const remainingPhotos = resp.photos || [];
               if (remainingPhotos.length === 0) {
                 closeFullscreenGallery();
@@ -3738,7 +3739,7 @@
 
     const getPrimaryControlHtml = (idx) => {
       if (!isOwnProfile) return "";
-      if (idx === 0) {
+      if (state.currentUser?.raw_photos?.[idx]?.is_main ?? (idx === 0)) {
         return `<div class="gallery-cell-primary-tag" title="Главное фото профиля"><span class="sm-icon sm-gallery-star" aria-hidden="true"></span> Главная</div>`;
       }
       return `<button type="button" class="gallery-cell-primary-btn" data-primary-index="${idx}" title="Сделать главной фотографией" aria-label="Сделать главной"><span class="sm-icon sm-gallery-star" aria-hidden="true"></span> Главная</button>`;
@@ -4940,14 +4941,95 @@
   }
 
   // 7.1. Модальное окно настроек приватности профиля
+  async function showVisibility(change) {
+    const modal = document.getElementById("visibilityModal");
+    const body = document.getElementById("visibilityActions");
+    const status = document.getElementById("visibilityStatus");
+    if (modal.dataset.busy) return;
+    modal.dataset.busy = "1";
+    const close = document.getElementById("visibilityClose");
+    close.onclick = () => modal.classList.remove("active");
+    close.disabled = true;
+    modal.classList.add("active");
+    status.textContent = change ? "Сохраняем…" : "Загрузка…";
+    if (!change) body.replaceChildren();
+    body.querySelectorAll("button").forEach(el => el.disabled = true);
+    function button(label, patch) {
+      const btn = document.createElement("button");
+      btn.className = "profile-menu-item";
+      btn.textContent = label;
+      btn.onclick = () => showVisibility(patch);
+      body.append(btn);
+      return btn;
+    }
+    try {
+      const data = await apiFetch("/api/webapp/visibility", change ? {
+        method: "POST", body: JSON.stringify(change)
+      } : {});
+      if (typeof data?.paused !== "boolean") throw new Error("visibility");
+      status.textContent = !data.paused ? "Пауза выключена" : data.until
+        ? `Пауза до ${new Date(data.until).toLocaleString("ru-RU")}` : "Пауза без срока";
+      body.replaceChildren();
+      for (const [key, label] of Object.entries({visible:"Общая видимость анкеты",dating:"Знакомства", career:"Карьера",
+        projects:"Приглашения в проекты", employers:"Работодатели"})) {
+        const btn = button(`${label} · ${data[key] ? "Вкл" : "Выкл"}`, {[key]: !data[key]});
+        btn.dataset.channel = key;
+        btn.setAttribute("aria-pressed", String(data[key]));
+      }
+      for (const [pause, label] of Object.entries({"24h":"Пауза на 24 часа", "7d":"Пауза на 7 дней",
+        indefinite:"Пауза без срока", resume:"Возобновить показы"})) {
+        if (pause !== "resume" || data.paused) button(label, {pause}).dataset.pause = pause;
+      }
+    } catch (error) {
+      status.textContent = "Не удалось обновить настройки. Попробуйте ещё раз.";
+      body.replaceChildren();
+      button("Обновить настройки", null);
+    } finally {
+      body.querySelectorAll("button").forEach(el => el.disabled = false);
+      close.disabled = false;
+      delete modal.dataset.busy;
+    }
+  }
+
+  let privacySeq=0, privacyBase=null, privacyOwner=null;
+  function currentPrivacy(seq) {
+    return seq===privacySeq && privacyOwner===state.currentUser?.id && document.getElementById('privacyModal').classList.contains('active');
+  }
+  function privacyStatus(message, retry=false) {
+    const note=document.getElementById('privacyNotice');
+    note.textContent=message;
+    const btn=document.getElementById('privacyRetry');
+    btn.hidden=!retry;
+    btn.style.display=retry?'block':'none';
+    btn.onclick=openPrivacyModal;
+    if(message)note.scrollIntoView({block:'nearest'});
+  }
   async function openPrivacyModal() {
     triggerHaptic("medium");
     const modal = document.getElementById("privacyModal");
     if (!modal) return;
 
     try {
-      const data = await apiFetch("/api/webapp/privacy");
-      if (data && data.privacy) {
+      const seq=++privacySeq;
+      privacyBase=null;
+      privacyOwner=state.currentUser?.id;
+      modal.classList.add('active');
+      const save=document.getElementById('savePrivacyBtn');
+      save.disabled=true;
+      setSymbolLabel(save.querySelector('.save-icon'), '✨');
+      save.querySelector('.save-label').textContent='Сохранить настройки';
+      modal.querySelectorAll('.privacy-section').forEach(el=>el.style.display='none');
+      document.getElementById('privacyPhotosGrid').replaceChildren();
+      privacyStatus('Загружаем настройки…');
+      const data = await apiFetch("/api/webapp/privacy").catch(()=>null);
+      if(!currentPrivacy(seq))return;
+      const p=data?.privacy;
+      if(data?.status!=='ok'||!p||!['all','matches','nobody'].includes(p.online_visibility)||
+        !['matches','verified_only','nobody'].includes(p.message_permission)||
+        !['allow_employer_access','hide_age','hide_course','hide_email'].every(k=>typeof p[k]==='boolean')) {
+        privacyStatus('Не удалось загрузить настройки. Изменения заблокированы.',true);return;
+      }
+      {
         const priv = data.privacy;
         // 1. Онлайн
         const onlineVal = priv.online_visibility || "all";
@@ -4974,17 +5056,30 @@
 
         // 4. Фотографии
         renderPrivacyPhotos(data.photos || []);
+        privacyBase={...priv};
+        modal.querySelectorAll('.privacy-section').forEach(el=>el.style.display='');
+        save.disabled=false;
+        privacyStatus('Изменения фотографий применяются сразу. Остальные настройки — после сохранения.');
       }
     } catch (e) {
       console.warn("Failed to load privacy settings:", e);
+      privacyBase=null;
+      privacyStatus('Не удалось загрузить настройки.',true);
     }
     modal.classList.add("active");
   }
 
   function closePrivacyModal() {
+    ++privacySeq;privacyBase=null;
     triggerHaptic("light");
     const modal = document.getElementById("privacyModal");
     if (modal) modal.classList.remove("active");
+  }
+
+  function confirmPhotoPublication(text) {
+    const app = window.Telegram?.WebApp;
+    if (app?.showConfirm) return new Promise(resolve => app.showConfirm(text, resolve));
+    return window.confirm(text);
   }
 
   function renderPrivacyPhotos(photos) {
@@ -4997,7 +5092,7 @@
     }
 
     grid.innerHTML = photos.map((p, idx) => {
-      const isMain = Boolean(p.is_main || idx === 0);
+      const isMain = Boolean(p.is_main && !p.is_private);
       const isPrivate = Boolean(p.is_private);
       return `
         <div class="privacy-photo-card" data-photo-id="${escapeHtml(String(p.id))}">
@@ -5030,16 +5125,27 @@
         e.stopPropagation();
         const photoId = btn.dataset.photoId;
         if (!photoId) return;
+        const expected_private = btn.classList.contains("is-locked");
+        const seq=privacySeq;
+        if(!privacyBase||!currentPrivacy(seq)||btn.disabled)return;
         triggerHaptic("light");
         btn.disabled = true;
 
         try {
+          if (expected_private && !await confirmPhotoPublication("Открыть скрытое фото всем?")) return;
+          if(!currentPrivacy(seq))return;
           const res = await apiFetch("/api/webapp/privacy/photo-toggle", {
-            method: "POST",
-            body: JSON.stringify({ photo_id: photoId }),
+            method: "POST", skipAuthRetry:true,
+            body: JSON.stringify({ photo_id: photoId, expected_private }),
           });
           if (res && res.status === "ok") {
+            if(!currentPrivacy(seq))return;
             const isNowPrivate = Boolean(res.is_private);
+            await loadProfile();
+            if (expected_private) {
+              const fresh = await apiFetch("/api/webapp/privacy");
+              if (currentPrivacy(seq) && fresh?.photos) renderPrivacyPhotos(fresh.photos);
+            }
             btn.classList.toggle("is-locked", isNowPrivate);
             
             const textEl = btn.querySelector(".photo-btn-text");
@@ -5058,8 +5164,9 @@
                 badge.textContent = isNowPrivate ? 'До мэтча' : 'Публично';
               }
             }
-          }
+          } else throw new Error('Photo update not confirmed');
         } catch (err) {
+          if(currentPrivacy(seq))privacyStatus('Не удалось подтвердить изменение фото. Обновите настройки.',true);
           console.error("Error toggling photo privacy:", err);
           triggerHaptic("warning");
         } finally {
@@ -5070,6 +5177,8 @@
   }
 
   async function savePrivacySettings() {
+    const seq=privacySeq;
+    if(!privacyBase||!currentPrivacy(seq)||document.getElementById('savePrivacyBtn').disabled)return;
     triggerHaptic("medium");
     const saveBtn = document.getElementById("savePrivacyBtn");
     const saveIcon = saveBtn?.querySelector(".save-icon");
@@ -5093,28 +5202,38 @@
       const hideCourse = Boolean(document.getElementById("privacyToggleHideCourse")?.checked);
       const hideEmail = Boolean(document.getElementById("privacyToggleHideEmail")?.checked);
 
-      const res = await apiFetch("/api/webapp/privacy", {
-        method: "POST",
-        body: JSON.stringify({
+      if(!activeOnlinePill||!activeMsgPill)throw new Error('Incomplete form');
+      const fields={
           online_visibility: onlineVisibility,
           message_permission: messagePermission,
           allow_employer_access: allowEmployer,
           hide_age: hideAge,
           hide_course: hideCourse,
           hide_email: hideEmail,
-        }),
+      };
+      const delta=Object.fromEntries(Object.entries(fields).filter(([k,v])=>v!==privacyBase[k]));
+      if(!Object.keys(delta).length){closePrivacyModal();return;}
+      const expands=delta.allow_employer_access||['hide_age','hide_course','hide_email'].some(k=>delta[k]===false)||
+        ['nobody','matches','all'].indexOf(onlineVisibility)>['nobody','matches','all'].indexOf(privacyBase.online_visibility)||
+        ['nobody','verified_only','matches'].indexOf(messagePermission)>['nobody','verified_only','matches'].indexOf(privacyBase.message_permission);
+      if(expands&&!await confirmPhotoPublication('Другие пользователи получат больше доступа к вашей анкете или сообщениям. Продолжить?'))return;
+      if(!currentPrivacy(seq))return;
+      const res = await apiFetch("/api/webapp/privacy", {
+        method: "POST", skipAuthRetry:true, body: JSON.stringify(delta),
       });
-
+      if(!currentPrivacy(seq))return;
+      if(res?.status!=='ok')throw new Error('Privacy update not confirmed');
       if (res && res.status === "ok") {
         triggerHaptic("success");
         if (saveIcon) setSymbolLabel(saveIcon, "✅");
         if (saveLabel) saveLabel.textContent = "Сохранено!";
         setTimeout(() => {
-          closePrivacyModal();
+          if(currentPrivacy(seq))closePrivacyModal();
         }, 400);
       }
     } catch (err) {
-      console.error("Failed to save privacy settings:", err);
+      if(!currentPrivacy(seq))return;
+      privacyStatus('Не удалось сохранить настройки. Попробуйте снова.');
       triggerHaptic("warning");
       if (tg && tg.showAlert) {
         tg.showAlert("Не удалось сохранить настройки. Попробуйте снова.");
@@ -5122,6 +5241,7 @@
     } finally {
       if (saveBtn) {
         setTimeout(() => {
+          if(!currentPrivacy(seq))return;
           saveBtn.disabled = false;
           if (saveIcon) setSymbolLabel(saveIcon, "✨");
           if (saveLabel) saveLabel.textContent = "Сохранить настройки";
@@ -5270,6 +5390,28 @@
   let cachedInterestTags = null;
   const editUniversity = createUniversityPicker("editDatingUniversity");
 
+  function loadWorkFormat(select, value) {
+    if (!select) return;
+    select.querySelector("[data-existing]")?.remove();
+    if (value && !Array.from(select.options).some(option => option.value === value)) {
+      const option = new Option(value, value);
+      option.dataset.existing = "true";
+      select.add(option);
+    }
+    select.value = value || "";
+  }
+
+  let originalProfile, initialForm, originalCareer;
+  function changedFields(values, initial, original) {
+    const payload = { expected: {} };
+    for (const [field, value] of Object.entries(values)) {
+      if (JSON.stringify(value) === JSON.stringify(initial[field])) continue;
+      payload[field] = value;
+      payload.expected[field] = original[field] ?? null;
+    }
+    return payload;
+  }
+
   function openProfileEditModal(initialTab = null) {
     if (needsStudentSignup(state.currentUser) && (!initialTab || initialTab === "dating")) {
       openSignup();
@@ -5329,7 +5471,7 @@
 
     if (careerGoalInput) careerGoalInput.value = u.career_goal || "";
     if (careerSkillsInput) careerSkillsInput.value = u.career_custom_skills || "";
-    if (careerFormatSelect) careerFormatSelect.value = u.career_work_format || "Удалённо";
+    loadWorkFormat(careerFormatSelect, u.career_work_format);
     if (careerPortfolioInput) careerPortfolioInput.value = u.career_portfolio_url || "";
     syncCareerResumeUI();
 
@@ -5363,6 +5505,11 @@
       showAppToast(copied ? "Проверьте заполненные поля перед сохранением" : "Нет данных для переноса в пустые поля");
     };
 
+    originalProfile = structuredClone(u);
+    initialForm = readProfileForm(false);
+    initialForm.university_id = originalProfile.university_id ?? null;
+    initialForm.interest_ids = [...(originalProfile.interest_ids || [])].sort((a, b) => a - b);
+    document.getElementById("editDatingTagsCloud").replaceChildren();
     // Мгновенно активируем и отображаем модальное окно
     modal.classList.add("active");
 
@@ -5373,7 +5520,7 @@
     }
 
     // Теги интересов отрисовываем асинхронно
-    renderProfileEditTags(u).catch((err) => {
+    renderProfileEditTags(originalProfile).catch((err) => {
       console.warn("Failed to render edit tags:", err);
     });
   }
@@ -5430,7 +5577,7 @@
       .map(name => [name.toLowerCase(), document.getElementById(`editProject${name}`)]);
   }
 
-  function readProjectPreferences() {
+  function readProjectPreferences(validate) {
     const prefs = {};
     for (const [key, input] of projectPreferenceFields()) {
       const value = input.value.trim();
@@ -5440,13 +5587,13 @@
         showAppToast(message);
         return null;
       };
-      if (key === "hours" && !input.validity.valid) return invalid("Укажите целое число часов от 1 до 168");
+      if (validate && key === "hours" && !input.validity.valid) return invalid("Укажите целое число часов от 1 до 168");
       if (!value) continue;
       if (key === "hours") prefs.hours = Number(value);
       else if (key === "experience" || key === "format") prefs[key] = value;
       else {
         const items = value.split(key === "portfolio" ? "\n" : ",").map(item => item.trim()).filter(Boolean);
-        if (key === "portfolio" && items.some(url => !/^https:\/\/[^\s]+$/i.test(url) || !URL.canParse(url))) {
+        if (validate && key === "portfolio" && items.some(url => !/^https:\/\/[^\s]+$/i.test(url) || !URL.canParse(url))) {
           return invalid("Укажите корректные HTTPS-ссылки, каждую с новой строки");
         }
         if (items.length) prefs[key] = items;
@@ -5470,6 +5617,7 @@
       }
     }
 
+    if (u !== originalProfile) return;
     const tags = cachedInterestTags || [];
     const currentTagIds = new Set();
     if (Array.isArray(u.interest_ids)) {
@@ -5498,14 +5646,12 @@
       chip.addEventListener("click", () => {
         triggerHaptic("light");
         chip.classList.toggle("selected");
+        initialForm.tagsEdited = true;
       });
     });
   }
 
-  async function saveProfileEdit() {
-    triggerHaptic("medium");
-    const saveBtn = document.getElementById("saveProfileEditBtn");
-
+  function readProfileForm(validate) {
     const name = document.getElementById("editDatingName")?.value.trim() || "";
     const ageRaw = document.getElementById("editDatingAge")?.value;
     const yearRaw = document.getElementById("editDatingYear")?.value;
@@ -5523,32 +5669,20 @@
       .map((chip) => parseInt(chip.dataset.tagId, 10))
       .filter((id) => !isNaN(id));
 
-    // Валидация полей
-    if (!name) {
-      showAppToast("Укажите ваше имя");
-      return;
-    }
-
-    const age = parseInt(ageRaw, 10);
-    if (isNaN(age) || age < 16 || age > 35) {
-      showAppToast("Возраст должен быть от 16 до 35 лет");
-      return;
-    }
-
-    if (!editUniversity.validate(() => switchProfileEditTab("dating"))) return;
+    const age = Number(ageRaw);
     const year = parseInt(yearRaw, 10) || 1;
 
     // Карьерные поля
     const careerGoal = document.getElementById("editCareerGoal")?.value.trim() || "";
     const careerSkills = document.getElementById("editCareerSkills")?.value.trim() || "";
-    const careerFormat = document.getElementById("editCareerFormat")?.value || "Удалённо";
+    const careerFormat = document.getElementById("editCareerFormat")?.value || "";
     const careerPortfolio = document.getElementById("editCareerPortfolio")?.value.trim() || "";
 
     // Проектные поля
     const projectRole = document.getElementById("editProjectRole")?.value.trim() || "";
     const projectSkills = document.getElementById("editProjectSkills")?.value.trim() || "";
     const projectBio = document.getElementById("editProjectBio")?.value.trim() || "";
-    const projectPreferences = readProjectPreferences();
+    const projectPreferences = readProjectPreferences(false);
     if (!projectPreferences) return;
 
     const payload = {
@@ -5558,7 +5692,7 @@
       major: major,
       goal: goal,
       custom_interests: customInterests,
-      interest_ids: selectedTagIds,
+      interest_ids: selectedTagIds.sort((a, b) => a - b),
       gender: gender,
       target_gender: targetGender,
       career_goal: careerGoal,
@@ -5570,7 +5704,25 @@
       project_bio: projectBio,
       project_preferences: projectPreferences,
     };
-    if (editUniversity.changed) payload.university_id = editUniversity.id;
+    if (!validate || !initialForm.tagsEdited) delete payload.interest_ids;
+    if (validate && editUniversity.changed) payload.university_id = editUniversity.id;
+    return payload;
+  }
+
+  async function saveProfileEdit() {
+    triggerHaptic("medium");
+    const saveBtn = document.getElementById("saveProfileEditBtn");
+
+    const form = readProfileForm(true);
+    if (!form) return;
+    const payload = changedFields(form, initialForm, originalProfile);
+    if ("project_preferences" in payload && !readProjectPreferences(true)) return;
+    if ("name" in payload && !payload.name) return showAppToast("Укажите ваше имя");
+    if ("age" in payload && (!Number.isInteger(payload.age) || payload.age < 18 || payload.age > 60)) {
+      return showAppToast("Возраст должен быть от 18 до 60 лет");
+    }
+    if (!editUniversity.validate(() => switchProfileEditTab("dating"))) return;
+    if (!Object.keys(payload.expected).length) return closeProfileEditModal();
 
     if (saveBtn) {
       saveBtn.disabled = true;
@@ -5591,10 +5743,10 @@
         if (state.currentUser && res.profile) {
           Object.assign(state.currentUser, res.profile);
         }
-        if (state.currentUser?.career_is_complete) {
-          vacancyState.careerIsComplete = true;
-          const incBanner = document.getElementById("careerIncompleteBanner");
-          if (incBanner) incBanner.style.display = "none";
+        vacancyState.careerIsComplete = !!state.currentUser?.career_is_complete;
+        const incBanner = document.getElementById("careerIncompleteBanner");
+        if (incBanner) incBanner.style.display = vacancyState.careerIsComplete ? "none" : "";
+        if (vacancyState.careerIsComplete) {
           if (state.currentUser?.mode === "career" && currentCareerView === "vacancies") {
             loadVacanciesFeed();
           }
@@ -8487,6 +8639,9 @@
                 <span><img class="sm-icon" src="/static/webapp/icons/filters.svg" alt="" /> Настройки фильтров поиска</span>
                 <span>→</span>
               </div>
+              <button type="button" class="profile-menu-item" style="width:100%" id="btnVisibility">
+                <span>Видимость и пауза</span><span>→</span>
+              </button>
               <div class="profile-menu-item" id="btnOpenPrivacySettings">
                 <div style="display: flex; align-items: center; gap: 12px;">
                   <span style="font-size: 20px;">${uiIcon("lock").outerHTML}</span>
@@ -8605,7 +8760,7 @@
             });
             if (resp && resp.status === "ok") {
               triggerHaptic("success");
-              showAppToast("Фото удалено");
+              showAppToast(resp.no_public_photo ? "Фото удалено. Анкета скрыта до добавления открытого фото." : "Фото удалено");
               await loadProfile();
               const remaining = resp.photos || [];
               if (remaining.length === 0) {
@@ -8657,13 +8812,16 @@
         btn.addEventListener("click", async (e) => {
           e.stopPropagation();
           const idx = parseInt(btn.dataset.primaryIndex, 10);
-          if (isNaN(idx)) return;
+          const photo_url = userPhotos[idx];
+          if (!photo_url) return;
+          const confirm_public = Boolean(u.raw_photos?.find(p => p.url === photo_url)?.is_private);
+          if (confirm_public && !await confirmPhotoPublication("Сделать скрытое фото главным? Оно станет видно всем.")) return;
           triggerHaptic("medium");
           try {
             showAppToast("Делаем фото главным...");
             const resp = await apiFetch("/api/webapp/profile/photos/set-primary", {
               method: "POST",
-              body: JSON.stringify({ index: idx }),
+              body: JSON.stringify({ index: idx, photo_url, confirm_public }),
             });
             if (resp && resp.status === "ok") {
               triggerHaptic("success");
@@ -8871,6 +9029,7 @@
       });
       document.getElementById("btnToggleProfileMode")?.addEventListener("click", toggleMode);
       document.getElementById("btnOpenSearchFilters")?.addEventListener("click", openFiltersModal);
+      document.getElementById("btnVisibility")?.addEventListener("click", () => showVisibility());
       document.getElementById("btnOpenPrivacySettings")?.addEventListener("click", openPrivacyModal);
       document.getElementById("btnOpenOnboarding")?.addEventListener("click", () => openOnboarding(true));
 
@@ -10215,9 +10374,10 @@
     const formatInput = document.getElementById("careerInputFormat");
     const portfolioInput = document.getElementById("careerInputPortfolio");
 
+    originalCareer = structuredClone(u || {});
     if (goalInput) goalInput.value = u?.career_goal || "";
     if (skillsInput) skillsInput.value = u?.career_custom_skills || "";
-    if (formatInput) formatInput.value = u?.career_work_format || "Удалённо";
+    loadWorkFormat(formatInput, u?.career_work_format);
     if (portfolioInput) portfolioInput.value = u?.career_portfolio_url || "";
     syncCareerResumeUI();
     setCareerWizardStep(1);
@@ -10229,7 +10389,7 @@
     const saveBtn = document.getElementById("careerSaveBtn");
     const goal = document.getElementById("careerInputGoal")?.value || "";
     const skills = document.getElementById("careerInputSkills")?.value || "";
-    const format = document.getElementById("careerInputFormat")?.value || "Удалённо";
+    const format = document.getElementById("careerInputFormat")?.value || "";
     const portfolio = document.getElementById("careerInputPortfolio")?.value || "";
 
     if (saveBtn) {
@@ -10240,26 +10400,23 @@
     try {
       const res = await apiFetch("/api/webapp/profile/career", {
         method: "POST",
-        body: JSON.stringify({
-          career_goal: goal,
-          career_custom_skills: skills,
-          career_work_format: format,
-          career_portfolio_url: portfolio,
-        }),
+        body: JSON.stringify(changedFields({
+          career_goal: goal.trim(), career_custom_skills: skills.trim(),
+          career_work_format: format, career_portfolio_url: portfolio.trim(),
+        }, {
+          career_goal: originalCareer.career_goal || "", career_custom_skills: originalCareer.career_custom_skills || "",
+          career_work_format: originalCareer.career_work_format || "", career_portfolio_url: originalCareer.career_portfolio_url || "",
+        }, originalCareer)),
       });
 
       if (res && res.status === "ok") {
         triggerHaptic("success");
         if (state.currentUser) {
-          state.currentUser.career_goal = goal;
-          state.currentUser.career_custom_skills = skills;
-          state.currentUser.career_work_format = format;
-          state.currentUser.career_portfolio_url = res.profile?.career_portfolio_url ?? portfolio;
-          state.currentUser.career_is_complete = true;
+          Object.assign(state.currentUser, res.profile);
         }
-        vacancyState.careerIsComplete = true;
+        vacancyState.careerIsComplete = !!res.profile?.career_is_complete;
         const incBanner = document.getElementById("careerIncompleteBanner");
-        if (incBanner) incBanner.style.display = "none";
+        if (incBanner) incBanner.style.display = vacancyState.careerIsComplete ? "none" : "";
         document.getElementById("careerEditModal")?.classList.remove("active");
         showAppToast("✅ Карьерный профиль обновлён");
         if (state.currentUser?.mode === "career" && currentCareerView === "vacancies") {

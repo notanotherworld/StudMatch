@@ -14,6 +14,7 @@ import uuid
 
 from web.dependencies import get_db, get_current_admin, require_superadmin, hash_password, check_csrf, generate_csrf_token, validate_password_strength
 from web.routers.webapp import sanitize_portfolio_url
+from database import visibility
 from database.crud import _to_utc_aware
 from database.models import Employer, EmployerProfileAccess, Profile, User, University, EmployerRequest, UserPrivacy
 from database.vacancy_crud import (
@@ -274,6 +275,7 @@ async def employer_detail(
         or_(Profile.is_complete == True, Profile.career_is_complete == True),
         User.is_active == True,
         Profile.is_visible == True,
+        visibility.permitted('employers'),
         or_(UserPrivacy.allow_employer_access.is_(None), UserPrivacy.allow_employer_access == True),
     ]
 
@@ -459,7 +461,7 @@ async def grant_access(
                 f"/admin/employers/{employer_id}?error={quote_plus('Анкета недоступна или скрыта пользователем')}",
                 status_code=302,
             )
-        if student_prof.user.privacy and student_prof.user.privacy.allow_employer_access is False:
+        if not await visibility.allowed(db, student_prof.user_id, 'employers') or (student_prof.user.privacy and student_prof.user.privacy.allow_employer_access is False):
             return RedirectResponse(
                 f"/admin/employers/{employer_id}?error={quote_plus('Студент запретил передачу анкеты работодателям в настройках приватности')}",
                 status_code=302,

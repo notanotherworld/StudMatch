@@ -1567,3 +1567,14 @@ class MarketEvent(Base):
     source: Mapped[str] = mapped_column(String(16))
     request_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
+class DiscoverySettings(Base):
+    __tablename__ = 'discovery_settings'
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    dating: Mapped[bool] = mapped_column(Boolean, default=True)
+    career: Mapped[bool] = mapped_column(Boolean, default=True)
+    projects: Mapped[bool] = mapped_column(Boolean, default=True)
+    employers: Mapped[bool] = mapped_column(Boolean, default=True)
+    indefinite: Mapped[bool] = mapped_column(Boolean, default=False)
+    until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))

@@ -55,7 +55,34 @@ async def test_project_profile_editor():
         expected = dict(prefs, hours=12, format="Удалённо", portfolio=["https://example.org/b"])
         del expected["experience"]
         assert writes[0]["project_preferences"] == expected
-        assert writes[0]["project_skills"] == "SQL"
+        assert set(writes[0]) == {"project_preferences", "project_bio", "expected"}
+        assert writes[0]["expected"] == {"project_preferences": prefs, "project_bio": ""}
         assert writes[0]["project_bio"] == "Пишу"
         await edit()
         assert await page.input_value("#editProjectHours") == "12"
+
+
+@pytest.mark.asyncio
+async def test_career_clear_ignores_legacy_fields():
+    user = dict(id=100002, name="Анна", age=17, year=3, mode="dating", is_complete=True,
+                project_preferences={"portfolio": ["http://legacy.test"]}, career_goal="QA",
+                career_work_format="🌐 Удалённо")
+    writes = []
+
+    async def api(path, query, request):
+        if path == "profile" and request.method == "POST":
+            writes.append(request.post_data_json)
+            user.update(writes[-1])
+            return {"status": "ok", "profile": user}
+        if path in ("auth", "profile"):
+            return {"status": "ok", "user": user, "token": "offline"}
+
+    async with deck(api) as page:
+        await page.click('[data-tab="profile"]')
+        await page.locator("#btnMyEditTop").evaluate("el => el.click()")
+        await page.click('[data-edit-tab="career"]')
+        assert await page.input_value("#editCareerFormat") == user["career_work_format"]
+        await page.fill("#editCareerGoal", "")
+        await page.click("#saveProfileEditBtn")
+        await page.locator("#profileEditModal").wait_for(state="hidden", timeout=2500)
+        assert writes == [{"career_goal": "", "expected": {"career_goal": "QA"}}]

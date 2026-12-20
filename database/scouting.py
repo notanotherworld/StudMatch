@@ -5,6 +5,7 @@ from uuid import UUID
 import secrets
 from sqlalchemy import select, func, or_, and_, update
 from . import applications as apps, project_lifecycle as life, project_rank as rank
+from database import visibility
 from .models import (
     ScoutConsent as C,
     ScoutInvite as I,
@@ -90,6 +91,7 @@ def eligible(p):
             User.is_active.is_(True),
             User.is_fake.is_not(True),
             Profile.is_visible.is_(True),
+            visibility.permitted('projects'),
             Profile.is_complete.is_(True),
             ~reported(owner, uid),
             ~select(I.id)

@@ -137,7 +137,10 @@ async def test_gallery_delete_by_index_and_url():
         user.profile = profile
 
         # 1. Удаление по индексу (удаляем index 1 -> del_2.jpg)
-        req = PhotoDeleteRequest(index=1)
+        with pytest.raises(HTTPException) as stale:
+            await webapp_delete_profile_photo(PhotoDeleteRequest(index=1), user, session)
+        assert stale.value.status_code == 409
+        req = PhotoDeleteRequest(index=1, photo_url="/static/uploads/avatars/del_2.jpg")
         res = await webapp_delete_profile_photo(payload=req, student=user, db=session)
         assert res["status"] == "ok"
         assert len(profile.photos) == 2
@@ -152,7 +155,7 @@ async def test_gallery_delete_by_index_and_url():
         assert profile.avatar_file_id == "/static/uploads/avatars/del_3.jpg"
 
         # 3. Удаление последнего оставшегося фото
-        req3 = PhotoDeleteRequest(index=0)
+        req3 = PhotoDeleteRequest(index=0, photo_url="/static/uploads/avatars/del_3.jpg")
         res3 = await webapp_delete_profile_photo(payload=req3, student=user, db=session)
         assert res3["status"] == "ok"
         assert len(profile.photos) == 0

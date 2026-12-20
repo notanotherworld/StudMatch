@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.config import settings
 from bot.utils import dynamic_settings
+from database import visibility
 from database.crud import (
     _to_utc_aware,
     get_or_create_profile,
@@ -1115,7 +1116,7 @@ def _build_masked_photos(
         url = _resolve_photo_url(pid)
         if not url:
             continue
-        is_priv = bool((not is_matched) and idx > 0 and pid in priv_set)
+        is_priv = bool((not is_matched) and pid in priv_set)
         photos_meta.append(
             {
                 "id": f"private_{idx}" if is_priv else pid,
@@ -1479,7 +1480,7 @@ async def perform_vacancy_swipe(
         priv = candidate_user.privacy
         if not prof or not prof.is_visible or not prof.career_is_complete:
             raise ForbiddenError("Карьерная анкета кандидата скрыта или не заполнена")
-        if priv and priv.allow_employer_access is False:
+        if not await visibility.allowed(db, candidate_user_id, 'employers') or (priv and priv.allow_employer_access is False):
             raise ForbiddenError("Кандидат запретил доступ работодателям")
 
     opposite_side = "candidate" if actor_side == "hr" else "hr"

@@ -33,6 +33,7 @@ import html
 import uuid
 
 from bot.config import settings
+from database import visibility
 from database.models import StudentProof
 from database.session import AsyncSessionLocal
 from database.campuses import (
@@ -366,10 +367,21 @@ async def webapp_universities(
     }
 
 
-def _signup_photo_url(profile: Optional[Profile]) -> Optional[str]:
+async def _hidden_ids(db, uid):
+    return set(await db.scalar(select(UserPrivacy.private_photos).where(UserPrivacy.user_id == uid)) or [])
+
+
+async def _public_photo(db, profile):
+    if not profile:
+        return None
+    hidden = await _hidden_ids(db, profile.user_id)
+    return next((pid for pid in profile.photos or [profile.avatar_file_id] if pid and pid not in hidden), None)
+
+
+async def _signup_photo_url(db, profile: Optional[Profile]) -> Optional[str]:
     if not profile or profile.is_complete:
         return None
-    pid = profile.photos[0] if profile.photos else profile.avatar_file_id
+    pid = await _public_photo(db, profile)
     return resolve_photo_url(pid) if pid else None
 
 
@@ -489,7 +501,7 @@ async def webapp_auth(
             "year": profile.year if profile else None,
             "major": profile.major if profile else "",
             **_campus_fields(user),
-            "signup_photo_url": _signup_photo_url(profile),
+            "signup_photo_url": await _signup_photo_url(db, profile),
             "is_complete": bool(profile and profile.is_complete),
             "career_is_complete": bool(profile.career_is_complete) if profile else False,
             "hr_profiles": hr_profiles,
@@ -582,9 +594,7 @@ async def webapp_feed(
             url = resolve_photo_url(pid)
             if not url:
                 continue
-            # Первое фото (idx == 0) ВСЕГДА открыто
-            # Дополнительные фото (idx > 0) приватны, если они в private_photos
-            is_priv = bool(idx > 0 and str(pid).strip() in priv_photos_set)
+            is_priv = bool(str(pid).strip() in priv_photos_set)
             safe_url = DEFAULT_FALLBACK_AVATAR if is_priv else url
             photos_meta.append({
                 "id": str(pid) if not is_priv else f"private_{idx}",
@@ -688,6 +698,9 @@ async def webapp_swipe(
 
     if payload.target_id == student_id:
         raise HTTPException(status_code=400, detail="Нельзя свайпать самого себя")
+
+    if not await visibility.allowed(db, payload.target_id, user_mode):
+        raise HTTPException(status_code=404, detail="Анкета скрыта")
 
     # Проверяем существующий свайп ДО списания суперлайка и трекинга дейликов (API-H8, API-C2)
     existing_swipe = await db.scalar(
@@ -922,8 +935,7 @@ async def webapp_matches(
     for m, partner in matches:
         p = partner.profile
         raw_name = p.name if (p and p.name) else "Студент"
-        photos = list(p.photos) if (p and p.photos) else ([p.avatar_file_id] if (p and p.avatar_file_id) else [])
-        first_p = photos[0] if photos else None
+        first_p = await _public_photo(db, p)
         photo_url = resolve_photo_url(first_p) or DEFAULT_FALLBACK_AVATAR
 
         univ_name = partner.university.short_name if partner.university else ""
@@ -1064,8 +1076,7 @@ async def webapp_get_match_messages(
         })
 
     p = partner.profile
-    photos = list(p.photos) if (p and p.photos) else ([p.avatar_file_id] if (p and p.avatar_file_id) else [])
-    first_p = photos[0] if photos else None
+    first_p = await _public_photo(db, p)
     photo_url = resolve_photo_url(first_p) or DEFAULT_FALLBACK_AVATAR
 
     is_tg_unlocked = bool(match.user1_tg_approved and match.user2_tg_approved)
@@ -1548,8 +1559,7 @@ async def webapp_incoming_likes(
         if not c:
             continue
         p = c.profile
-        photos = list(p.photos) if (p and p.photos) else ([p.avatar_file_id] if (p and p.avatar_file_id) else [])
-        first_p = photos[0] if photos else None
+        first_p = await _public_photo(db, p)
 
         is_super = lk.action == SwipeAction.superlike
         if is_super:
@@ -1841,6 +1851,7 @@ async def webapp_stories(
                 User.id != student.id,
                 User.is_active.is_(True),
                 Profile.is_visible.is_(True),
+                visibility.permitted('dating'),
                 Profile.is_complete.is_(True),
                 User.premium_until.isnot(None),
                 User.premium_until > now,
@@ -1864,6 +1875,7 @@ async def webapp_stories(
                     User.id.notin_(existing_ids),
                     User.is_active.is_(True),
                     Profile.is_visible.is_(True),
+                    visibility.permitted('dating'),
                     Profile.is_complete.is_(True),
                 )
             )
@@ -1881,8 +1893,7 @@ async def webapp_stories(
         p_name = p.name or "Студент"
         first_name = p_name.split()[0] if p_name else "Студент"
 
-        photos = list(p.photos) if p.photos else ([p.avatar_file_id] if p.avatar_file_id else [])
-        first_photo = photos[0] if photos else None
+        first_photo = await _public_photo(db, p)
         avatar_url = resolve_photo_url(first_photo) or DEFAULT_FALLBACK_AVATAR
 
         univ = (u.university.short_name or u.university.name) if u.university else (p.major or "")
@@ -1992,8 +2003,8 @@ async def webapp_profile(
         raw_photos.append({
             "id": str(pid),
             "url": u_url,
-            "is_main": (idx == 0),
-            "is_private": bool(idx > 0 and str(pid).strip() in priv_photos_set),
+            "is_main": (idx == 0 and str(pid).strip() not in priv_photos_set),
+            "is_private": bool(str(pid).strip() in priv_photos_set),
         })
 
     rewind_res = await db.execute(
@@ -2020,7 +2031,7 @@ async def webapp_profile(
             "superlike_balance": student.superlike_balance,
             "mode": student.mode.value if student.mode else "dating",
             "is_complete": bool(p and p.is_complete),
-            "signup_photo_url": _signup_photo_url(p),
+            "signup_photo_url": await _signup_photo_url(db, p),
             "name": p.name if p else "",
             "age": p.age if p else None,
             "year": p.year if p else None,
@@ -2101,7 +2112,16 @@ def sanitize_portfolio_url(url: Optional[str]) -> Optional[str]:
     )
 
 
+def _apply_career_fields(p, data):
+    for key, limit in (("career_goal", 2000), ("career_custom_skills", 500),
+                       ("career_work_format", 100), ("career_portfolio_url", 500)):
+        if key in data.model_fields_set:
+            setattr(p, key, (getattr(data, key) or "").strip()[:limit] or None)
+
+
 def _apply_project_fields(p, data):
+    if data.project_bio is not None:
+        p.project_bio = data.project_bio.strip()[:2000]
     if data.project_preferences is not None:
         p.project_preferences = data.project_preferences.stored()
     if data.project_role is not None:
@@ -2111,7 +2131,37 @@ def _apply_project_fields(p, data):
         p.project_skills = ', '.join(unique(items, SKILLS))[:1000]
 
 
-class ProfileUpdateRequest(BaseModel):
+from services.profile_editor import locked_profile, matches_original, refresh_readiness, valid_age
+
+
+class SectionUpdate(BaseModel):
+    expected: Optional[dict] = None
+
+
+async def _edit_student_fields(db, student, body):
+    fields = body.model_fields_set - {"expected"}
+    if body.expected is not None and set(body.expected) != fields:
+        raise HTTPException(400, "Проверьте исходные значения полей.")
+    p = await locked_profile(db, student.id)
+    locked = None
+    if "university_id" in fields:
+        locked = await db.scalar(select(User).where(User.id == student.id).with_for_update()
+                                 .execution_options(populate_existing=True))
+        if not locked or not locked.is_active:
+            raise HTTPException(403, "Аккаунт недоступен.")
+    if not matches_original(p, body.expected or {}, locked.university_id if locked else None):
+        raise HTTPException(409, "Анкета изменилась. Откройте её заново и повторите правку.")
+    if locked:
+        locked.university = await _checked_school(db, body.university_id, locked)
+    for key in fields - {"university_id"}:
+        if getattr(body, key) is None:
+            if key in {"name", "age", "year"}:
+                raise HTTPException(400, "Имя, возраст и курс не могут быть пустыми.")
+            setattr(p, key, None)
+    return p
+
+
+class ProfileUpdateRequest(SectionUpdate):
     university_id: Optional[StrictInt] = None
     name: Optional[str] = None
     age: Optional[int] = None
@@ -2156,18 +2206,7 @@ async def webapp_update_profile(
     db: AsyncSession = Depends(get_db),
 ):
     """Обновление личных данных анкеты студента из миниаппа."""
-    p = student.profile if "profile" in student.__dict__ else None
-    if p is None:
-        p = await get_profile(db, student.id)
-    if not p:
-        p = await get_or_create_profile(db, user_id=student.id)
-
-    if "university_id" in body.model_fields_set:
-        locked = await db.scalar(select(User).where(User.id == student.id).with_for_update()
-                                 .execution_options(populate_existing=True))
-        if not locked or not locked.is_active:
-            raise HTTPException(403, "Аккаунт недоступен.")
-        locked.university = await _checked_school(db, body.university_id, locked)
+    p = await _edit_student_fields(db, student, body)
 
     if body.name is not None:
         clean_name = body.name.strip()
@@ -2178,8 +2217,8 @@ async def webapp_update_profile(
         p.name = clean_name
 
     if body.age is not None:
-        if body.age < 16 or body.age > 35:
-            raise HTTPException(status_code=400, detail="Возраст должен быть от 16 до 35 лет")
+        if not valid_age(body.age):
+            raise HTTPException(status_code=400, detail="Возраст должен быть от 18 до 60 лет")
         p.age = body.age
 
     if body.year is not None:
@@ -2211,28 +2250,11 @@ async def webapp_update_profile(
         else:
             p.interest_ids = []
 
-    # Карьерная анкета
-    if body.career_goal is not None:
-        p.career_goal = body.career_goal.strip()[:2000]
-    if body.career_custom_skills is not None:
-        p.career_custom_skills = body.career_custom_skills.strip()[:500]
-    if body.career_work_format is not None:
-        p.career_work_format = body.career_work_format.strip()[:100]
-    if "career_portfolio_url" in body.model_fields_set:
-        p.career_portfolio_url = body.career_portfolio_url.strip()[:500] if body.career_portfolio_url else None
-
-    if p.career_goal or p.career_custom_skills:
-        p.career_is_complete = True
-
-    # Проектная анкета
+    _apply_career_fields(p, body)
     _apply_project_fields(p, body)
-    if body.project_bio is not None:
-        p.project_bio = body.project_bio.strip()[:2000]
-
-    if p.project_role and (p.project_skills or p.project_bio):
-        p.project_is_complete = True
-
-    p.is_complete = bool(p.name and p.year and p.major and (p.photos or p.avatar_file_id))
+    refresh_readiness(p, body.model_fields_set)
+    if not await _public_photo(db, p):
+        p.is_complete = False
     await db.commit()
     await db.refresh(p)
 
@@ -2263,6 +2285,11 @@ async def webapp_update_profile(
             "career_work_format": p.career_work_format,
             "career_portfolio_url": p.career_portfolio_url,
             "career_is_complete": p.career_is_complete,
+            "project_role": p.project_role,
+            "project_skills": p.project_skills,
+            "project_bio": p.project_bio,
+            "project_preferences": p.project_preferences or {},
+            "project_is_complete": p.project_is_complete,
             "is_complete": p.is_complete,
         }
     }
@@ -2271,9 +2298,18 @@ async def webapp_update_profile(
 
 # ─── API: Загрузка и удаление фото профиля ──────────────────
 class PhotoDeleteRequest(BaseModel):
-    index: Optional[int] = None
+    index: Optional[StrictInt] = None
     photo_url: Optional[str] = None
 
+
+def _photo_index(photos, payload):
+    if not photos:
+        raise HTTPException(404, 'Фотография не найдена')
+    url = payload.photo_url
+    for i, pid in enumerate(photos):
+        if url and (payload.index is None or payload.index == i) and url in (pid, resolve_photo_url(pid)):
+            return i
+    raise HTTPException(409, "Фото изменилось. Обнови галерею.")
 
 _gallery_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
 
@@ -2291,9 +2327,23 @@ async def _edit_gallery(db: AsyncSession, user_id: int):
         if profile is None:
             raise HTTPException(status_code=404, detail="Профиль не найден")
         photos = [pid for pid in (profile.photos or [profile.avatar_file_id]) if pid]
-        yield photos
+        privacy = await db.scalar(select(UserPrivacy).where(UserPrivacy.user_id == user_id)
+                                  .with_for_update().execution_options(populate_existing=True))
+        hidden = set(privacy.private_photos or []) if privacy else set()
+        yield photos, hidden
+        if profile.career_avatar_file_id in hidden and profile.career_avatar_file_id not in photos:
+            profile.career_avatar_file_id = None
+        if privacy:
+            privacy.private_photos = list(dict.fromkeys(pid for pid in photos if pid in hidden))
+        primary = next((pid for pid in photos if pid not in hidden), None)
+        if primary:
+            photos.insert(0, photos.pop(photos.index(primary)))
+        else:
+            profile.is_visible = profile.is_complete = False
         profile.photos = photos
-        profile.avatar_file_id = photos[0] if photos else None
+        profile.avatar_file_id = primary
+        if primary and not profile.is_complete:
+            refresh_readiness(profile, {'photos'})
         await db.commit()
 
 
@@ -2340,7 +2390,11 @@ async def webapp_signup(
         if profile is None:
             profile = Profile(user_id=uid)
         gallery = [pid for pid in (profile.photos or [profile.avatar_file_id]) if pid]
-        if not gallery and not photo:
+        hidden = await _hidden_ids(db, uid)
+        primary = next((pid for pid in gallery if pid not in hidden), None)
+        if primary:
+            gallery.insert(0, gallery.pop(gallery.index(primary)))
+        if not primary and not photo:
             raise HTTPException(400, "Добавь фотографию для анкеты.")
         if photo and len(gallery) >= 6:
             raise HTTPException(400, "В галерее уже шесть фото. Оставь текущее фото или удали лишнее в профиле.")
@@ -2384,7 +2438,7 @@ async def webapp_upload_profile_photo(
     db: AsyncSession = Depends(get_db),
 ):
     """Загрузка новой фотографии в галерею профиля студента (максимум 6 фото)."""
-    async with _edit_gallery(db, student.id) as current_photos:
+    async with _edit_gallery(db, student.id) as (current_photos, hidden):
         if len(current_photos) >= 6:
             raise HTTPException(status_code=400, detail="Достигнут лимит: максимум 6 фотографий в профиле")
 
@@ -2410,33 +2464,21 @@ async def webapp_delete_profile_photo(
     db: AsyncSession = Depends(get_db),
 ):
     """Удаление фотографии из профиля студента."""
-    async with _edit_gallery(db, student.id) as current_photos:
-        removed = False
-        if payload.index is not None and 0 <= payload.index < len(current_photos):
-            del current_photos[payload.index]
-            removed = True
-        elif payload.photo_url:
-            target = payload.photo_url.strip()
-            new_list = []
-            for item in current_photos:
-                if not removed and (item == target or resolve_photo_url(item) == target or os.path.basename(item) == os.path.basename(target)):
-                    removed = True
-                    continue
-                new_list.append(item)
-            current_photos[:] = new_list
-
-        if not removed:
-            raise HTTPException(status_code=404, detail="Фотография не найдена")
+    async with _edit_gallery(db, student.id) as (current_photos, hidden):
+        current_photos.pop(_photo_index(current_photos, payload))
 
     resolved_photos = [url for pid in current_photos if (url := resolve_photo_url(pid))]
     return {
         "status": "ok",
         "photos": resolved_photos,
+        "no_public_photo": not any(pid not in hidden for pid in current_photos),
     }
 
 
 class PhotoSetPrimaryRequest(BaseModel):
-    index: int
+    index: StrictInt
+    photo_url: Optional[str] = None
+    confirm_public: StrictBool = False
 
 
 @router.post("/api/webapp/profile/photos/set-primary")
@@ -2446,12 +2488,12 @@ async def webapp_set_primary_photo(
     db: AsyncSession = Depends(get_db),
 ):
     """Сделать выбранную фотографию главной в профиле (переместить на 0 позицию)."""
-    async with _edit_gallery(db, student.id) as current_photos:
-        if not (0 <= payload.index < len(current_photos)):
-            raise HTTPException(status_code=400, detail="Неверный индекс фотографии")
-
-        # Перемещаем выбранную фотографию на 0 позицию
-        target_photo = current_photos.pop(payload.index)
+    async with _edit_gallery(db, student.id) as (current_photos, hidden):
+        index = _photo_index(current_photos, payload)
+        target_photo = current_photos.pop(index)
+        if target_photo in hidden and not payload.confirm_public:
+            raise HTTPException(409, "Подтверди, что это фото будет видно всем.")
+        hidden.discard(target_photo)
         current_photos.insert(0, target_photo)
 
     resolved_photos = [url for pid in current_photos if (url := resolve_photo_url(pid))]
@@ -2462,6 +2504,20 @@ async def webapp_set_primary_photo(
 
 
 # ─── API: Настройки приватности профиля ──────────────────────
+@router.get('/api/webapp/visibility')
+async def get_visibility(student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    return await visibility.settings(db, student.id)
+
+
+@router.post('/api/webapp/visibility')
+async def set_visibility(payload: visibility.Change, student: User = Depends(get_current_student),
+                         db: AsyncSession = Depends(get_db)):
+    try:
+        return await visibility.settings(db, student.id, payload)
+    except visibility.NotReady as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 class PrivacyUpdateRequest(BaseModel):
     online_visibility: Optional[str] = None
     message_permission: Optional[str] = None
@@ -2473,7 +2529,7 @@ class PrivacyUpdateRequest(BaseModel):
 
 class PhotoToggleRequest(BaseModel):
     photo_id: str
-
+    expected_private: StrictBool = False
 
 @router.get("/api/webapp/privacy")
 async def webapp_get_privacy(
@@ -2498,8 +2554,8 @@ async def webapp_get_privacy(
         photos_meta.append({
             "id": str(pid),
             "url": url,
-            "is_main": (idx == 0),
-            "is_private": bool(idx > 0 and str(pid).strip() in priv_photos_set),
+            "is_main": (idx == 0 and str(pid).strip() not in priv_photos_set),
+            "is_private": bool(str(pid).strip() in priv_photos_set),
         })
 
     return {
@@ -2565,16 +2621,11 @@ async def webapp_toggle_photo_privacy(
     if not clean_id:
         raise HTTPException(status_code=400, detail="Не указан ID фото")
 
-    # Проверяем, не является ли это фото главным
-    p = student.profile if "profile" in student.__dict__ else None
-    if p is None:
-        u_full = await get_user(db, student.id)
-        p = u_full.profile if u_full else None
-    photos = list(p.photos) if (p and p.photos) else ([p.avatar_file_id] if (p and p.avatar_file_id) else [])
-    if photos and str(photos[0]).strip() == clean_id:
-        raise HTTPException(status_code=400, detail="Главное фото всегда остаётся открытым")
-
-    privacy, is_now_private = await toggle_photo_privacy(db, student.id, clean_id)
+    try:
+        privacy, is_now_private = await toggle_photo_privacy(
+            db, student.id, clean_id, expected_private=payload.expected_private)
+    except ValueError as exc:
+        raise HTTPException(400 if str(exc).startswith("Главное фото") else 409, str(exc)) from None
     return {
         "status": "ok",
         "photo_id": clean_id,
@@ -2657,7 +2708,7 @@ async def webapp_send_rating(
 
 
 # ─── API: StudMatch Career Networking ───────────────────────
-class CareerProfileUpdateRequest(BaseModel):
+class CareerProfileUpdateRequest(SectionUpdate):
     career_goal: Optional[str] = None
     career_custom_skills: Optional[str] = None
     career_portfolio_url: Optional[str] = None
@@ -2676,25 +2727,12 @@ async def webapp_update_career_profile(
     student: User = Depends(get_current_student),
     db: AsyncSession = Depends(get_db),
 ):
-    """Быстрое сохранение карьерных данных студента (StudMatch)."""
-    p_res = await db.execute(select(Profile).where(Profile.user_id == student.id))
-    p = p_res.scalar_one_or_none()
-    if not p:
-        p = Profile(user_id=student.id, name=student.tg_username or "Студент")
-        db.add(p)
-
-    if payload.career_goal is not None:
-        p.career_goal = payload.career_goal.strip()
-    if payload.career_custom_skills is not None:
-        p.career_custom_skills = payload.career_custom_skills.strip()
-    if "career_portfolio_url" in payload.model_fields_set:
-        p.career_portfolio_url = payload.career_portfolio_url.strip() if payload.career_portfolio_url else None
-    if payload.career_work_format is not None:
-        p.career_work_format = payload.career_work_format.strip()
+    p = await _edit_student_fields(db, student, payload)
+    _apply_career_fields(p, payload)
     if payload.career_avatar_file_id is not None:
         p.career_avatar_file_id = payload.career_avatar_file_id.strip() if payload.career_avatar_file_id else None
 
-    p.career_is_complete = True
+    refresh_readiness(p, {"career_is_complete"})
     await db.commit()
     await db.refresh(p)
 
@@ -2841,6 +2879,7 @@ async def webapp_career_feed(
                 User.id != student.id,
                 User.is_active.is_(True),
                 Profile.is_visible.is_(True),
+                visibility.permitted('career'),
                 or_(
                     Profile.career_is_complete.is_(True),
                     Profile.career_custom_skills.isnot(None),
@@ -2958,7 +2997,8 @@ async def webapp_career_feed(
         else:
             photos = list(p.photos) if p.photos else ([p.avatar_file_id] if p.avatar_file_id else [])
 
-        photo_urls = [resolve_photo_url(pid) for pid in photos if resolve_photo_url(pid)]
+        hidden = await _hidden_ids(db, p.user_id)
+        photo_urls = [url for pid in photos if pid not in hidden and (url := resolve_photo_url(pid))]
         if not photo_urls:
             photo_urls = [DEFAULT_FALLBACK_AVATAR]
 
@@ -3170,7 +3210,7 @@ class FounderCandidateSwipeRequest(BaseModel):
     action: str  # "like", "skip"
 
 
-class ProjectProfileUpdateRequest(BaseModel):
+class ProjectProfileUpdateRequest(SectionUpdate):
     project_preferences: Optional[ProjectPreferences] = None
     project_role: Optional[str] = None
     project_skills: Optional[str] = None
@@ -3288,8 +3328,7 @@ async def webapp_projects_feed(
     for proj in projects:
         u = proj.user
         p = u.profile if u else None
-        founder_photos = list(p.photos) if (p and p.photos) else ([p.avatar_file_id] if (p and p.avatar_file_id) else [])
-        avatar_url = resolve_photo_url(founder_photos[0]) if founder_photos else DEFAULT_FALLBACK_AVATAR
+        avatar_url = resolve_photo_url(await _public_photo(db, p)) or DEFAULT_FALLBACK_AVATAR
         uni_name = (u.university.short_name or u.university.name) if (u and u.university) else ""
         is_my_proj = proj.user_id == student.id
         is_swiped = proj.id in swiped_pids or proj.id in states
@@ -3770,7 +3809,7 @@ async def webapp_get_project_candidates(
             u_url = resolve_photo_url(pid)
             if not u_url:
                 continue
-            if idx > 0 and str(pid).strip() in priv_photos_set:
+            if str(pid).strip() in priv_photos_set:
                 continue
             photo_urls.append(u_url)
         if not photo_urls:
@@ -3844,12 +3883,10 @@ async def webapp_update_project_profile(
     db: AsyncSession = Depends(get_db),
 ):
     """Обновление проектной анкеты студента."""
-    p = await get_or_create_profile(db, student.id)
+    p = await _edit_student_fields(db, student, payload)
     _apply_project_fields(p, payload)
-    if payload.project_bio is not None:
-        p.project_bio = payload.project_bio.strip()
 
-    p.project_is_complete = bool(p.project_role and (p.project_skills or p.project_bio))
+    refresh_readiness(p, {"project_is_complete"})
     await db.commit()
     return {
         "status": "ok",
@@ -4092,7 +4129,7 @@ async def webapp_get_user_details(
                 is_tg_unlocked = True
 
     # API-H2: скрытый профиль недоступен по прямому ID, если это не сам пользователь и нет взаимного мэтча
-    if not is_me and not has_match and (not p or not p.is_visible):
+    if not is_me and not has_match and (not p or not p.is_visible or not await visibility.allowed(db, target.id, cur_mode)):
         raise HTTPException(status_code=404, detail="Анкета скрыта или не найдена")
 
     raw_photos = p.photos if p else None
@@ -4136,12 +4173,12 @@ async def webapp_get_user_details(
         url = resolve_photo_url(pid)
         if not url:
             continue
-        is_priv = bool(idx > 0 and str(pid).strip() in priv_photos_set and not has_match and not is_me)
+        is_priv = bool(str(pid).strip() in priv_photos_set and not has_match and not is_me)
         safe_url = DEFAULT_FALLBACK_AVATAR if is_priv else url
         photos_meta.append({
             "id": str(pid) if not is_priv else f"private_{idx}",
             "url": safe_url,
-            "is_main": (idx == 0),
+            "is_main": (idx == 0 and str(pid).strip() not in priv_photos_set),
             "is_private": is_priv,
         })
     if not photos_meta:
@@ -4149,7 +4186,7 @@ async def webapp_get_user_details(
     photo_urls = [pm["url"] for pm in photos_meta]
 
     # API-C3: career_photos формируются только из career_avatar_url или НЕ-приватных фото!
-    career_avatar_url = resolve_photo_url(p.career_avatar_file_id) if (p and p.career_avatar_file_id) else None
+    career_avatar_url = resolve_photo_url(p.career_avatar_file_id) if (p and p.career_avatar_file_id and p.career_avatar_file_id not in priv_photos_set) else None
     career_photos = (
         [career_avatar_url]
         if career_avatar_url
@@ -4253,6 +4290,7 @@ async def webapp_get_hall_of_fame(
             User.is_active.is_(True),
             Profile.is_complete.is_(True),
             Profile.is_visible.is_(True),
+            visibility.permitted('dating'),
         )
     )
 
@@ -4278,9 +4316,7 @@ async def webapp_get_hall_of_fame(
         if is_me:
             my_rank = rank
 
-        photo_url = resolve_photo_url(p.avatar_file_id)
-        if not photo_url and p.photos and len(p.photos) > 0:
-            photo_url = resolve_photo_url(p.photos[0])
+        photo_url = resolve_photo_url(await _public_photo(db, p))
         if not photo_url:
             photo_url = DEFAULT_FALLBACK_AVATAR
 
@@ -4325,6 +4361,7 @@ async def webapp_get_hall_of_fame(
                 User.is_active.is_(True),
                 Profile.is_complete.is_(True),
                 Profile.is_visible.is_(True),
+                visibility.permitted('dating'),
             )
         )
         if scope == "university":
@@ -6014,12 +6051,8 @@ async def webapp_get_user_gifts(
                 or getattr(g.sender, "tg_username", None)
                 or "Студент"
             )
-            if sender_prof and getattr(sender_prof, "photos", None) and len(sender_prof.photos) > 0:
-                first_p = sender_prof.photos[0]
-                raw_avatar = getattr(first_p, "photo_url", first_p)
-                sender_avatar = resolve_photo_url(raw_avatar) if raw_avatar else None
-            elif sender_prof and getattr(sender_prof, "avatar_file_id", None):
-                sender_avatar = resolve_photo_url(sender_prof.avatar_file_id)
+            if sender_prof:
+                sender_avatar = resolve_photo_url(await _public_photo(db, sender_prof))
 
         gift_meta = next((gm for gm in DEFAULT_CAMPUS_GIFTS if gm["code"] == g.gift_code), None) or LEGACY_GIFTS_MAP.get(g.gift_code)
         is_collectible = bool(gift_meta.get("is_collectible", False)) if gift_meta else False
@@ -6129,10 +6162,7 @@ async def webapp_economy_rewind(
                 f_profile = founder.profile if founder else None
                 f_photo = None
                 if f_profile:
-                    if f_profile.photos:
-                        f_photo = resolve_photo_url(f_profile.photos[0])
-                    elif f_profile.avatar_file_id:
-                        f_photo = resolve_photo_url(f_profile.avatar_file_id)
+                    f_photo = resolve_photo_url(await _public_photo(db, f_profile))
 
                 cover_url = resolve_photo_url(proj.cover_url) if proj.cover_url else None
                 stage_val = proj.stage.value if hasattr(proj.stage, "value") else (proj.stage or "idea")
@@ -6194,7 +6224,7 @@ async def webapp_economy_rewind(
                 url = resolve_photo_url(pid)
                 if not url:
                     continue
-                is_priv = bool(idx > 0 and str(pid).strip() in priv_photos_set)
+                is_priv = bool(str(pid).strip() in priv_photos_set)
                 safe_url = DEFAULT_FALLBACK_AVATAR if is_priv else url
                 photos_meta.append({
                     "id": str(pid) if not is_priv else f"private_{idx}",

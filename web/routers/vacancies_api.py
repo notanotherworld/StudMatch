@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from database import visibility
 from database.crud import get_user, update_user_last_active
 from database.models import Admin, EmployerProfileAccess, VacancyMatch
 from database.vacancy_crud import (
@@ -1271,7 +1272,7 @@ async def get_candidate_resume_pdf(
     if not is_owner_student and not is_admin:
         if not target_user.is_active or not prof.is_visible:
             raise HTTPException(status_code=403, detail="Анкета кандидата скрыта")
-        if priv and priv.allow_employer_access is False:
+        if not await visibility.allowed(db, target_user.id, 'employers') or (priv and priv.allow_employer_access is False):
             raise HTTPException(status_code=403, detail="Кандидат запретил доступ работодателям")
         if not prof.career_is_complete and hr_employer_id is not None:
             has_rel = await db.scalar(

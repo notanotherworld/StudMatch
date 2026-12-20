@@ -40,6 +40,7 @@ from bot.keyboards.swipe import (
     vacancy_swipe_keyboard,
 )
 from bot.states.fsm import HRSwipeState, VacancyFilterState, VacancySwipeState
+from database import visibility
 from database.models import Profile, User, UserPrivacy
 from database.vacancy_crud import (
     get_active_recruiters_for_user,
@@ -1505,7 +1506,7 @@ async def cb_hr_candidate_resume(
         await callback.answer("Кандидат не найден", show_alert=True)
         return
     prof, target_user, priv = row
-    if not target_user.is_active or not prof.is_visible or (priv and priv.allow_employer_access is False):
+    if not await visibility.allowed(db, cand_id, 'employers') or not target_user.is_active or not prof.is_visible or (priv and priv.allow_employer_access is False):
         await callback.answer("Анкета скрыта настройками приватности", show_alert=True)
         return
     resume_ref = prof.career_resume_url

@@ -10,6 +10,7 @@ from sqlalchemy import select, func, or_
 from sqlalchemy.orm import selectinload
 
 from web.dependencies import get_db, get_current_employer
+from database import visibility
 from database.models import EmployerProfileAccess, Profile, User, EmployerRequest, UserPrivacy
 from database.crud import get_employer_profile_counts
 from database.vacancy_crud import (
@@ -49,6 +50,7 @@ async def employer_dashboard(
         EmployerProfileAccess.employer_id == employer.id,
         User.is_active == True,
         Profile.is_visible == True,
+        visibility.permitted('employers'),
         or_(UserPrivacy.allow_employer_access.is_(None), UserPrivacy.allow_employer_access == True),
     )
 

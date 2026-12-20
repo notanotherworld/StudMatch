@@ -156,12 +156,12 @@ async def test_profile_university_change_clear_and_unchanged():
         assert await field.input_value() == "ТТУ"
         await save.click()
         await modal.wait_for(state="hidden")
-        assert len(posts) == 2 and "university_id" not in posts[-1]
+        assert len(posts) == 1  # Неизменённая форма не отправляется.
         await edit.click()
         await page.locator("#editDatingUniversityClear").click()
         await save.click()
         await modal.wait_for(state="hidden")
-        assert len(posts) == 3 and posts[-1]["university_id"] is None
+        assert len(posts) == 2 and posts[-1]["university_id"] is None
         await edit.click()
         assert await field.input_value() == ""
 
@@ -292,7 +292,7 @@ async def test_browse_directory_before_typing_and_select_second_page():
 
 
 async def test_profile_search_on_narrow_screen():
-    async with mini_app() as (page, posts, _):
+    async with mini_app(target_gender="male") as (page, posts, _):
         await page.set_viewport_size({"width": 320, "height": 568})
         await page.locator("#btnMyEditTop").click()
         await page.locator("#editDatingUniversity").fill("тех")

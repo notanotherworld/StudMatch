@@ -25,14 +25,28 @@ from bot.keyboards.swipe import (
 )
 from database.campuses import clean_major, validate_university
 from database.crud import (
-    update_profile, update_career_profile,
+    update_profile,
     create_project, get_user_projects, get_project, update_project, delete_project,
     get_project_candidates, founder_swipe_candidate,
 )
 from database.models import User, InterestTag, ModeEnum, Project, SwipeAction
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
+from services.profile_editor import ProfileConflict, nonempty, snapshot, valid_age
+
 router = Router()
+
+
+async def _save_edit(message, state, db, user_id, **values):
+    data = await state.get_data()
+    try:
+        await update_profile(db, user_id, expected=data.get("original_fields"), **values)
+    except ProfileConflict:
+        await db.rollback()
+        await state.clear()
+        await message.answer("Анкета изменилась. Открой настройки заново и повтори правку.")
+        return False
+    return True
 
 
 async def start_profile_creation(message: Message, state: FSMContext, *, sender=None, quick=True) -> None:
@@ -63,7 +77,10 @@ async def start_career_profile_creation(event, state: FSMContext, user: User, db
         return
 
     await state.set_state(CareerProfileState.waiting_career_skills)
-    await state.update_data(selected_career_skills=[], user_id=user.id)
+    await state.update_data(selected_career_skills=[], custom_skills="", user_id=user.id,
+                            editing_career_photo_only=False,
+                            original_fields=snapshot(user.profile, "career_goal career_custom_skills "
+                                                     "career_work_format career_portfolio_url career_avatar_file_id"))
     
     await message.answer(
         "🎯 <b>Анкета «Карьера»: Шаг 1 из 5 — Навыки и стек</b>\n\n"
@@ -258,7 +275,7 @@ async def process_age_callback(callback: CallbackQuery, state: FSMContext):
         await callback.answer()
         await callback.message.answer("Напиши свой возраст числом (например: <code>19</code>):", parse_mode="HTML")
         return
-    if not val.isdecimal() or len(val) != 2 or not 18 <= int(val) <= 60:
+    if not val.isdecimal() or len(val) != 2 or not valid_age(int(val)):
         await callback.answer("Укажи возраст от 18 до 60 лет.", show_alert=True)
         return
     age = int(val)
@@ -280,7 +297,7 @@ async def process_age_callback(callback: CallbackQuery, state: FSMContext):
 @router.message(ProfileState.waiting_age)
 async def process_age_message(message: Message, state: FSMContext):
     text_val = (message.text or "").strip()
-    if not text_val.isdecimal() or len(text_val) != 2 or not 18 <= int(text_val) <= 60:
+    if not text_val.isdecimal() or len(text_val) != 2 or not valid_age(int(text_val)):
         await message.answer("Укажи возраст от 18 до 60 лет.")
         return
     age = int(text_val)
@@ -397,7 +414,8 @@ async def process_interest(callback: CallbackQuery, state: FSMContext, user: Use
         await callback.answer()
 
         if data.get("editing_from_settings"):
-            await update_profile(db, user.id, interest_ids=selected, custom_interests=custom_interests)
+            if not await _save_edit(callback.message, state, db, user.id, interest_ids=selected, custom_interests=custom_interests):
+                return
             await state.clear()
             await callback.message.answer(
                 "✅ <b>Список интересов обновлён!</b>",
@@ -449,13 +467,13 @@ async def process_custom_interest(message: Message, state: FSMContext, user: Use
     data = await state.get_data()
     selected = data.get("selected_interests", [])
 
-    await update_profile(db, user.id, custom_interests=raw_custom)
     await state.update_data(custom_interests=raw_custom)
 
     await message.answer(f"✅ Добавлен свой интерес: <b>{html.escape(raw_custom)}</b>", parse_mode="HTML")
 
     if data.get("editing_from_settings"):
-        await update_profile(db, user.id, interest_ids=selected, custom_interests=raw_custom)
+        if not await _save_edit(message, state, db, user.id, interest_ids=selected, custom_interests=raw_custom):
+            return
         await state.clear()
         await message.answer("✅ <b>Интересы обновлены!</b>", parse_mode="HTML", reply_markup=main_menu_keyboard())
     else:
@@ -518,7 +536,8 @@ async def process_target_gender(callback: CallbackQuery, state: FSMContext, user
     # Если пол и предпочтения редактируются отдельно из настроек (кнопка «👫 Пол и предпочтения»)
     if data.get("editing_gender_from_settings"):
         gender_val = data.get("gender")
-        await update_profile(db, user.id, gender=gender_val, target_gender=tg_val)
+        if not await _save_edit(callback.message, state, db, user.id, gender=gender_val, target_gender=tg_val):
+            return
         await state.clear()
 
         g_name = "👨 Парень" if gender_val == "male" else ("👩 Девушка" if gender_val == "female" else "Не указан")
@@ -568,6 +587,17 @@ async def _save_media_and_complete(
         await message.answer("Не удалось подтвердить анкету. Вернись через /start.")
         return
 
+    from database.models import UserPrivacy
+    hidden = set(await db.scalar(select(UserPrivacy.private_photos).where(UserPrivacy.user_id == user.id)) or [])
+    photos = list(photos or (prof.photos if prof and prof.photos else []))
+    if not photos and prof and prof.avatar_file_id:
+        photos = [prof.avatar_file_id]
+    primary = next((pid for pid in photos if pid and pid not in hidden), None)
+    if not primary:
+        await message.answer("Добавь открытое фото. Скрытые фото останутся закрытыми.")
+        return
+    photos.insert(0, photos.pop(photos.index(primary)))
+
     # Только явный выбор, и только вместе с сохранением анкеты в update_profile.
     # За время заполнения вуз могли отключить, а почту — подтвердить.
     chosen_id = data.get("chosen_university_id")
@@ -614,37 +644,17 @@ async def _save_media_and_complete(
         await show_my_profile(message, user, db, view_mode="dating")
         return
 
-    name = data.get("name") or (prof.name if prof else "Студент")
-    age = data.get("age") or (prof.age if prof else None)
-    year = data.get("year") or (prof.year if prof else 1)
-    major = data.get("major") or (prof.major if prof else None)
-    goal = data.get("goal") or (getattr(prof, "goal", "") if prof else "")
-    interest_ids = data.get("selected_interests") if "selected_interests" in data else (prof.interest_ids if prof else [])
-    custom_interests = data.get("custom_interests") if "custom_interests" in data else (prof.custom_interests if prof else None)
-    gender = data.get("gender") or (prof.gender if prof else None)
-    target_gender = data.get("target_gender") or (prof.target_gender if prof else None)
-    main_avatar = photos[0] if photos else (prof.avatar_file_id if prof else None)
-
     was_complete = bool(prof and prof.is_complete)
-
-    await update_profile(
-        db,
-        user.id,
-        name=name,
-        age=age,
-        year=year,
-        major=major,
-        interest_ids=interest_ids or [],
-        custom_interests=custom_interests,
-        goal=goal,
-        gender=gender,
-        target_gender=target_gender,
-        avatar_file_id=main_avatar,
-        photos=photos,
-        video_file_id=video_file_id,
-        is_complete=True,
-        is_visible=prof.is_visible if was_complete else True,
-    )
+    values = {key: data[key] for key in ("name", "age", "year", "major", "goal", "gender",
+                                        "target_gender", "custom_interests") if key in data}
+    if "selected_interests" in data:
+        values["interest_ids"] = data["selected_interests"]
+    if photos:
+        values.update(photos=photos, avatar_file_id=photos[0], video_file_id=video_file_id)
+    if not was_complete:
+        values.update(is_visible=True, is_complete=True)
+    if not await _save_edit(message, state, db, user.id, **values):
+        return
 
     await state.clear()
 
@@ -844,6 +854,9 @@ async def process_career_skill_callback(callback: CallbackQuery, state: FSMConte
         return
 
     if action == "done":
+        if not selected and not nonempty(data.get("custom_skills")):
+            await callback.answer("Выбери или напиши хотя бы один навык.", show_alert=True)
+            return
         await callback.answer()
         await state.set_state(CareerProfileState.waiting_career_goal)
         await callback.message.answer(
@@ -989,6 +1002,9 @@ async def process_career_work_format(callback: CallbackQuery, state: FSMContext,
         "skip": None,
     }
     work_format = format_map.get(fmt_val)
+    if not work_format:
+        await callback.answer("Выбери формат работы.", show_alert=True)
+        return
     await state.update_data(career_work_format=work_format)
     await state.set_state(CareerProfileState.waiting_career_photo)
     await callback.answer()
@@ -1021,12 +1037,8 @@ async def _save_career_profile_and_complete(
             if (user.profile and user.profile.career_avatar_file_id)
             else (user.profile.avatar_file_id if user.profile else None)
         )
-        await update_career_profile(
-            db,
-            user.id,
-            career_avatar_file_id=photo_id,
-            career_is_complete=True,
-        )
+        if not await _save_edit(message, state, db, user.id, career_avatar_file_id=photo_id):
+            return
         await state.clear()
         await message.answer(
             "✅ <b>Деловое фото для «🎯 Карьера» успешно обновлено!</b>\n\n"
@@ -1057,16 +1069,13 @@ async def _save_career_profile_and_complete(
         else (user.profile.avatar_file_id if user.profile else None)
     )
 
-    await update_career_profile(
-        db,
-        user.id,
-        career_goal=career_goal,
-        career_custom_skills=skills_combined,
-        career_portfolio_url=career_portfolio_url,
-        career_work_format=career_work_format,
-        career_avatar_file_id=photo_id,
-        career_is_complete=True,
-    )
+    if not all(map(nonempty, (career_goal, skills_combined, career_work_format))):
+        await message.answer("Заполни цель, навыки и формат работы в настройках карьеры.")
+        return
+    if not await _save_edit(message, state, db, user.id, career_goal=career_goal,
+                            career_custom_skills=skills_combined, career_portfolio_url=career_portfolio_url,
+                            career_work_format=career_work_format, career_avatar_file_id=photo_id):
+        return
 
     await state.clear()
 
@@ -1122,7 +1131,8 @@ async def start_project_profile_creation(callback: CallbackQuery, state: FSMCont
         return
 
     await state.set_state(ProjectProfileState.waiting_project_role)
-    await state.update_data(user_id=user.id)
+    await state.update_data(user_id=user.id, original_fields=snapshot(
+        user.profile, "project_role project_skills project_bio"))
 
     builder = InlineKeyboardBuilder()
     roles_examples = [
@@ -1202,17 +1212,14 @@ async def process_project_skills_text(message: Message, state: FSMContext):
 async def process_project_bio_text(message: Message, state: FSMContext, user: User, db: AsyncSession):
     text_val = (message.text or "").strip()
     data = await state.get_data()
-    role = data.get("project_role", "Участник команды")
-    skills = data.get("project_skills", "Не указаны")
-
-    await update_profile(
-        db,
-        user.id,
-        project_role=role,
-        project_skills=skills,
-        project_bio=text_val[:500] if text_val else None,
-        project_is_complete=True,
-    )
+    role = data.get("project_role")
+    skills = data.get("project_skills")
+    if not nonempty(role) or not (nonempty(skills) or nonempty(text_val)):
+        await message.answer("Укажи роль и навыки или описание проекта.")
+        return
+    if not await _save_edit(message, state, db, user.id, project_role=role,
+                            project_skills=skills, project_bio=text_val[:500] or None):
+        return
     await state.clear()
 
     await message.answer(

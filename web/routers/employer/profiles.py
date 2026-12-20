@@ -17,6 +17,7 @@ from sqlalchemy.orm import selectinload
 from web.dependencies import get_db, get_current_employer, check_csrf
 from web.services.vacancy_ws import vacancy_chat_manager
 from web.utils.csv_export import sanitize_csv_row
+from database import visibility
 from database.models import EmployerProfileAccess, Profile, Achievement, VerifiedStatus, User
 from database.crud import get_employer_profiles, get_employer_profile_counts, update_employer_candidate_status
 from database.vacancy_crud import get_total_unread_hr_messages_count, list_employer_vacancies
@@ -273,7 +274,7 @@ async def profile_detail(
     profile = access.profile
     user = profile.user
     # ADM-C7: Соблюдаем настройки приватности и активности студента
-    if not user.is_active or not profile.is_visible or (user.privacy and user.privacy.allow_employer_access is False):
+    if not await visibility.allowed(db, user.id, 'employers') or not user.is_active or not profile.is_visible or (user.privacy and user.privacy.allow_employer_access is False):
         return RedirectResponse("/employer/profiles")
 
     # Гарантированно отмечаем просмотр в БД
@@ -350,7 +351,7 @@ async def profile_detail_json(
     prof = access.profile
     user = prof.user
     # ADM-C7: Не раскрываем скрытые/неактивные/закрытые для HR анкеты
-    if not user.is_active or not prof.is_visible or (user.privacy and user.privacy.allow_employer_access is False):
+    if not await visibility.allowed(db, user.id, 'employers') or not user.is_active or not prof.is_visible or (user.privacy and user.privacy.allow_employer_access is False):
         return {"success": False, "error": "Profile unavailable"}
 
     hide_course = bool(user.privacy and user.privacy.hide_course)

@@ -14,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from database import visibility
 from database.crud import _today_start_msk_utc, _to_utc_aware
 from database.models import (
     Employer,
@@ -673,6 +674,7 @@ async def list_candidates_for_vacancy_feed(
     conditions = [
         User.is_active == True,
         Profile.is_visible == True,
+        visibility.permitted('employers'),
         Profile.career_is_complete == True,
         or_(UserPrivacy.allow_employer_access.is_(None), UserPrivacy.allow_employer_access == True),
         ~already_swiped,

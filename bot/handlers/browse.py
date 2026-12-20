@@ -28,6 +28,7 @@ from bot.keyboards.swipe import (
     _is_valid_http_url,
 )
 from bot.states.fsm import LetterState
+from database import visibility
 from database.crud import (
     get_next_profile, create_swipe, get_user, deduct_superlike,
     get_match_between_users, transfer_superlike_rating,
@@ -297,6 +298,15 @@ async def _build_profile_caption(
 
 import os
 from aiogram.types import FSInputFile, URLInputFile
+
+async def _visible_photos(db, owner_id, photos, viewer_id=None, mode=None):
+    from database.models import UserPrivacy
+    if db is None:
+        return []
+    hidden = set(await db.scalar(select(UserPrivacy.private_photos).where(UserPrivacy.user_id == owner_id)) or [])
+    if hidden and viewer_id and await get_match_between_users(db, viewer_id, owner_id, mode=mode):
+        return photos[:3]
+    return [pid for pid in photos if pid and pid not in hidden][:3]
 
 def _get_photo_input(photo_id: Optional[str]):
     """Возвращает InputFile (FSInputFile, URLInputFile или file_id) для Telegram."""
@@ -581,25 +591,9 @@ async def send_next_card(
         photos = list(profile.photos) if profile.photos else ([profile.avatar_file_id] if profile.avatar_file_id else [])
         video_id = profile.video_file_id
 
-    # Ограничиваем до 3 фото
-    photos = photos[:3]
-
-    # Если фото нет и нет видео — используем брендовую 3D-заглушку
+    photos = await _visible_photos(db, profile.user_id, photos, user.id, user.mode)
     if not photos and not video_id:
         photos = [DEFAULT_FALLBACK_AVATAR_PATH]
-
-    # Скрытие приватных фото до взаимного мэтча
-    from database.crud import get_or_create_user_privacy
-    cand_privacy = getattr(cand_user, "__dict__", {}).get("privacy")
-    if cand_privacy is None:
-        cand_privacy = await get_or_create_user_privacy(db, profile.user_id)
-    priv_photos = set(cand_privacy.private_photos or [])
-    if priv_photos and len(photos) > 1:
-        has_match = bool(await get_match_between_users(db, user.id, profile.user_id, mode=user.mode))
-        if not has_match:
-            main_photo = photos[0]
-            other_photos = [p for p in photos[1:] if p not in priv_photos]
-            photos = [main_photo] + other_photos
 
     # Если медиа больше одного — отправляем медиагруппу (альбом)
     total_media_count = len(photos) + (1 if video_id else 0)
@@ -782,7 +776,9 @@ async def open_user_profile(callback: CallbackQuery, user: User, db: AsyncSessio
     try:
         target_id = int(callback.data.split(":")[2])
         target = await get_user(db, target_id)
-        if not target or not target.is_active or not target.profile or not target.profile.is_visible:
+        if not target or not target.is_active or not target.profile or not target.profile.is_visible or (
+            target_id != user.id and not await visibility.allowed(db, target_id, user.mode)
+            and not await get_match_between_users(db, user.id, target_id)):
             await callback.answer("Анкета пользователя не найдена или скрыта.", show_alert=True)
             answered = True
             return
@@ -802,7 +798,8 @@ async def open_user_profile(callback: CallbackQuery, user: User, db: AsyncSessio
         reply_kb = swipe_card_keyboard(target.id, superlikes_count=user.superlike_balance)
         media_caption = _safe_media_caption(caption)
 
-        photo_input = _get_photo_input(target.profile.avatar_file_id)
+        public = await _visible_photos(db, target.id, target.profile.photos or [target.profile.avatar_file_id])
+        photo_input = _get_photo_input(public[0]) if public else None
         if photo_input:
             try:
                 await callback.bot.send_photo(
@@ -1074,7 +1071,7 @@ async def view_match_profile(callback: CallbackQuery, user: User, db: AsyncSessi
                 photos = list(partner.profile.photos) if partner.profile.photos else ([partner.profile.avatar_file_id] if partner.profile.avatar_file_id else [])
         else:
             photos = list(partner.profile.photos) if partner.profile.photos else ([partner.profile.avatar_file_id] if partner.profile.avatar_file_id else [])
-        photos = photos[:3]
+        photos = await _visible_photos(db, partner.id, photos)
         if not photos:
             photos = [DEFAULT_FALLBACK_AVATAR_PATH]
 
@@ -1297,7 +1294,7 @@ async def show_incoming_likes_entry(event: Message | CallbackQuery, user: User, 
             photos = list(cand_profile.photos) if cand_profile.photos else ([cand_profile.avatar_file_id] if cand_profile.avatar_file_id else [])
     else:
         photos = list(cand_profile.photos) if cand_profile.photos else ([cand_profile.avatar_file_id] if cand_profile.avatar_file_id else [])
-    photos = photos[:3]
+    photos = await _visible_photos(db, candidate.id, photos)
     if not photos:
         photos = [DEFAULT_FALLBACK_AVATAR_PATH]
 
@@ -1423,19 +1420,7 @@ async def send_like_notification(
         photos = list(profile.photos) if profile.photos else ([profile.avatar_file_id] if profile.avatar_file_id else [])
         video_id = profile.video_file_id
 
-    photos = photos[:3]
-    # Скрываем приватные дополнительные фото до взаимного мэтча (BOT-H11)
-    if db and len(photos) > 1:
-        try:
-            from database.crud import get_or_create_user_privacy
-            sender_privacy = await get_or_create_user_privacy(db, from_user.id)
-            priv_photos = set(sender_privacy.private_photos or [])
-            if priv_photos:
-                has_match = bool(await get_match_between_users(db, target_user_id, from_user.id, mode=mode))
-                if not has_match:
-                    photos = [photos[0]] + [p for p in photos[1:] if p not in priv_photos]
-        except Exception:
-            pass
+    photos = await _visible_photos(db, profile.user_id, photos, target_user_id, mode)
 
     if not photos and not video_id:
         photos = [DEFAULT_FALLBACK_AVATAR_PATH]
@@ -1539,6 +1524,9 @@ async def process_incoming_like(callback: CallbackQuery, user: User, db: AsyncSe
         await callback.message.answer("Анкета больше не найдена.")
         return
 
+    if not await visibility.allowed(db, target_id, like_mode):
+        await callback.message.answer("Анкета скрыта.")
+        return
     is_match = await create_swipe(db, from_id=user.id, to_id=target_id, action=SwipeAction.like, mode=like_mode)
 
     try:
@@ -1655,7 +1643,9 @@ async def prompt_letter(callback: CallbackQuery, state: FSMContext, user: User, 
         return
 
     target = await get_user(db, target_id)
-    if not target or not target.is_active or not target.profile or not target.profile.is_visible:
+    if not target or not target.is_active or not target.profile or not target.profile.is_visible or (
+            target_id != user.id and not await visibility.allowed(db, target_id, user.mode)
+            and not await get_match_between_users(db, user.id, target_id)):
         await callback.answer("Пользователь не найден.", show_alert=True)
         return
 
@@ -1734,6 +1724,9 @@ async def swipe_callback(callback: CallbackQuery, user: User, db: AsyncSession):
 
 
 async def _save_and_advance(callback, user, db, action_str, target_id):
+    if not await visibility.allowed(db, target_id, user.mode):
+        await callback.message.answer("Анкета скрыта. Обновите ленту.")
+        return
     # Проверяем существующий свайп ДО списания суперлайка и трекинга дейликов (BOT-H13)
     existing_swipe = await db.scalar(
         select(Swipe)
@@ -2158,6 +2151,9 @@ async def send_letter(message: Message, state: FSMContext, user: User, db: Async
         await message.answer("Ошибка отправки письма.")
         return
 
+    if not await visibility.allowed(db, target_id, user.mode) and not await get_match_between_users(db, user.id, target_id):
+        await message.answer("Анкета скрыта.")
+        return
     raw_msg = message.text or message.caption or ""
     text = raw_msg.strip()[:500]
     if not text:

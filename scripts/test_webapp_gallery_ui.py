@@ -48,7 +48,7 @@ async def test_profile_photos_recover_after_partial_load():
         if path in {"/api/webapp/auth", "/api/webapp/profile"}:
             return await req.fulfill(json={"status": "ok", "user": user, "token": "offline"})
         if path == "/api/webapp/privacy":
-            return await req.fulfill(json={"status": "ok", "privacy": {}, "photos": photos})
+            return await req.fulfill(json={"status": "ok", "privacy": dict(online_visibility='all', message_permission='matches', hide_age=False, hide_course=False, hide_email=True, allow_employer_access=False), "photos": photos})
         if path.startswith("/api/"):
             return await req.fulfill(json={"status": "ok", "profiles": [], "stories": [], "items": []})
         return await req.fulfill(status=204)

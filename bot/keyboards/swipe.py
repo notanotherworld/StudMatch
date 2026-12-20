@@ -272,7 +272,7 @@ def career_work_format_keyboard() -> InlineKeyboardMarkup:
     builder.button(text="🏢 Офис (Office)", callback_data="wformat:office")
     builder.button(text="⚖️ Гибрид (Hybrid)", callback_data="wformat:hybrid")
     builder.button(text="⏱ Гибкий график / Part-time", callback_data="wformat:part_time")
-    builder.button(text="❌ Пропустить", callback_data="wformat:skip")
+    builder.button(text="❌ Отмена", callback_data="profile:cancel")
     builder.adjust(2, 2, 1)
     return builder.as_markup()
 
@@ -365,6 +365,7 @@ def my_profile_keyboard(user: User, current_view: str = "current") -> InlineKeyb
     prem_label = "💎 Премиум активен (Продлить)" if is_prem else "💎 Получить Премиум"
     builder.button(text=prem_label, callback_data="settings:buy")
     # 8. Настройки приватности
+    builder.button(text="👁 Видимость и пауза", callback_data="visibility:open")
     builder.button(text="🔒 Настройки приватности", callback_data="settings:privacy")
     # 9. Пригласить друзей
     builder.button(text="🪢 Пригласить друзей (+3 ⭐️)", callback_data="settings:ref_link")
@@ -404,6 +405,7 @@ def settings_keyboard(current_mode: str, is_visible: bool = True, email_verified
 
     vis_label = "🔒 Скрыть из поиска" if is_visible else "👁 Показать в поиске"
     builder.button(text=vis_label, callback_data="settings:toggle_visibility")
+    builder.button(text="👁 Видимость и пауза", callback_data="visibility:open")
     builder.button(text="🔒 Настройки приватности", callback_data="settings:privacy")
     builder.button(text="🎯 Фильтры поиска", callback_data="settings:filters")
     builder.button(text="🏷 Изменить интересы", callback_data="settings:edit_interests")
@@ -471,21 +473,22 @@ def privacy_settings_keyboard(privacy: Any = None) -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
+def photo_callback(index, photo_id, private):
+    from hashlib import sha256
+    key = sha256(str(photo_id).encode()).hexdigest()[:20]
+    return f"privacy:toggle_photo:{index}:{int(private)}:{key}"
+
+
 def photo_privacy_keyboard(photos: List[str], private_photos: List[str]) -> InlineKeyboardMarkup:
-    """
-    Клавиатура управления приватностью фотографий.
-    Главное фото (индекс 0) всегда открыто.
-    Для дополнительных фото (индексы 1+) переключатель: «Видно всем» / «🔒 Только мэтчам».
-    """
     builder = InlineKeyboardBuilder()
-
-    builder.button(text="⭐ Фото 1 (Главное): 👁 Всегда видно", callback_data="privacy:photo_main_info")
-
-    for i in range(1, len(photos)):
-        photo_id = photos[i]
-        is_priv = photo_id in (private_photos or [])
-        status = "🔒 Только мэтчам" if is_priv else "👁 Всем"
-        builder.button(text=f"Фото {i + 1}: {status}", callback_data=f"privacy:toggle_photo:{i}")
+    main = next((pid for pid in photos if pid not in private_photos), None)
+    for i, photo_id in enumerate(photos):
+        if photo_id == main:
+            builder.button(text=f"⭐ Фото {i + 1} (Главное): 👁 Всегда видно", callback_data="privacy:photo_main_info")
+            continue
+        is_priv = photo_id in private_photos
+        status = "🔒 Только мэтчам · Открыть всем" if is_priv else "👁 Всем · Скрыть"
+        builder.button(text=f"Фото {i + 1}: {status}", callback_data=photo_callback(i, photo_id, is_priv))
 
     builder.button(text="🔙 Назад в приватность", callback_data="settings:privacy")
     builder.adjust(1)
@@ -900,6 +903,5 @@ def vacancy_match_keyboard(
     builder.button(text="➡️ Смотреть дальше", callback_data=next_cb)
     builder.adjust(1)
     return builder.as_markup()
-
 
 

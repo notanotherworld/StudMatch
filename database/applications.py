@@ -1,6 +1,7 @@
 """Project applications shared by Telegram and Mini App. Serialize writes per project."""
 from datetime import datetime, timezone
 from sqlalchemy import select, or_, func, update
+from database import visibility
 from .models import (Project, ProjectApplication as App, ProjectApplicationHistory,
                      User, Profile, Match, ModeEnum, Swipe, SwipeAction)
 from .project_availability import moscow_today
@@ -164,6 +165,8 @@ async def transition(db, actor_id, application_id, status):
         _record(db, a, None, 'expired', now)
         await db.commit()
         raise ApplicationError('Набор завершён')
+    if status == 'invited' and not await visibility.allowed(db, a.candidate_id, 'projects'):
+        raise ApplicationError('Кандидат не принимает приглашения')
     if status in ('accepted', 'invited', 'joined'):
         await _capacity(db, p, a.role, a.id)
     if status in ('accepted', 'rejected', 'invited'):

@@ -141,7 +141,7 @@ async def test_consent_manual_name_age_and_cancel(signup):
 async def test_editing_profile_keeps_full_form(signup):
     from bot.handlers.settings import edit_profile_prompt
     msg, cb, state, user, db = signup
-    await edit_profile_prompt(cb, state)
+    await edit_profile_prompt(cb, state, user)
     assert not (await state.get_data()).get("quick_signup")
     msg.text = "Физика"
     await profile.process_major(msg, state, db)

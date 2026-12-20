@@ -39,11 +39,12 @@ def get_challenge_keyboard():
 
 async def run_weekly_rank_notifications(bot: Bot) -> dict:
     """Неделя A: Рассылка Топ-12 (Яндекс)."""
+    from database.visibility import permitted
     async with AsyncSessionLocal() as db:
         result = await db.execute(
             select(Profile)
             .options(selectinload(Profile.user))
-            .where(Profile.is_complete == True, Profile.is_visible == True)
+            .where(Profile.is_complete == True, Profile.is_visible == True, permitted('dating', Profile.user_id))
             .order_by(Profile.rating_score.desc())
         )
         profiles = list(result.scalars().all())

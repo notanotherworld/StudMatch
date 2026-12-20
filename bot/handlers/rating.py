@@ -12,6 +12,7 @@ from sqlalchemy import select
 from bot.states.fsm import AchievementState
 from bot.keyboards.swipe import achievement_type_keyboard
 from bot.utils.minio_client import upload_document
+from database import visibility
 from database.models import User, Achievement, AchievementType
 from database.crud import ACHIEVEMENT_SCORES, ACHIEVEMENT_LABELS, set_user_mode
 from database.models import User, Achievement, AchievementType, Profile
@@ -38,6 +39,7 @@ async def _send_hall_of_fame(target_message: Message, user: User, db: AsyncSessi
             .where(
                 Profile.is_complete == True,
                 Profile.is_visible == True,
+                visibility.permitted('dating'),
                 User.is_active == True,
             )
             .order_by(Profile.rating_score.desc().nullslast())

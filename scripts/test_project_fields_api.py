@@ -48,7 +48,7 @@ async def test_contract(monkeypatch):
     create = AsyncMock(return_value=SimpleNamespace(id='p'))
     monkeypatch.setattr(api, 'create_project', create)
     profile = SimpleNamespace(project_bio=None)
-    monkeypatch.setattr(api, 'get_or_create_profile', AsyncMock(return_value=profile))
+    monkeypatch.setattr(api, 'locked_profile', AsyncMock(return_value=profile))
     async with AsyncClient(transport=ASGITransport(app=app),base_url='https://test') as client:
         directory = await client.get('/api/webapp/projects/directory')
         assert directory.status_code == 200 and 'JavaScript' in directory.json()['skills']

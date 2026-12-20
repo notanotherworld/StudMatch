@@ -1325,6 +1325,7 @@
           <div class="filter-group">
             <label class="filter-label"><img class="sm-icon sm-symbol" src="/static/webapp/icons/company.svg" alt="" /> Предпочтительный формат работы:</label>
             <select id="careerInputFormat" class="filter-select">
+              <option value="">Не указан</option>
               <option value="Удалённо" data-symbol="online">Удалённо</option>
               <option value="Гибрид" data-symbol="idle">Гибридный формат</option>
               <option value="Офис" data-symbol="company">Только офис</option>
@@ -1408,7 +1409,7 @@
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
             <div class="filter-group">
               <label class="filter-label" for="editDatingAge"><img class="sm-icon sm-symbol" src="/static/webapp/icons/birthday.svg" alt="" /> Возраст:</label>
-              <input type="number" id="editDatingAge" class="filter-input" min="16" max="35" placeholder="18" />
+              <input type="number" id="editDatingAge" class="filter-input" min="18" max="60" placeholder="18" />
             </div>
             <div class="filter-group">
               <label class="filter-label" for="editDatingYear"><img class="sm-icon" src="/static/webapp/icons/course.svg" alt="" /> Курс (1–6):</label>
@@ -1482,6 +1483,7 @@
           <div class="filter-group">
             <label class="filter-label" for="editCareerFormat"><img class="sm-icon sm-symbol" src="/static/webapp/icons/company.svg" alt="" /> Предпочтительный формат работы:</label>
             <select id="editCareerFormat" class="filter-select">
+              <option value="">Не указан</option>
               <option value="Удалённо" data-symbol="online">Удалённо</option>
               <option value="Гибрид" data-symbol="idle">Гибридный формат</option>
               <option value="Офис" data-symbol="company">Только офис</option>
@@ -2631,6 +2633,21 @@
     </div>
   </div>
 
+  <div class="bottom-sheet-overlay" id="visibilityModal" role="dialog" aria-label="Видимость и пауза">
+    <div class="bottom-sheet-content privacy-sheet-content">
+      <div class="sheet-top-header">
+        <strong>Видимость и пауза</strong>
+        <button id="visibilityClose" class="sheet-close-circle-btn" aria-label="Закрыть">✕</button>
+      </div>
+      <div class="sheet-body privacy-sheet-body" style="padding:16px 18px 32px">
+        <p class="privacy-section-hint">Пауза скрывает анкету и отключает новые приглашения. Выбор, мэтчи, чаты и команды сохранятся.</p>
+        <p id="visibilityStatus" role="status"></p>
+        <div id="visibilityActions" style="display:grid;gap:8px"></div>
+        <p class="privacy-section-hint">Общее скрытие анкеты и отдельные согласия на приглашения и доступ HR остаются в силе.</p>
+      </div>
+    </div>
+  </div>
+
   <!-- Privacy Settings Bottom Sheet Modal -->
   <div class="bottom-sheet-overlay" id="privacyModal">
     <div class="bottom-sheet-content privacy-sheet-content">
@@ -2649,6 +2666,8 @@
           <p class="privacy-subtitle">Управляйте тем, как выглядит ваша анкета для других студентов и работодателей</p>
         </div>
 
+        <p id="privacyNotice" role="status" aria-live="polite"></p>
+        <button id="privacyRetry" type="button" class="btn-secondary" hidden>Повторить загрузку</button>
         <!-- 1. Кто видит мой статус онлайн -->
         <div class="privacy-section">
           <div class="privacy-section-header">

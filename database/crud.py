@@ -28,6 +28,7 @@ def _to_utc_aware(dt: Optional[datetime]) -> Optional[datetime]:
         return dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
 
+from database import visibility
 from database.campuses import education_filters
 from database.project_availability import STOPPED_RECRUITMENT, moscow_today
 from database.models import (
@@ -274,23 +275,38 @@ async def update_user_privacy(db: AsyncSession, user_id: int, **fields) -> UserP
     return privacy
 
 
-async def toggle_photo_privacy(db: AsyncSession, user_id: int, photo_id: str) -> Tuple[UserPrivacy, bool]:
-    """
-    Переключить видимость дополнительного фото:
-    Если было в private_photos — удаляет (становится открытым всем).
-    Если не было — добавляет (становится доступно только взаимным мэтчам).
-    Возвращает (privacy, is_now_private).
-    """
-    privacy = await get_or_create_user_privacy(db, user_id)
-    current = _normalize_private_photos(privacy.private_photos)
-    clean_id = str(photo_id).strip()
-    if clean_id in current:
-        current.remove(clean_id)
-        is_now_private = False
+async def toggle_photo_privacy(db: AsyncSession, user_id: int, photo_id: str, *,
+                               expected_private: Optional[bool] = None, index=None) -> Tuple[UserPrivacy, bool]:
+    profile = await db.scalar(select(Profile).where(Profile.user_id == user_id)
+                              .with_for_update().execution_options(populate_existing=True))
+    photos = list(profile.photos or [profile.avatar_file_id]) if profile else []
+    privacy = await db.scalar(select(UserPrivacy).where(UserPrivacy.user_id == user_id)
+                              .with_for_update().execution_options(populate_existing=True))
+    saved = _normalize_private_photos(privacy.private_photos) if privacy else []
+    # Старый внутренний CRUD допускает настройку до создания профиля.
+    # Оба клиента всегда передают ожидаемое состояние и проверяют принадлежность.
+    if profile or expected_private is not None:
+        if photo_id not in photos or (index is not None and photos.index(photo_id) != index):
+            raise ValueError("Галерея изменилась. Открой её заново.")
+        saved = [pid for pid in saved if pid in photos]
+        if photo_id == next((pid for pid in photos if pid not in saved), None):
+            raise ValueError("Главное фото всегда остаётся открытым")
+    current = list(dict.fromkeys(saved))
+    if expected_private is not None and (photo_id in current) != expected_private:
+        raise ValueError("Галерея изменилась. Открой её заново.")
+    if not privacy:
+        privacy = UserPrivacy(user_id=user_id)
+        db.add(privacy)
+    is_now_private = photo_id not in current
+    if is_now_private:
+        current.append(photo_id)
     else:
-        current.append(clean_id)
-        is_now_private = True
-
+        current.remove(photo_id)
+    if photos:
+        primary = next(pid for pid in photos if pid not in current)
+        photos.insert(0, photos.pop(photos.index(primary)))
+        profile.photos = photos
+        profile.avatar_file_id = primary
     privacy.private_photos = current
     privacy.updated_at = datetime.now(timezone.utc)
     await db.commit()
@@ -411,20 +427,23 @@ async def get_or_create_profile(db: AsyncSession, user_id: int) -> Profile:
     return profile
 
 
-async def update_profile(db: AsyncSession, user_id: int, **kwargs) -> Profile:
-    result = await db.execute(select(Profile).where(Profile.user_id == user_id))
-    profile = result.scalar_one_or_none()
-    if not profile:
-        profile = Profile(user_id=user_id, **kwargs)
-        db.add(profile)
-        await db.commit()
-        await db.refresh(profile)
-        return profile
+async def update_profile(db: AsyncSession, user_id: int, *, expected=None, **kwargs) -> Profile:
+    from services.profile_editor import locked_profile, refresh_readiness, valid_age
 
+    if "age" in kwargs and not valid_age(kwargs["age"]):
+        raise ValueError("Возраст должен быть от 18 до 60 лет")
+    profile = await locked_profile(db, user_id)
+    if expected is not None:
+        from services.profile_editor import ProfileConflict, matches_original
+        kwargs = {key: value for key, value in kwargs.items()
+                  if key not in expected or value != expected[key]}
+        if not matches_original(profile, {key: expected[key] for key in kwargs if key in expected}):
+            raise ProfileConflict
     for key, value in kwargs.items():
         if hasattr(profile, key):
             setattr(profile, key, value)
 
+    refresh_readiness(profile, kwargs)
     await db.commit()
     await db.refresh(profile)
     return profile
@@ -475,6 +494,7 @@ async def get_top_profiles(
         .where(
             and_(
                 Profile.is_visible == True,
+                visibility.permitted(mode),
                 is_complete_cond,
                 User.is_active == True,
                 ~Profile.user_id.in_(swiped_ids),
@@ -708,6 +728,7 @@ async def _select_profiles(db, viewer_id, mode, exclude_ids, *, prepared=None, s
     # Базовые условия выборки (исключаем анкеты-пустышки без фото, без имени или с дефолтным "Студент")
     base_conditions = [
         Profile.is_visible == True,
+        visibility.permitted(current_mode),
         is_complete_cond,
         User.is_active == True,
         Profile.user_id != viewer_id,
@@ -786,16 +807,7 @@ async def _select_profiles(db, viewer_id, mode, exclude_ids, *, prepared=None, s
 async def update_career_profile(
     db: AsyncSession, user_id: int, **kwargs
 ) -> Optional[Profile]:
-    """Обновить профессиональную анкету (Карьера)."""
-    profile = await get_profile(db, user_id)
-    if not profile:
-        profile = await get_or_create_profile(db, user_id)
-    for key, value in kwargs.items():
-        if hasattr(profile, key):
-            setattr(profile, key, value)
-    await db.commit()
-    await db.refresh(profile)
-    return profile
+    return await update_profile(db, user_id, **kwargs)
 
 
 # ─────────────────────────────────────────────────────────────
@@ -1802,6 +1814,7 @@ async def get_incoming_likes(
         Swipe.action.in_([SwipeAction.like, SwipeAction.superlike]),
         User.is_active == True,
         Profile.is_visible == True,
+        visibility.permitted('incoming'),
         ~Swipe.from_user_id.in_(swiped_subq),
     ]
     if mode:
@@ -1844,6 +1857,7 @@ async def get_incoming_likes_count(
         Swipe.action.in_([SwipeAction.like, SwipeAction.superlike]),
         User.is_active == True,
         Profile.is_visible == True,
+        visibility.permitted('incoming'),
         ~Swipe.from_user_id.in_(swiped_subq),
     ]
     if mode:
@@ -1903,6 +1917,7 @@ async def get_employer_profiles(
             EmployerProfileAccess.employer_id == employer_id,
             User.is_active == True,
             Profile.is_visible == True,
+            visibility.permitted('employers'),
             or_(UserPrivacy.allow_employer_access.is_(None), UserPrivacy.allow_employer_access == True),
         )
     )
@@ -1935,6 +1950,7 @@ async def get_employer_profile_counts(
         EmployerProfileAccess.employer_id == employer_id,
         User.is_active == True,
         Profile.is_visible == True,
+        visibility.permitted('employers'),
         or_(UserPrivacy.allow_employer_access.is_(None), UserPrivacy.allow_employer_access == True),
     ]
     if vacancy_id is not None:
@@ -3862,6 +3878,10 @@ async def rewind_last_swipe(
         return RewindResult(False, "ℹ️ Нет предыдущих свайпов для отмены.", None)
 
     reverted_target_id = last_swipe.to_user_id
+    if reverted_target_id and not last_swipe.to_project_id:
+        visible = await db.scalar(select(Profile.is_visible).where(Profile.user_id == reverted_target_id))
+        if not visible or not await visibility.allowed(db, reverted_target_id, last_swipe.mode or mode or 'dating'):
+            return RewindResult(False, 'Анкета недоступна. Шпора не списана.', None)
     if last_swipe.to_project_id and (last_swipe.action != SwipeAction.skip or await db.scalar(
             select(Project.user_id).where(Project.id == last_swipe.to_project_id)) == user_id):
         return RewindResult(False, 'Управляйте заявками в разделе «Мои отклики».', None)
@@ -4545,5 +4565,4 @@ async def spin_fortune_wheel(
     }
 
     return True, f"🎉 Вы выиграли: {chosen_sector['title']}!", result_data
-
 
