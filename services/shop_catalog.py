@@ -1,5 +1,9 @@
 """Credit catalog. Overrides are per package; the caller owns the transaction."""
+
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+
+MSK = timezone(timedelta(hours=3))
 import json
 import logging
 import re
@@ -114,17 +118,67 @@ _PREFIX = "shop.package."
 _CODES = frozenset(p["code"] for p in CREDIT_PACKAGES)
 
 
-def _validate_package(code, *, title, price, credits, bonus, is_active):
+BUNDLES = {
+    "likes": ("3 суперлайка", [["superlike", 3]]),
+    "care": ("3 отката и защита серии", [["rewind", 3], ["freeze", 1]]),
+}
+
+
+def _validate_package(
+    code,
+    *,
+    title,
+    price,
+    credits,
+    bonus,
+    is_active,
+    sale_price=None,
+    sale_start=None,
+    sale_end=None,
+    bundle="",
+):
     if code not in _CODES:
         raise ValueError("Неизвестный пакет")
-    if not isinstance(title, str) or not 1 <= len(title.strip()) <= 100 or not title.isprintable():
+    if (
+        not isinstance(title, str)
+        or not 1 <= len(title.strip()) <= 100
+        or not title.isprintable()
+    ):
         raise ValueError("Укажите название пакета (до 100 символов)")
     for value, minimum in ((price, 1), (credits, 1), (bonus, 0)):
         if type(value) is not int or not minimum <= value <= 1_000_000:
             raise ValueError("Проверьте цену, зачёты и бонус пакета")
     if type(is_active) is not bool:
         raise ValueError("Неверный статус пакета")
-    return dict(title=title.strip(), price=price, credits=credits, bonus=bonus, is_active=is_active)
+    values = dict(
+        title=title.strip(),
+        price=price,
+        credits=credits,
+        bonus=bonus,
+        is_active=is_active,
+    )
+    if bundle:
+        if code == "starter_pack_99" or bundle not in BUNDLES:
+            raise ValueError("Недоступный набор")
+        values["bundle"] = bundle
+    if sale_price is not None or sale_start or sale_end:
+
+        def local(value):
+            dt = datetime.fromisoformat(value)
+            return dt.astimezone(MSK) if dt.tzinfo else dt.replace(tzinfo=MSK)
+
+        try:
+            start, end = local(sale_start), local(sale_end)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("Укажите начало и конец акции по Москве") from None
+        if type(sale_price) is not int or not 0 < sale_price < price or end <= start:
+            raise ValueError("Проверьте период акции и цену ниже обычной")
+        values.update(
+            sale_price=sale_price,
+            sale_start=start.isoformat(),
+            sale_end=end.isoformat(),
+        )
+    return values
 
 
 async def save_package(db: AsyncSession, code: str, **fields) -> dict:
@@ -141,9 +195,14 @@ async def save_package(db: AsyncSession, code: str, **fields) -> dict:
 
 async def packages(db: AsyncSession, include_inactive: bool = False) -> list[dict]:
     keys = [_PREFIX + code for code in _CODES]
-    result = await db.execute(select(SystemSetting.key, SystemSetting.value).where(SystemSetting.key.in_(keys)))
+    result = await db.execute(
+        select(SystemSetting.key, SystemSetting.value).where(
+            SystemSetting.key.in_(keys)
+        )
+    )
     overrides = dict(result.all())
     rows = []
+    now = datetime.now(MSK)
     for default in CREDIT_PACKAGES:
         p = deepcopy(default)
         p["is_active"] = True
@@ -169,13 +228,31 @@ async def packages(db: AsyncSession, include_inactive: bool = False) -> list[dic
                 if p["bonus"]:
                     p["short_desc"] += f" ({p['credits']} + {p['bonus']} бонус)"
                     p["perks"].append(f"Бонус +{p['bonus']} 🎓")
+        if p.get("sale_price"):
+            p["regular_price"] = p["price"]
+            p["on_sale"] = False
+            start, end = (
+                datetime.fromisoformat(p["sale_start"]),
+                datetime.fromisoformat(p["sale_end"]),
+            )
+            if start <= now < end:
+                p.update(price=p["sale_price"], on_sale=True, change_at=end.isoformat())
+            elif now < start:
+                p["change_at"] = start.isoformat()
+        if p.get("bundle"):
+            p["bundle_title"], p["rewards"] = deepcopy(BUNDLES[p["bundle"]])
+            p["short_desc"] = f"{total} зачётов + {p['bundle_title']}"
         rows.append(p)
     return rows
 
 
 _REWARD_CATEGORY = {
-    "superlike": "consumable", "rewind": "consumable", "boost": "consumable",
-    "freeze": "insurance", "premium": "subscription", "frame": "cosmetic",
+    "superlike": "consumable",
+    "rewind": "consumable",
+    "boost": "consumable",
+    "freeze": "insurance",
+    "premium": "subscription",
+    "frame": "cosmetic",
 }
 
 
@@ -187,20 +264,35 @@ def _optional_number(value):
     return int(value)
 
 
-def item_fields(code, title, description, category, price_credits, price_rub, icon,
-                bonus_type, bonus_value, duration_days, sort_order):
+def item_fields(
+    code,
+    title,
+    description,
+    category,
+    price_credits,
+    price_rub,
+    icon,
+    bonus_type,
+    bonus_value,
+    duration_days,
+    sort_order,
+):
     """Normalize admin input before touching the ORM object, including reactivation."""
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,39}", code) or code in _CODES:
-        raise ValueError("Укажите незанятый код товара (до 40 символов: a-z, 0-9, _ и -)")
+        raise ValueError(
+            "Укажите незанятый код товара (до 40 символов: a-z, 0-9, _ и -)"
+        )
     if not title.strip() or len(title.strip()) > 100 or len(icon.strip()) > 20:
         raise ValueError("Проверьте название и иконку товара")
     if not bonus_type or _REWARD_CATEGORY.get(bonus_type) != category:
         raise ValueError("Выберите поддерживаемый бонус и соответствующую категорию")
     rub = _optional_number(price_rub)
     days = _optional_number(duration_days)
-    if not 1 <= price_credits <= 1_000_000 or (rub is not None and not 1 <= rub <= 1_000_000):
+    if not 1 <= price_credits <= 1_000_000 or (
+        rub is not None and not 1 <= rub <= 1_000_000
+    ):
         raise ValueError("Цена должна быть от 1 до 1 000 000")
-    if not 1 <= bonus_value <= 1_000_000 or not -2**31 <= sort_order < 2**31:
+    if not 1 <= bonus_value <= 1_000_000 or not -(2**31) <= sort_order < 2**31:
         raise ValueError("Проверьте количество бонусов и порядок сортировки")
     if days is not None and not 1 <= days <= 3650:
         raise ValueError("Срок должен быть от 1 до 3650 дней")
@@ -210,10 +302,21 @@ def item_fields(code, title, description, category, price_credits, price_rub, ic
         days = days or 30
     elif bonus_type == "premium":
         if bonus_value > 3650 or days not in (None, bonus_value):
-            raise ValueError("Для премиума укажите одинаковое число дней в обоих полях (до 3650)")
+            raise ValueError(
+                "Для премиума укажите одинаковое число дней в обоих полях (до 3650)"
+            )
         days = bonus_value
     elif days is not None:
         raise ValueError("Срок в днях применяется только к рамкам и премиуму")
-    return dict(title=title.strip(), description=description.strip() if description else None,
-                category=category, price_credits=price_credits, price_rub=rub, icon=icon.strip() or "🛍",
-                bonus_type=bonus_type, bonus_value=bonus_value, duration_days=days, sort_order=sort_order)
+    return dict(
+        title=title.strip(),
+        description=description.strip() if description else None,
+        category=category,
+        price_credits=price_credits,
+        price_rub=rub,
+        icon=icon.strip() or "🛍",
+        bonus_type=bonus_type,
+        bonus_value=bonus_value,
+        duration_days=days,
+        sort_order=sort_order,
+    )

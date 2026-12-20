@@ -5264,6 +5264,7 @@ class EquipFrameRequest(BaseModel):
 
 
 class CreatePackPaymentRequest(ShopQuote):
+    expected_bundle: str = Field("", max_length=12)
     expected_credits: StrictInt | None = Field(None, gt=0)
     pack_code: str = Field(..., max_length=64)
 
@@ -5447,6 +5448,8 @@ async def webapp_economy_overview(
             "bonus": p["bonus"],
             "total_credits": p["credits"] + p["bonus"],
             "price": p["price"],
+            "bundle": p.get("bundle", ""), "bundle_title": p.get("bundle_title", ""),
+            "regular_price": p.get("regular_price", p["price"]), "on_sale": p.get("on_sale", False), "change_at": p.get("change_at"),
             "icon": p.get("icon", "🎓"),
             "badge": p.get("badge"),
             "short_desc": p.get("short_desc", ""),
@@ -5458,6 +5461,7 @@ async def webapp_economy_overview(
 
     from database.crud import get_fortune_wheel_status
     wheel_status = await get_fortune_wheel_status(db, user.id)
+    from database.project_boost import PLANS
 
     return {
         "status": "success",
@@ -5465,6 +5469,8 @@ async def webapp_economy_overview(
         "is_premium": is_premium,
         "server_time": now.isoformat(),
         "next_quest_reset_at": reset.astimezone(timezone.utc).isoformat(),
+        "premium_expires": _to_utc_aware(user.premium_until).isoformat() if is_premium and user.premium_until else None,
+        "project_rates": {k: list(PLANS[k]) for k in ('three','plus','bonus')},
         "quest_multiplier": quest_multiplier,
         "credits_balance": user.credits_balance or 0,
         "superlike_balance": user.superlike_balance or 0,
@@ -5624,6 +5630,13 @@ async def webapp_claim_permanent_quest(
     }
 
 
+@router.get('/api/webapp/economy/wallet')
+async def shop_wallet(mode: str = Query('credits', pattern='^(payments|credits)$'), offset: int = Query(0, ge=0),
+                      student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from services.shop_wallet import history
+    return await history(db, student, mode, offset)
+
+
 @router.get("/api/webapp/economy/shop/catalog")
 async def webapp_shop_catalog(
     student: User = Depends(get_current_student),
@@ -5645,6 +5658,7 @@ async def webapp_shop_catalog(
             "price_rub": it.price_rub,
             "icon": it.icon,
             "bonus_type": it.bonus_type,
+            "bonus_value": it.bonus_value,
             "duration_days": it.duration_days,
             "can_afford": (student.credits_balance or 0) >= it.price_credits,
         })
@@ -5730,7 +5744,7 @@ async def webapp_create_pack_payment(
     from services.shop_checkout import create
     if None in (req.expected_price, req.request_id, req.expected_credits):
         return {'status': 'error', 'ok': False, 'message': 'Старый тариф недоступен. Обновите магазин.'}
-    return await create(db, student.id, req.pack_code, req.expected_price, req.request_id, req.expected_credits)
+    return await create(db, student.id, req.pack_code, req.expected_price, req.request_id, req.expected_credits, expected_bundle=req.expected_bundle)
 
 
 @router.get('/api/webapp/economy/payments/pending')

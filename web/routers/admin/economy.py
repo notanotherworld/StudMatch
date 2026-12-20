@@ -111,10 +111,15 @@ async def edit_credit_package(
     credits: int = Form(...),
     bonus: int = Form(...),
     is_active: bool = Form(False),
+    bundle: str = Form(''),
+    sale_price: str = Form(''), sale_start: str = Form(''), sale_end: str = Form(''),
 ):
     try:
+        if sale_price and not sale_price.isdecimal():
+            raise ValueError('Укажите целую цену акции')
         fields = await save_package(db, code, title=title, price=price, credits=credits,
-                                    bonus=bonus, is_active=is_active)
+                                    bonus=bonus, is_active=is_active, sale_price=int(sale_price) if sale_price else None,
+                                    sale_start=sale_start, sale_end=sale_end, bundle=bundle)
     except ValueError as exc:
         return _error(str(exc))
     await _commit_catalog(db, admin, "edit_credit_package", code, str(fields), "credit_package")

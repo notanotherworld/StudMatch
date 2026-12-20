@@ -12307,6 +12307,11 @@
   }
 
   function updateQuestsCountdown() {
+    const marketNow=Date.now()+(shopState.serverOffset||0);
+    if (canShop() && creditPacks().some(p=>Date.parse(p.change_at)<=marketNow) && shopState.saleRefresh!==shopState.generation){
+      shopState.saleRefresh=shopState.generation;loadShopData();return;
+    }
+    for(const row of document.querySelectorAll('#walletActive [data-expiry]')) if(+row.dataset.expiry<=marketNow)row.remove();
     const diffMs = shopState.resetAt - (Date.now() + shopState.serverOffset);
     if (!shopState.overview || !Number.isFinite(diffMs) || diffMs <= 0) {
       document.getElementById("questsResetCountdown").textContent = "--:--:--";
@@ -12375,7 +12380,42 @@
     }
   }
 
+  function renderPlus() {
+    const ov=shopState.overview, rates=ov?.project_rates;
+    marketEl('plusStatus').textContent=ov?.is_premium ? 'Premium активен'+(ov.premium_expires?' до '+marketDate(ov.premium_expires):'') : ov?'Ваш тариф: базовый':'Нет данных о подписке';
+    marketEl('plusCompare').innerHTML=rates?`<table><thead><tr><th>Возможности</th><th>Базовый</th><th>Premium</th></tr></thead><tbody>
+      <tr><td>Отклики</td><td>Без лимита</td><td>Без лимита</td></tr>
+      <tr><td>Ежедневные задания</td><td>×1</td><td>×3</td></tr>
+      <tr><td>Продвижение на ${Number(rates.three[0])} ч</td><td>${Number(rates.three[1])} зач.</td><td>${Number(rates.plus[1])} зач.</td></tr>
+      <tr><td>Бонус раз в 7 дней</td><td>—</td><td>${Number(rates.bonus[0])} ч</td></tr></tbody></table>`:'';
+    const box=marketEl('plusPlans');box.replaceChildren();
+    const plans=shopState.catalog.filter(x=>x.bonus_type==='premium'&&x.bonus_value>0&&x.is_available!==false).sort((a,b)=>a.bonus_value-b.bonus_value);
+    for (const p of plans) {
+      const row=document.createElement('div');row.className='market-row';
+      const caption=document.createElement('div');caption.textContent=`${p.bonus_value} дн. · ${(p.price_credits/p.bonus_value).toLocaleString('ru-RU',{maximumFractionDigits:2})} зач./день`;
+      const btn=document.createElement('button');btn.disabled=!canShop();btn.textContent=`${ov?.is_premium?'Продлить':'Купить'} · ${p.price_credits} зач.`;
+      btn.onclick=()=>buyShopItem(p.code,p.title,p.price_credits);row.append(caption,btn);box.append(row);
+    }
+    if (!plans.length)box.textContent=shopState.loading?'Загрузка…':'Нет доступных тарифов';
+  }
+  let projectLoad=0;
+  async function loadShopProjects(){
+    const key=++projectLoad, owner=paymentOwner(),box=marketEl('plusProjects');box.textContent='Загрузка…';
+    const data=await apiFetch('/api/webapp/projects/my').catch(()=>null);
+    if (key!==projectLoad||!currentShop(owner))return;
+    box.replaceChildren();
+    if(!Array.isArray(data?.projects)) {
+      const retry=document.createElement('button');retry.textContent='Загрузить проекты повторно';retry.onclick=loadShopProjects;box.append(retry);return;
+    }
+    if(!data.projects.length)box.textContent='Создайте первый проект в разделе «Проекты».';
+    for(const proj of data.projects){
+      const btn=document.createElement('button');btn.textContent=proj.title+' →';
+      btn.onclick=()=>{if(currentShop(owner)){closeShopModal();shopState.loadedAt=0;boostProject(proj);}};box.append(btn);
+    }
+  }
+  marketEl('shopPlus').ontoggle=()=>{if(marketEl('shopPlus').open)loadShopProjects();};
   function renderShopCatalog() {
+    renderPlus();
     const container = document.getElementById("shopCatalogGrid");
     if (!container) return;
     const offer = document.getElementById("shopSpecialOffer");
@@ -12490,7 +12530,26 @@
       .filter(p => Number.isSafeInteger(p.price) && p.price > 0 && Number.isSafeInteger(p.total) && p.total > 0);
   }
 
+  function advisePack(){
+    const goal=marketEl('packGoal').valueAsNumber, box=marketEl('packChoice');
+    box.replaceChildren();
+    if (!canShop())return;
+    const balance=shopState.overview.credits_balance;
+    if (!Number.isSafeInteger(goal)||goal<1) {
+      const available=creditPacks().filter(p=>p.available&&!pendingPack(p.code));
+      const best=available.sort((a,b)=>a.price/b.total-b.price/a.total||a.price-b.price)[0];
+      if(best)box.textContent=`Минимальная цена за 100 зачётов — ${(best.price*100/best.total).toFixed(2)} ₽ в пакете «${best.title}».`;
+      return;
+    }
+    if (goal<=balance){box.textContent='Зачётов уже достаточно. Пополнять не нужно.';return;}
+    const p=getRecommendedCreditPack(goal-balance);
+    if(!p){box.textContent='Нет пакета на всю недостающую сумму. Зачёты можно заработать в заданиях.';return;}
+    box.textContent=`Не хватает ${goal-balance}. Самый дешёвый подходящий пакет: ${p.title}. После пополнения — ${balance+p.total}.`;
+    const btn=document.createElement('button');btn.textContent=`+${p.total} зач. за ${p.price} ₽`;btn.onclick=()=>buyCreditPack(p.code);box.append(btn);
+  }
+  marketEl('packGoal').oninput=advisePack;
   function renderShopPacks() {
+    advisePack();
     const grid = document.getElementById("shopCreditPacksGrid");
     const packs = creditPacks();
     grid.textContent = packs.length ? "" : shopState.loading ? "Загрузка…" : "Нет доступных пакетов";
@@ -12505,6 +12564,7 @@
           <span class="credit-pack-title">${escapeHtml(p.title || p.code)}</span>
         </div>
         <div class="credit-pack-amount">${p.total} 🎓</div>
+        ${p.on_sale && p.regular_price>p.price ? `<small class="sale-note"><s>${Number(p.regular_price)} ₽</s> · −${p.regular_price-p.price} ₽ до ${marketDate(p.change_at)}</small>`:''}
         ${perks ? `<small>${escapeHtml(perks)}</small>` : ""}
         ${p.one_time ? "<small>Один раз на аккаунт</small>" : ""}
         <button type="button" class="btn-buy-credit-pack">${p.available ? `${p.price} ₽` : "Недоступно"}</button>`;
@@ -12658,14 +12718,16 @@
   function buyCreditPack(code) {
     const p = creditPacks().find(pack => pack.code === code);
     if (!canShop() || !p?.available || pendingPack(code)) return;
+    if (Date.parse(p.change_at)<=Date.now()+(shopState.serverOffset||0)){loadShopData();showAppToast('Условия изменились. Проверьте цену.');return;}
     const owner = paymentOwner();
     const generation = shopState.generation;
     showSpendConfirmModal({
       payment: true, icon: p.icon || "🎓", title: p.title || p.code, cost: 0,
-      desc: `Пополнение на ${p.total} зачётов за ${p.price} ₽.${p.one_time ? " Только один раз." : ""}`,
+      desc: `Пополнение на ${p.total} зачётов за ${p.price} ₽.${p.bundle_title ? ` В наборе: ${p.bundle_title}.` : ""}${p.one_time ? " Только один раз." : ""}`,
       submitText: `К оплате · ${p.price} ₽`,
       onConfirm: () => submitPurchase(owner, generation, "payments/create-pack", {
         pack_code: code, expected_price: p.price, expected_credits: p.total,
+        ...(p.bundle ? {expected_bundle:p.bundle} : {}),
       }),
     });
   }
@@ -13021,6 +13083,45 @@
     }
   }
 
+  function marketEl(id) { return document.getElementById(id); }
+  const marketDate = value => new Date(value).toLocaleString('ru-RU', {timeZone:'Europe/Moscow',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}) + ' МСК';
+  let walletSeq=0, walletMode='credits';
+  async function walletPage(offset=0) {
+    const seq=++walletSeq, owner=paymentOwner(), paid=walletMode==='payments';
+    const list=marketEl('walletRows'), more=marketEl('walletMore'), active=marketEl('walletActive');
+    if (!offset) {list.textContent='Загрузка…';active.replaceChildren();}
+    more.hidden=true;
+    marketEl('walletCredits').setAttribute('aria-pressed',String(!paid));
+    marketEl('walletPaid').setAttribute('aria-pressed',String(paid));
+    const data=await apiFetch(`/api/webapp/economy/wallet?mode=${walletMode}&offset=${offset}`).catch(()=>null);
+    if (!currentShop(owner)||seq!==walletSeq) return;
+    if (!shopOk(data)||!Array.isArray(data.rows)) {
+      if(!offset) {list.textContent='История недоступна';active.textContent='Не удалось загрузить сроки';}
+      more.hidden=false;more.textContent='Повторить';more.onclick=()=>walletPage(offset);return;
+    }
+    active.innerHTML=data.active.map(x=>`<div class="market-row" data-expiry="${Date.parse(x.end)}"><b>${escapeHtml(x.title)}</b><small>до ${marketDate(x.end)}</small></div>`).join('') || 'Нет временных бонусов';
+    if (!offset) list.textContent=data.rows.length?'':'Операций пока нет';
+    const states={pending:'Ожидает оплаты',succeeded:'Оплачено',canceled:'Отменено',refunded:'Возврат'};
+    for (const x of data.rows) {
+      if ([...list.children].some(el=>el.dataset.id===x.id)) continue;
+      const el=document.createElement('div');el.className='market-row';el.dataset.id=x.id;
+      const text=paid?`${states[x.state]||'Уточняется'} · № ${String(x.id).slice(0,8)}`:`Остаток: ${x.balance}`;
+      el.innerHTML=`<b>${escapeHtml(x.title)}</b><strong>${!paid&&x.amount>0?'+':''}${Number(x.amount)} ${paid?'₽':'зач.'}</strong><small>${marketDate(x.date)} · ${escapeHtml(text)}</small>`;
+      if (paid&&x.state==='pending') {
+        const check=document.createElement('button');check.textContent='Проверить';
+        check.onclick=async()=>{if(!currentShop(owner))return;check.disabled=true;const row=owner.pending.get(x.id)||{payment_id:x.id};owner.pending.set(x.id,row);await checkPayment(owner,row);check.disabled=false;if(seq===walletSeq)walletPage();};el.append(check);
+      }
+      list.append(el);
+    }
+    more.hidden=!data.more;more.textContent='Показать ещё';more.onclick=()=>walletPage(offset+data.rows.length);
+  }
+  marketEl('walletOpen').onclick=()=>{
+    walletMode='credits';marketEl('walletHistory').open=true;switchShopTab('inventory');
+    document.querySelector('#shopModal .shop-modal-body').scrollTop=0;
+  };
+  marketEl('walletPaid').onclick=()=>{walletMode='payments';walletPage();};
+  marketEl('walletCredits').onclick=()=>{walletMode='credits';walletPage();};
+
   function renderShopInventory() {
     const list = document.getElementById("shopInventoryList");
     if (!list) return;
@@ -13030,8 +13131,10 @@
       return;
     }
     const inv = ov?.inventory || [];
+    marketEl('walletCounts').textContent=`Суперлайки: ${ov?.superlike_balance||0} · Откаты: ${ov?.rewind_count||0} · Защита серии: ${ov?.streak_freeze_count||0}`;
+    if(ov && shopState.activeTab==='inventory') walletPage();
 
-    const userAvatar = state.currentUser?.photos?.[0] || '/static/webapp/assets/default_avatar.jpg';
+    const userAvatar = state.currentUser?.photos?.[0] || '/static/webapp/icons/profile.svg';
 
     // Render Equipped Frame Slot in Showcase Card with live avatar preview
     const equippedCard = document.getElementById("shopEquippedCard");
@@ -13050,7 +13153,7 @@
           <div class="shop-equipped-item">
             <div class="shop-equipped-left">
               <div class="shop-frame-avatar-preview ${frameClass}" title="Предпросмотр на вашей аватарке">
-                <img src="${userAvatar}" class="shop-frame-avatar-img" alt="Avatar" onerror="this.onerror=null;this.src='/static/webapp/assets/default_avatar.jpg';" />
+                <img src="${escapeHtml(userAvatar)}" class="shop-frame-avatar-img" alt="Профиль" onerror="this.onerror=null;this.src='/static/webapp/icons/profile.svg';" />
                 <span class="shop-frame-badge">${symbolHTML(frameBadge)}</span>
               </div>
               <div>
@@ -13070,7 +13173,7 @@
           <div class="shop-equipped-item">
             <div class="shop-equipped-left">
               <div class="shop-frame-avatar-preview frame-none" title="Без рамки">
-                <img src="${userAvatar}" class="shop-frame-avatar-img" alt="Avatar" onerror="this.onerror=null;this.src='/static/webapp/assets/default_avatar.jpg';" />
+                <img src="${escapeHtml(userAvatar)}" class="shop-frame-avatar-img" alt="Профиль" onerror="this.onerror=null;this.src='/static/webapp/icons/profile.svg';" />
                 <span class="shop-frame-badge">${uiIcon("photo").outerHTML}</span>
               </div>
               <div>
@@ -13170,7 +13273,7 @@
         const fm = getFrameMeta(it.item_code);
         iconHtml = `
           <div class="shop-frame-avatar-preview ${fm.cls}" style="width:38px;height:38px;" title="Примерка рамки">
-            <img src="${escapeHtml(userAvatar)}" class="shop-frame-avatar-img" alt="" onerror="this.onerror=null;this.src='/static/webapp/assets/default_avatar.jpg';" />
+            <img src="${escapeHtml(userAvatar)}" class="shop-frame-avatar-img" alt="" onerror="this.onerror=null;this.src='/static/webapp/icons/profile.svg';" />
             <span class="shop-frame-badge" style="width:14px;height:14px;font-size:9px;">${symbolHTML(fm.badge)}</span>
           </div>
         `;
@@ -13281,6 +13384,8 @@
     const modal = document.getElementById("shopModal");
     if (!modal) return;
     triggerHaptic("light");
+    marketEl('packGoal').value='';marketEl('walletHistory').open=false;marketEl('walletRows').replaceChildren();marketEl('walletActive').replaceChildren();
+    walletSeq++;projectLoad++;marketEl('shopPlus').open=false;marketEl('plusProjects').replaceChildren();
     stopQuestsCountdown();
     modal.classList.remove("active");
     modal.style.display = "none";

@@ -1859,6 +1859,7 @@
         <div class="shop-header-title-wrap">
           <h2 class="shop-modal-title">Магазин</h2>
         </div>
+        <button type="button" class="market-link" id="walletOpen">Кошелёк</button>
         <button class="shop-close-btn" id="closeShopModalBtn" title="Закрыть" aria-label="Закрыть"><img class="sm-icon sm-symbol" src="/static/webapp/icons/close.svg" alt="" /></button>
       </div>
 
@@ -1915,6 +1916,15 @@
         <div id="shopPayments" aria-live="polite"></div>
         <!-- 1. Catalog View -->
         <div id="shopViewCatalog" class="shop-view-section">
+          <details class="market-box" id="shopPlus">
+            <summary>Premium и проекты</summary>
+            <div id="plusStatus"></div>
+            <div id="plusCompare"></div>
+            <div id="plusPlans"></div>
+            <h3>Продвижение проекта</h3>
+            <p>Приоритет в «Для вас» при совместимости от 60%. Показы не гарантированы. Выберите проект, чтобы проверить доступность и цену.</p>
+            <div id="plusProjects"></div>
+          </details>
           <!-- Campus Academic Grant Banner («Зачётный грант» 🎟️) -->
           <button type="button" id="btnOpenFortuneWheel" class="fw-ticket">
             <img src="/static/webapp/icons/wheel.svg" width="42" height="42" alt="">
@@ -1982,6 +1992,11 @@
         <!-- 2. Credit Packs View (Зачёты за рубли) -->
         <div id="shopViewPacks" class="shop-view-section" style="display:none;">
           <div class="shop-section-heading"><span class="shop-section-title">Пакеты пополнения</span></div>
+          <section class="market-box">
+            <label for="packGoal">Сколько зачётов нужно на балансе?</label>
+            <input id="packGoal" type="number" min="1" inputmode="numeric" placeholder="Например, 250">
+            <div id="packChoice" aria-live="polite"></div>
+          </section>
           <div class="credit-packs-grid" id="shopCreditPacksGrid"></div>
           <div class="payment-trust-box">
             <p class="payment-trust-note" style="margin-top:8px;font-size:11.5px;opacity:0.88;">
@@ -2175,6 +2190,13 @@
         <!-- 3. Inventory View -->
         <div id="shopViewInventory" class="shop-view-section" style="display:none;">
           <!-- Category Filter Pills -->
+          <section class="market-box" id="walletPanel">
+            <h3>Мои бонусы</h3><div id="walletCounts"></div><div id="walletActive"></div>
+            <details id="walletHistory"><summary>История кошелька</summary>
+              <div class="market-switch"><button id="walletCredits" type="button">Зачёты</button><button id="walletPaid" type="button">Платежи</button></div>
+              <div id="walletRows" aria-live="polite"></div><button hidden id="walletMore" type="button">Показать ещё</button>
+            </details>
+          </section>
           <div class="shop-filter-pills" id="shopInventoryFilters">
             <button type="button" class="shop-filter-pill active" data-filter="all">Все</button>
             <button type="button" class="shop-filter-pill" data-filter="gifts">Подарки <img class="sm-icon" src="/static/webapp/icons/gift.svg" alt="" /></button>

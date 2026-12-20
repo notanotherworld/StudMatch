@@ -77,6 +77,12 @@ async def _quote(db, code, item):
                     "code",
                 )
             }
+            if pack.get("bundle"):
+                terms.update(
+                    bundle=pack["bundle"],
+                    rewards=pack["rewards"],
+                    title=pack["title"] + " · " + pack["bundle_title"],
+                )
             return PaymentProduct(code), pack["price"], dict(terms, kind="pack")
         return None
     product = "premium_1m" if code in ("premium_7d", "premium_30d") else code
@@ -133,7 +139,14 @@ async def _lock(db, model, where):
 
 
 async def create(
-    db, uid, code, expected_price, request_id, expected_credits=None, item=False
+    db,
+    uid,
+    code,
+    expected_price,
+    request_id,
+    expected_credits=None,
+    item=False,
+    expected_bundle="",
 ):
     user = await _lock(db, User, User.id == uid)
     if not user or not user.is_active:
@@ -207,6 +220,7 @@ async def create(
             p.snapshot = dict(p.snapshot, aliases=aliases)
     if (
         p.product_code != code
+        or p.snapshot.get("bundle", "") != expected_bundle
         or p.snapshot["kind"] != ("item" if item else "pack")
         or expected_price is not None
         and expected_price != p.amount_rub

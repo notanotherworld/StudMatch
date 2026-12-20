@@ -1424,10 +1424,10 @@ async def _settle_shop_order(db, payment, refund=False):
         await operation(db, uid, total, tx_type='refund' if refund else 'donate',
                         description=('Возврат' if refund else 'Пополнение') + f' · {payment.amount_rub} ₽',
                         reference_id=str(payment.id), auto_commit=False)
-        if not starter:
-            return
-        user.has_bought_starter_pack = not refund
-        rewards = [('boost',24), ('rewind',3), ('freeze',1)]
+        rewards = data.get('rewards', [])
+        if starter:
+            user.has_bought_starter_pack = not refund
+            rewards = [('boost',24), ('rewind',3), ('freeze',1)]
     elif data['kind'] == 'item':
         rewards = [(data['bonus_type'], data.get('bonus_value') or 1)]
     else:

@@ -275,11 +275,12 @@ async def cb_shop_deposit_pack(callback: CallbackQuery, user: User, db: AsyncSes
     from services.shop_checkout import create
     parts = callback.data.split(':')
     item = parts[1] == 'buy_rub'
+    bundle = parts.pop() if not item and len(parts)==6 else ''
     if len(parts) != (4 if item else 5) or not all(v.isdigit() for v in parts[3:]):
         return await callback.answer('Обновите магазин для подтверждения цены.', show_alert=True)
     await callback.answer('Проверяем счёт…')
     result = await create(db, user.id, parts[2], int(parts[3]), _shop_request(callback),
-                          None if item else int(parts[4]), item=item)
+                          None if item else int(parts[4]), item=item, expected_bundle=bundle)
     await _show_order(callback, result)
 
 

@@ -126,6 +126,9 @@ def deposit_credits_keyboard(has_bought_starter_pack: bool = False, packages=Non
         total = p["credits"] + p["bonus"]
         quote = f"shop:deposit_pack:{p['code']}:{p['price']}:{total}"
         amount = "" if p["title"].endswith(f"({total} 🎓)") else f" · {total} 🎓"
+        if p.get('bundle'):
+            quote += ':'+p['bundle']
+            amount += ' + '+p['bundle_title']
         if len(quote.encode()) <= 64:
             builder.button(text=f"{p['title']}{amount} — {p['price']} ₽", callback_data=quote)
 

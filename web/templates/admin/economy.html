@@ -196,9 +196,19 @@
         <input style="width:100%;" name="title" maxlength="100" value="{{ p.title }}" required>
       </label>
       {% for field, label, minimum in [('price','Цена ₽',1),('credits','Зачёты',1),('bonus','Бонус',0)] %}
-      <label>{{ label }}<input style="width:100%;" type="number" name="{{ field }}" min="{{ minimum }}" max="1000000" value="{{ p[field] }}" required></label>
+      <label>{{ label }}<input style="width:100%;" type="number" name="{{ field }}" min="{{ minimum }}" max="1000000" value="{{ (p.regular_price or p.price) if field == 'price' else p[field] }}" required></label>
       {% endfor %}
       <label><input style="width:auto;" type="checkbox" name="is_active" {% if p.is_active %}checked{% endif %}> В продаже</label>
+      {% if not p.is_starter %}<label>Состав набора<select name="bundle">
+        <option value="">Только зачёты</option>
+        <option value="likes" {% if p.bundle=='likes' %}selected{% endif %}>+ 3 суперлайка</option>
+        <option value="care" {% if p.bundle=='care' %}selected{% endif %}>+ 3 отката и защита серии</option>
+      </select></label>{% endif %}
+      <div style="grid-column:1/-1">Акция · время Москвы. Чтобы снять акцию, очистите все три поля.</div>
+      <label>Цена акции ₽<input type="number" min="1" name="sale_price" value="{{ p.sale_price or '' }}"></label>
+      {% for key, label in [('sale_start','Начало'),('sale_end','Конец')] %}
+      <label>{{ label }}<input type="datetime-local" name="{{ key }}" value="{{ p[key][:16] if p[key] else '' }}"></label>
+      {% endfor %}
       <button class="btn btn-primary" type="submit">Сохранить пакет</button>
     </form>
   </details>
