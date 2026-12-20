@@ -134,6 +134,7 @@ async def test_signup_inside_app_only_for_incomplete_student(complete, hr):
                 assert len(submissions) == 3
                 assert buf.getvalue() in submissions[-1] and "Физика".encode() in submissions[-1]
                 await page.locator("#screen-profile.active").wait_for()
+                await page.click("#profileOptions")
                 await page.locator("#btnOpenOnboarding").click()
                 await button.click()
                 await button.click()

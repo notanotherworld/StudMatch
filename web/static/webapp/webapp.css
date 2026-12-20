@@ -16848,3 +16848,42 @@ select:has(> option[data-symbol="views"]:checked) { --campus-choice: url("/stati
 #personalShelf #personalRows button+button {border-top:1px solid var(--rule)}
 #personalShelf button::after {content:'›';position:absolute;right:4px;top:50%;transform:translateY(-50%);font-size:23px;color:var(--action)}
 #personalShelf small {display:block;color:var(--hint);font-size:12px;font-weight:500}
+
+/* Own profile: keep settings outside the public-facing sheet. */
+#profileContainer {--ph-soft:#f2efff;--ph-action:#5640c6;--ph-rule:#eae7f4;--ph-sub:#645e78}
+[data-theme=dark] #profileContainer {--ph-soft:#322d49;--ph-action:#c7baff;--ph-rule:#403953;--ph-sub:#c3bdd5}
+#profileContainer .profile-view-wrapper {max-width:620px;margin:auto;padding:0 16px 110px;color:var(--text-main)}
+#profileContainer .ph-options>:not(#phSettings),#phSettings[hidden] {display:none!important}
+#profileContainer .ph-bar {display:flex;align-items:center;justify-content:space-between;gap:6px;padding:8px 0 12px}
+#profileContainer .ph-bar h2 {margin:0;font-size:clamp(19px,5.6vw,24px);letter-spacing:-.7px}
+#profileContainer .ph-bar button,#profileContainer #btnVisibility {display:flex;align-items:center;gap:6px;min-height:44px;background:var(--ph-soft);color:var(--ph-action);font:inherit;font-weight:650;font-size:13px;border:0;border-radius:14px;padding:0 12px}
+#profileContainer .ph-bar img {width:19px;height:19px}
+#profileContainer #myProfileHeroWrap {height:clamp(156px,29dvh,310px);border-radius:24px}
+#profileContainer .profile-sheet-card {margin:0;padding:16px 0;border-radius:0;box-shadow:none;background:none}
+#profileContainer .profile-header-row {margin:0 0 12px;gap:12px}
+#profileContainer .profile-header-left {min-width:0;overflow-wrap:anywhere}
+#profileContainer .profile-name-title {font-size:23px;line-height:1.15;display:block;white-space:normal;overflow-wrap:anywhere}
+#profileContainer .profile-role-subtitle {color:var(--ph-sub);font-size:14px;white-space:normal}
+#profileContainer #btnMyEditQuick {display:none}
+#profileContainer .profile-manage-actions {display:grid;grid-template-columns:1fr 1fr;gap:8px;position:static;transform:none;margin:12px 0 8px;padding:0;background:none;box-shadow:none;width:100%}
+#profileContainer .profile-manage-btn {background:var(--ph-soft);color:var(--ph-action);border:none;min-height:44px;padding:8px 4px;box-shadow:none;border-radius:14px;font-size:13px}
+#profileContainer #btnMyEditTop {grid-column:1/-1;grid-row:1;background:#5741ca;color:white;font-size:15px}
+#profileContainer #btnVisibility {width:100%;background:none;color:var(--text-main);padding:0 6px;font-size:14px}
+#profileContainer #btnVisibility span:last-child {margin-left:auto;font-size:22px}
+#profileContainer .profile-stats-row {margin:10px 0 16px;border:1px solid var(--ph-rule);padding:12px 0;background:none;box-shadow:none;border-radius:16px}
+#profileContainer .profile-economy-banner {background:#302750;color:white;box-shadow:none;padding:14px;gap:6px;border-radius:18px}
+#profileContainer .profile-economy-icon {display:none}
+#profileContainer .profile-economy-btn {min-height:44px;background:#ffe295;color:#292442;padding:0 10px}
+#profileContainer .profile-card-section {padding:16px 0;margin:0;border-top:1px solid var(--ph-rule);box-shadow:none;border-radius:0}
+#profileContainer #phSettings {padding:0;margin:0;box-shadow:none;border:none;background:none;overflow:visible}
+#phSettings .ph-group {color:var(--ph-action);font-size:14px;margin:22px 0 4px;font-weight:700}
+#phSettings .profile-menu-item {display:flex;justify-content:space-between;align-items:center;min-height:54px;padding:12px 4px;gap:8px;background:none;border:0;border-bottom:1px solid var(--ph-rule);border-radius:0;font:inherit;font-size:14px;text-align:left;color:var(--text-main);overflow-wrap:anywhere}
+#profileContainer :is(button,[role=button]):focus-visible {outline:2px solid var(--ph-action);outline-offset:2px}
+#profileContainer :is(button,[role=button]):active {opacity:.78}
+
+#profileContainer .profile-manage-actions button {max-width:none;width:100%;flex-direction:row;align-items:center;justify-content:center;gap:7px}
+#profileContainer .ph-sections {margin:20px 0}
+#profileContainer .ph-sections h3 {font-size:18px;margin:0 0 6px;letter-spacing:-.4px}
+#profileContainer [data-profile-section] {display:grid;grid-template-columns:24px 1fr auto 12px;gap:10px;align-items:center;text-align:left;width:100%;min-height:52px;color:inherit;font:inherit;font-size:15px;background:none;border:0;border-bottom:1px solid var(--ph-rule);padding:4px}
+#profileContainer [data-profile-section] small {color:var(--ph-sub);font-size:13px}
+#profileContainer [data-profile-section] span {color:var(--ph-action);font-size:20px}

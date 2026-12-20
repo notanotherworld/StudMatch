@@ -8443,6 +8443,7 @@
       container.innerHTML = `
         <div class="profile-view-wrapper">
           ${teamPortfolio(u)}
+          <header class="ph-bar"><h2>Мой профиль</h2><button id="profileOptions" type="button"><img class="sm-icon" src="/static/webapp/icons/settings.svg" alt="">Настройки</button></header>
           <!-- Top Hero Section -->
           <div class="profile-hero-wrap ${frameClass}" id="myProfileHeroWrap">
             ${frameCode ? `<div class="profile-hero-frame-badge ${frameClass}">${symbolHTML(frameBadge)} ${escapeHtml(frameTitle)}</div>` : ''}
@@ -8456,19 +8457,6 @@
 
           <!-- White Content Card -->
           <div class="profile-sheet-card">
-            <!-- Floating Management Actions for Own Profile -->
-            <div class="profile-manage-actions">
-              <button class="profile-manage-btn secondary" id="btnMyPrivacyTop">
-                <span style="font-size:16px;">${uiIcon("lock").outerHTML}</span> Приватность
-              </button>
-              <button class="profile-manage-btn primary" id="btnMyEditTop">
-                <span style="font-size:16px;">${uiIcon("edit").outerHTML}</span> Редактировать
-              </button>
-              <button class="profile-manage-btn secondary" id="btnMyFiltersTop">
-                <span style="font-size:16px;"><img class="sm-icon" src="/static/webapp/icons/filters.svg" alt="" /></span> Фильтры
-              </button>
-            </div>
-
             ${needsStudentSignup(u) ? `
               <button type="button" class="btn-primary" id="completeSignupBtn" style="margin-bottom:18px;">
                 Заполнить анкету →
@@ -8514,6 +8502,20 @@
               </div>
             `}
 
+            <!-- Floating Management Actions for Own Profile -->
+            <div class="profile-manage-actions">
+              <button class="profile-manage-btn secondary" id="btnMyPrivacyTop">
+                <span style="font-size:16px;">${uiIcon("lock").outerHTML}</span> Приватность
+              </button>
+              <button class="profile-manage-btn primary" id="btnMyEditTop">
+                <span style="font-size:16px;">${uiIcon("edit").outerHTML}</span> Редактировать
+              </button>
+              <button class="profile-manage-btn secondary" id="btnMyFiltersTop">
+                <span style="font-size:16px;"><img class="sm-icon" src="/static/webapp/icons/filters.svg" alt="" /></span> Фильтры
+              </button>
+            </div>
+
+            <button id="btnVisibility" type="button">${uiIcon('lock').outerHTML} Видимость и пауза <span>›</span></button>
             <!-- Stats Bar -->
             <div class="profile-stats-row">
               <div class="profile-stat">
@@ -8530,12 +8532,16 @@
               </div>
             </div>
 
+            <section class="ph-sections"><h3>Мои анкеты</h3>
+              ${[['dating','Знакомства',u.is_complete],['career','Карьера',u.career_is_complete],['projects','Проекты',u.project_is_complete]].map(([key,title,ready])=>`
+                <button type="button" data-profile-section="${key}">${modeIcon(key).outerHTML}<strong>${title}</strong><small>${ready?'Изменить':'Заполнить'}</small><span aria-hidden="true">›</span></button>`).join('')}
+            </section>
             <!-- Economy Widget (Shop & Credits) -->
             <div class="profile-economy-banner" id="profileEconomyBanner">
               <div class="profile-economy-left">
                 <span class="profile-economy-icon"><img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
                 <div>
-                  <div class="profile-economy-title">Зачётка и Магазин</div>
+                  <div class="profile-economy-title">Моя зачётка</div>
                   <div class="profile-economy-sub">Баланс: <b id="profileCreditsBadge">${u.credits_balance || 0} <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></b> • Серия: <b>${u.streak_days || 0} дн. <img class="sm-icon" src="/static/webapp/icons/streak.svg" alt="" /></b></div>
                 </div>
               </div>
@@ -8600,7 +8606,8 @@
             </div>
 
             <!-- Settings and Management Menu Card -->
-            <div class="profile-settings-menu-card">
+            <div class="profile-settings-menu-card" id="phSettings" hidden>
+              <header class="ph-bar"><button type="button" id="profileReturn">‹ Профиль</button><h2>Настройки</h2></header>
               ${u.is_superadmin ? `
                 <div class="profile-menu-item admin-btn" id="btnOpenAdminHub">
                   <span>${uiIcon("crown").outerHTML} Панель управления (Admin Hub)</span>
@@ -8631,6 +8638,7 @@
                   </div>
                 `).join("") : ""}
               </div>
+              <h3 class="ph-group">Поиск</h3>
               <div class="profile-menu-item" id="btnToggleProfileMode">
                 <span>Режим поиска: <b id="profileModeLabel">${modeIcon(u.mode).outerHTML} ${modeName(u.mode)}</b></span>
                 <span>⇄</span>
@@ -8639,7 +8647,8 @@
                 <span><img class="sm-icon" src="/static/webapp/icons/filters.svg" alt="" /> Настройки фильтров поиска</span>
                 <span>→</span>
               </div>
-              <button type="button" class="profile-menu-item" style="width:100%" id="btnVisibility">
+              <h3 class="ph-group">Видимость и доступ</h3>
+              <button type="button" class="profile-menu-item" style="width:100%" id="phPause">
                 <span>Видимость и пауза</span><span>→</span>
               </button>
               <div class="profile-menu-item" id="btnOpenPrivacySettings">
@@ -8652,6 +8661,7 @@
                 </div>
                 <span>→</span>
               </div>
+              <h3 class="ph-group">Приложение</h3>
               <div class="profile-menu-item" id="btnOpenOnboarding">
                 <span>${uiIcon("sparkles").outerHTML} О платформе и подарке</span>
                 <span>→</span>
@@ -8673,6 +8683,7 @@
                 <span>${uiIcon("refresh").outerHTML} Сбросить историю свайпов</span>
                 <span>→</span>
               </div>
+              <h3 class="ph-group">Помощь и документы</h3>
               <div class="profile-menu-item" id="btnOpenSupport">
                 <span><img class="sm-icon" src="/static/webapp/icons/chat.svg" alt="" /> Поддержка и обратная связь</span>
                 <span>→</span>
@@ -8681,11 +8692,12 @@
                 <span>${uiIcon("law").outerHTML} Правовые документы и cookies</span>
                 <span>→</span>
               </div>
+              <h3 class="ph-group">Аккаунт</h3>
               <div class="profile-menu-item" id="btnLogoutProfile" style="color: #EF4444;">
                 <div style="display: flex; align-items: center; gap: 12px;">
                   <span style="font-size: 20px;">${uiIcon("exit").outerHTML}</span>
                   <div style="text-align: left;">
-                    <div style="font-size: 14.5px; font-weight: 700; color: #EF4444;">Сменить аккаунт / Выйти</div>
+                    <div style="font-size: 14.5px; font-weight: 700; color: #EF4444;">Выйти на этом устройстве</div>
                     <div style="font-size: 11.5px; color: var(--text-muted); font-weight: 500;">Сбросить сессию на этом устройстве</div>
                   </div>
                 </div>
@@ -8696,6 +8708,29 @@
         </div>
       `;
 
+      const options=container.querySelector('#phSettings');
+      const wrapper=container.querySelector('.profile-view-wrapper');
+      wrapper.append(options);
+      container.querySelectorAll('[data-profile-section]').forEach(btn=>{
+        btn.onclick=()=>openProfileEditModal(btn.dataset.profileSection);
+      });
+      const scrollParent=container.parentElement;
+      let previous=0;
+      const navigateProfile=(settings)=>{
+        if(settings) previous=scrollParent.scrollTop;
+        wrapper.classList.toggle('ph-options',settings);
+        options.hidden=!settings;
+        scrollParent.scrollTop=settings?0:previous;
+        container.querySelector(settings?'#profileReturn':'#profileOptions').focus({preventScroll:true});
+      };
+      container.querySelector('#profileOptions').onclick=()=>navigateProfile(true);
+      container.querySelector('#profileReturn').onclick=()=>navigateProfile(false);
+      container.querySelector('#phPause').onclick=()=>showVisibility();
+      options.querySelectorAll('div.profile-menu-item').forEach(el=>{
+        if(el.querySelector('input,button,a'))return;
+        el.tabIndex=0;el.setAttribute('role','button');
+        el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();el.click();}};
+      });
       container.querySelector("#completeSignupBtn")?.addEventListener("click", openSignup);
       // Setup Hero Slider gestures
       const heroWrap = document.getElementById("myProfileHeroWrap");

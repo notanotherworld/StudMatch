@@ -18,7 +18,8 @@ async def test_privacy_retry():
             return dict(status='ok',photos=[],privacy=dict(online_visibility='nobody',message_permission='matches',allow_employer_access=False,hide_age=False,hide_course=True,hide_email=True))
     async with deck(api) as page:
         await page.click('[data-tab="profile"]')
-        await page.locator('#btnOpenPrivacySettings').evaluate('el=>el.click()')
+        await page.click('#profileOptions')
+        await page.click('#btnOpenPrivacySettings')
         await page.wait_for_selector('#privacyModal.active')
         assert await page.is_disabled('#savePrivacyBtn')
         await page.click('#privacyRetry')
