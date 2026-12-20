@@ -49,7 +49,7 @@
       </div>
 
       <!-- Mode Switcher Pills (Header Segmented Control) -->
-      <div class="header-mode-toggle">
+      <div class="header-mode-toggle" role="group" aria-label="Режим поиска">
         <button class="mode-pill-btn active" id="pillDating" aria-label="Знакомства" data-mode="dating">
           <img src="/static/webapp/icons/likes.svg" class="mode-pill-icon" alt="" />
           <span>Знакомства</span>
@@ -73,7 +73,7 @@
           <span class="streak-pill" id="headerStreakBadge">0</span>
           <span class="streak-dot-indicator"></span>
         </button>
-        <button class="header-icon-btn economy-store-btn" id="openShopBtn" title="Магазин и Зачётка">
+        <button class="header-icon-btn economy-store-btn" id="openShopBtn" aria-label="Магазин и Зачётка" aria-describedby="headerCreditsBadge" title="Магазин и Зачётка">
           <span class="economy-icon"><img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></span>
           <span class="economy-credits-pill" id="headerCreditsBadge">0</span>
         </button>
@@ -749,8 +749,8 @@
 
     <!-- HR Floating Bottom Navigation Bar -->
     <div class="bottom-nav-wrap hr-bottom-nav-wrap" id="hrBottomNavWrap" style="display: none;">
-      <nav class="floating-nav hr-floating-nav">
-        <button type="button" class="hr-nav-tab-btn active" data-hr-tab="swipes" title="Свайпы">
+      <nav class="floating-nav hr-floating-nav" aria-label="Кабинет рекрутера">
+        <button type="button" class="hr-nav-tab-btn active" data-hr-tab="swipes" aria-current="page" title="Свайпы">
           <span class="hr-nav-emoji"><img class="sm-icon" src="/static/webapp/icons/feed.svg" alt="" /></span>
           <span class="nav-label">Свайпы</span>
         </button>
@@ -772,22 +772,22 @@
 
     <!-- Floating Bottom Navigation Bar (Figma Prototype Island Dock) -->
     <div class="bottom-nav-wrap" id="bottomNavWrap">
-      <nav class="floating-nav">
-        <button class="nav-tab-btn active" data-tab="explore" aria-label="Explore" title="Лента">
+      <nav class="floating-nav" aria-label="Основная навигация">
+        <button type="button" class="nav-tab-btn active" data-tab="explore" aria-current="page" title="Лента">
           <img class="nav-svg-icon" src="/static/webapp/icons/feed.svg" alt="" />
           <span class="nav-label">Лента</span>
         </button>
-        <button class="nav-tab-btn" data-tab="likes" aria-label="Likes" title="Симпатии">
+        <button type="button" class="nav-tab-btn" data-tab="likes" title="Симпатии">
           <img class="nav-svg-icon" src="/static/webapp/icons/likes.svg" alt="" />
           <span class="nav-badge" id="navLikesBadge" style="display: none;"></span>
           <span class="nav-label">Симпатии</span>
         </button>
-        <button class="nav-tab-btn" data-tab="matches" aria-label="Matches" title="Мэтчи">
+        <button type="button" class="nav-tab-btn" data-tab="matches" title="Мэтчи">
           <img class="nav-svg-icon" src="/static/webapp/icons/matches.svg" alt="" />
           <span class="nav-badge" id="navMatchesBadge" style="display: none;"></span>
           <span class="nav-label">Мэтчи</span>
         </button>
-        <button class="nav-tab-btn" data-tab="profile" aria-label="Profile" title="Профиль">
+        <button type="button" class="nav-tab-btn" data-tab="profile" title="Профиль">
           <img class="nav-svg-icon" src="/static/webapp/icons/profile.svg" alt="" />
           <span class="nav-label">Профиль</span>
         </button>

@@ -1043,11 +1043,23 @@
     }
   }
 
+  function updateNavButton(btn, active) {
+    btn.classList.toggle("active", active);
+    if (active) btn.setAttribute("aria-current", "page");
+    else btn.removeAttribute("aria-current");
+  }
+
+  function updateModeButtons(mode) {
+    document.querySelectorAll(".header-mode-toggle [data-mode]").forEach((btn) => {
+      const active = btn.dataset.mode === mode;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", String(active));
+    });
+  }
+
   function updateHeaderUser() {
     const curMode = state.currentUser?.mode || "dating";
-    document.getElementById("pillDating")?.classList.toggle("active", curMode === "dating");
-    document.getElementById("pillCareer")?.classList.toggle("active", curMode === "career");
-    document.getElementById("pillProjects")?.classList.toggle("active", curMode === "projects");
+    updateModeButtons(curMode);
     document.body.classList.toggle("career-theme", curMode === "career");
     document.body.classList.toggle("projects-theme", curMode === "projects");
     if (typeof updateHrRoleHeaderUI === "function") {
@@ -1782,7 +1794,7 @@
     triggerHaptic("light");
 
     navButtons.forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.tab === tabName);
+      updateNavButton(btn, btn.dataset.tab === tabName);
     });
 
     document.querySelectorAll(".app-screen").forEach((screen) => {
@@ -2281,9 +2293,7 @@
     } catch (e) {}
 
     // 1. Мгновенное визуальное переключение пилюль (Optimistic UI)
-    document.getElementById("pillDating")?.classList.toggle("active", targetMode === "dating");
-    document.getElementById("pillCareer")?.classList.toggle("active", targetMode === "career");
-    document.getElementById("pillProjects")?.classList.toggle("active", targetMode === "projects");
+    updateModeButtons(targetMode);
     if (syncServer) {
       triggerHaptic("medium");
     }
@@ -8887,12 +8897,16 @@
             <!-- Stats Bar -->
             <div class="profile-stats-row">
               <div class="profile-stat">
-                <span class="stat-value"><img class="sm-icon" src="/static/webapp/icons/rating.svg" alt="" /> ${u.rating_score || 0}</span>
+                <span class="stat-value"><img class="sm-icon" src="/static/webapp/icons/rating.svg" alt="" /> ${u.rating_score ?? '—'}</span>
                 <span class="stat-label">Рейтинг</span>
               </div>
               <div class="profile-stat">
-                <span class="stat-value">${u.superlike_balance || 0}</span>
+                <span class="stat-value">${u.superlike_balance ?? '—'}</span>
                 <span class="stat-label">Суперлайки</span>
+              </div>
+              <div class="profile-stat">
+                <span class="stat-value">${u.rewind_count ?? '—'}</span>
+                <span class="stat-label">Откаты</span>
               </div>
               <div class="profile-stat">
                 <span class="stat-value" id="profileModeStat">${modeIcon(u.mode).outerHTML}</span>
@@ -8900,7 +8914,7 @@
               </div>
             </div>
 
-            <section class="ph-sections"><h3>Мои анкеты</h3>
+            <section class="ph-sections"><h3>Мои анкеты <small>Заполнено: ${[u.is_complete, u.career_is_complete, u.project_is_complete].filter(Boolean).length} из 3</small></h3>
               ${[['dating','Знакомства',u.is_complete],['career','Карьера',u.career_is_complete],['projects','Проекты',u.project_is_complete]].map(([key,title,ready])=>`
                 <button type="button" data-profile-section="${key}">${modeIcon(key).outerHTML}<strong>${title}</strong><small>${ready?'Изменить':'Заполнить'}</small><span aria-hidden="true">›</span></button>`).join('')}
             </section>
@@ -8976,12 +8990,122 @@
             <!-- Settings and Management Menu Card -->
             <div class="profile-settings-menu-card" id="phSettings" hidden>
               <header class="ph-bar"><button type="button" id="profileReturn">‹ Профиль</button><h2>Настройки</h2></header>
-              ${u.is_superadmin ? `
-                <div class="profile-menu-item admin-btn" id="btnOpenAdminHub">
-                  <span>${uiIcon("crown").outerHTML} Панель управления (Admin Hub)</span>
-                  <span style="font-size: 11px; background:linear-gradient(135deg, #FFB800, #FF6584); color:#fff; padding:3px 8px; border-radius:10px; font-weight:900;">GOD MODE</span>
+              <div class="ph-find">
+                <img class="sm-icon" src="/static/webapp/icons/filters.svg" alt="">
+                <input type="search" id="phQuery" placeholder="Поиск по настройкам" aria-label="Поиск по настройкам" autocomplete="off">
+              </div>
+              <div class="ph-empty" role="status" hidden>
+                <strong>Ничего не найдено</strong>
+                <p>Попробуйте другое слово, например «тема».</p>
+                <button type="button" id="phClear">Сбросить поиск</button>
+              </div>
+              <section class="ph-panel">
+                <h3 class="ph-group">Поиск</h3>
+              <div class="profile-menu-item" id="btnToggleProfileMode">
+                <span>Режим поиска: <b id="profileModeLabel">${modeIcon(u.mode).outerHTML} ${modeName(u.mode)}</b></span>
+                <span>⇄</span>
+              </div>
+              <div class="profile-menu-item" id="btnOpenSearchFilters">
+                <span><img class="sm-icon" src="/static/webapp/icons/filters.svg" alt="" /> Фильтры поиска</span>
+                <span>→</span>
+              </div>
+              <div class="profile-menu-item" id="btnResetSwipesProfile">
+                <span>${uiIcon("refresh").outerHTML} Сбросить историю свайпов</span>
+                <span>→</span>
+              </div>
+              </section>
+              <section class="ph-panel">
+                <h3 class="ph-group">Видимость и доступ</h3>
+              <button type="button" class="profile-menu-item" style="width:100%" id="phPause">
+                <span>Видимость и пауза</span><span>→</span>
+              </button>
+              <div class="profile-menu-item" id="btnOpenPrivacySettings">
+                <div style="display: flex; align-items: center; gap: 12px;">
+                  <span style="font-size: 20px;">${uiIcon("lock").outerHTML}</span>
+                  <div style="text-align: left;">
+                    <div class="settings-title">Настройки приватности</div>
+                    <div class="settings-caption">Онлайн, фото, сообщения, видимость данных</div>
+                  </div>
                 </div>
-              ` : ""}
+                <span>→</span>
+              </div>
+              </section>
+              <section class="ph-panel">
+                <h3 class="ph-group">Приложение</h3>
+              <label class="profile-menu-item app-pref"><span>Тема оформления<small>Авто — как в Telegram или системе</small></span>
+                <select id="appTheme" aria-label="Тема оформления">
+                  <option value="auto">Авто</option>
+                  <option value="light">Светлая</option>
+                  <option value="dark">Тёмная</option>
+                </select>
+              </label>
+              ${[
+                ['motion','Анимации','Переходы между экранами и эффекты наград'],
+                ['vibration','Вибрация','Отклик при касаниях, если доступен'],
+                ['saver','Экономия трафика','Загружать фото в ленте только для открытой карточки']
+              ].map(([key,title,note]) => `
+                <label class="profile-menu-item app-pref">
+                  <span>${title}<small>${note}</small></span>
+                  <input type="checkbox" role="switch" aria-label="${title}" data-pref="${key}" ${preferences[key] ? 'checked' : ''}>
+                </label>`).join('')}
+              </section>
+              <section class="ph-panel">
+                <h3 class="ph-group">Уведомления</h3>
+              <div class="profile-menu-item" id="btnToggleNotifications">
+                <div style="display: flex; align-items: center; gap: 12px;">
+                  <span style="font-size: 20px;">${uiIcon("bell").outerHTML}</span>
+                  <div style="text-align: left;">
+                    <div class="settings-title">Подсказки в приложении</div>
+                    <div class="settings-caption">Всплывающие уведомления на этом устройстве</div>
+                  </div>
+                </div>
+                <label class="ios-toggle" onclick="event.stopPropagation()">
+                  <input type="checkbox" id="notificationToggleInput" ${localStorage.getItem("studmatch_notifications") !== "0" ? "checked" : ""}>
+                  <span class="toggle-slider"></span>
+                </label>
+              </div>
+              <details data-keywords="лайки мэтчи сообщения подарки частота телеграм" id="personalAlerts" style="padding:14px;color:var(--text-main)">
+                <summary style="cursor:pointer;font-weight:700">Личные уведомления в Telegram</summary>
+                <div style="display:grid;gap:14px;margin-top:16px"></div>
+              </details>
+              </section>
+              <section class="ph-panel">
+                <h3 class="ph-group">Помощь и документы</h3>
+              <div class="profile-menu-item" id="btnOpenOnboarding">
+                <span>${uiIcon("sparkles").outerHTML} О платформе и подарке</span>
+                <span>→</span>
+              </div>
+              <div class="profile-menu-item" id="btnOpenSupport">
+                <span><img class="sm-icon" src="/static/webapp/icons/chat.svg" alt="" /> Поддержка и обратная связь</span>
+                <span>→</span>
+              </div>
+              <div class="profile-menu-item" id="btnOpenPrivacyPolicy">
+                <span>${uiIcon("law").outerHTML} Правовые документы и cookies</span>
+                <span>→</span>
+              </div>
+              </section>
+              <section class="ph-panel">
+                <h3 class="ph-group">Аккаунт</h3>
+                <div data-keywords="устройства">
+              <button type="button" class="profile-menu-item" id="btnMiniSessions" aria-controls="miniSessions">Сессии Mini App</button>
+              <div id="miniSessions" aria-live="polite"></div>
+                </div>
+                <div data-keywords="удаление удалить восстановление">
+              <section id="accountSettings"></section>
+                </div>
+              <div class="profile-menu-item" id="btnLogoutProfile" style="color: #EF4444;">
+                <div style="display: flex; align-items: center; gap: 12px;">
+                  <span style="font-size: 20px;">${uiIcon("exit").outerHTML}</span>
+                  <div style="text-align: left;">
+                    <div class="settings-title">Выйти на этом устройстве</div>
+                    <div class="settings-caption">Сбросить сессию на этом устройстве</div>
+                  </div>
+                </div>
+                <span>→</span>
+              </div>
+              </section>
+              <section class="ph-panel">
+                <h3 class="ph-group">Для работодателей</h3>
               <div class="profile-hr-section" id="profileHrSection">
                 <div class="profile-menu-item" id="btnOpenHrLinkModal">
                   <div style="display:flex;align-items:center;gap:10px;">
@@ -9006,95 +9130,13 @@
                   </div>
                 `).join("") : ""}
               </div>
-              <h3 class="ph-group">Поиск</h3>
-              <div class="profile-menu-item" id="btnToggleProfileMode">
-                <span>Режим поиска: <b id="profileModeLabel">${modeIcon(u.mode).outerHTML} ${modeName(u.mode)}</b></span>
-                <span>⇄</span>
-              </div>
-              <div class="profile-menu-item" id="btnOpenSearchFilters">
-                <span><img class="sm-icon" src="/static/webapp/icons/filters.svg" alt="" /> Настройки фильтров поиска</span>
-                <span>→</span>
-              </div>
-              <h3 class="ph-group">Видимость и доступ</h3>
-              <button type="button" class="profile-menu-item" style="width:100%" id="phPause">
-                <span>Видимость и пауза</span><span>→</span>
-              </button>
-              <div class="profile-menu-item" id="btnOpenPrivacySettings">
-                <div style="display: flex; align-items: center; gap: 12px;">
-                  <span style="font-size: 20px;">${uiIcon("lock").outerHTML}</span>
-                  <div style="text-align: left;">
-                    <div class="settings-title">Настройки приватности</div>
-                    <div class="settings-caption">Онлайн, фото, сообщения, видимость данных</div>
-                  </div>
+              </section>
+              ${u.is_superadmin ? `
+                <div class="profile-menu-item admin-btn" id="btnOpenAdminHub">
+                  <span>${uiIcon("crown").outerHTML} Панель управления (Admin Hub)</span>
+                  <span style="font-size: 11px; background:linear-gradient(135deg, #FFB800, #FF6584); color:#fff; padding:3px 8px; border-radius:10px; font-weight:900;">GOD MODE</span>
                 </div>
-                <span>→</span>
-              </div>
-              <h3 class="ph-group">Приложение</h3>
-              <label class="profile-menu-item app-pref"><span>Тема оформления<small>Авто — как в Telegram или системе</small></span>
-                <select id="appTheme" aria-label="Тема оформления">
-                  <option value="auto">Авто</option>
-                  <option value="light">Светлая</option>
-                  <option value="dark">Тёмная</option>
-                </select>
-              </label>
-              ${[
-                ['motion','Анимации','Переходы между экранами и эффекты наград'],
-                ['vibration','Вибрация','Отклик при касаниях, если доступен'],
-                ['saver','Экономия трафика','Загружать фото в ленте только для открытой карточки']
-              ].map(([key,title,note]) => `
-                <label class="profile-menu-item app-pref">
-                  <span>${title}<small>${note}</small></span>
-                  <input type="checkbox" role="switch" aria-label="${title}" data-pref="${key}" ${preferences[key] ? 'checked' : ''}>
-                </label>`).join('')}
-              <div class="profile-menu-item" id="btnOpenOnboarding">
-                <span>${uiIcon("sparkles").outerHTML} О платформе и подарке</span>
-                <span>→</span>
-              </div>
-              <div class="profile-menu-item" id="btnToggleNotifications">
-                <div style="display: flex; align-items: center; gap: 12px;">
-                  <span style="font-size: 20px;">${uiIcon("bell").outerHTML}</span>
-                  <div style="text-align: left;">
-                    <div class="settings-title">Подсказки в приложении</div>
-                    <div class="settings-caption">Всплывающие уведомления на этом устройстве</div>
-                  </div>
-                </div>
-                <label class="ios-toggle" onclick="event.stopPropagation()">
-                  <input type="checkbox" id="notificationToggleInput" ${localStorage.getItem("studmatch_notifications") !== "0" ? "checked" : ""}>
-                  <span class="toggle-slider"></span>
-                </label>
-              </div>
-              <div class="profile-menu-item" id="btnResetSwipesProfile">
-                <span>${uiIcon("refresh").outerHTML} Сбросить историю свайпов</span>
-                <span>→</span>
-              </div>
-              <h3 class="ph-group">Уведомления</h3>
-              <details id="personalAlerts" style="padding:14px;color:var(--text-main)">
-                <summary style="cursor:pointer;font-weight:700">Личные уведомления в Telegram</summary>
-                <div style="display:grid;gap:14px;margin-top:16px"></div>
-              </details>
-              <h3 class="ph-group">Помощь и документы</h3>
-              <div class="profile-menu-item" id="btnOpenSupport">
-                <span><img class="sm-icon" src="/static/webapp/icons/chat.svg" alt="" /> Поддержка и обратная связь</span>
-                <span>→</span>
-              </div>
-              <div class="profile-menu-item" id="btnOpenPrivacyPolicy">
-                <span>${uiIcon("law").outerHTML} Правовые документы и cookies</span>
-                <span>→</span>
-              </div>
-              <h3 class="ph-group">Аккаунт</h3>
-              <button type="button" class="profile-menu-item" id="btnMiniSessions" aria-controls="miniSessions">Сессии Mini App</button>
-              <div id="miniSessions" aria-live="polite"></div>
-              <section id="accountSettings"></section>
-              <div class="profile-menu-item" id="btnLogoutProfile" style="color: #EF4444;">
-                <div style="display: flex; align-items: center; gap: 12px;">
-                  <span style="font-size: 20px;">${uiIcon("exit").outerHTML}</span>
-                  <div style="text-align: left;">
-                    <div class="settings-title">Выйти на этом устройстве</div>
-                    <div class="settings-caption">Сбросить сессию на этом устройстве</div>
-                  </div>
-                </div>
-                <span>→</span>
-              </div>
+              ` : ""}
             </div>
           </div>
         </div>
@@ -9102,6 +9144,32 @@
 
       accountPanel(container.querySelector('#accountSettings'));
       const options=container.querySelector('#phSettings');
+      const query = options.querySelector('#phQuery');
+      const empty = options.querySelector('.ph-empty');
+      const normalize = text => text.toLowerCase().replace(/ё/g, 'е');
+      function filterSettings() {
+        const terms = normalize(query.value.trim()).split(/\s+/);
+        let found = false;
+        for (const panel of options.querySelectorAll('.ph-panel, #btnOpenAdminHub')) {
+          const heading = panel.querySelector('.ph-group');
+          const rows = heading ? panel.querySelectorAll(':scope > :not(.ph-group)') : [panel];
+          let matches = false;
+          for (const row of rows) {
+            const label = normalize([heading?.textContent, row.textContent, row.dataset.keywords].join(' '));
+            row.hidden = !terms.every(term => label.includes(term));
+            if (!row.hidden) matches = true;
+          }
+          panel.hidden = !matches;
+          if (matches) found = true;
+        }
+        empty.hidden = found;
+      }
+      query.oninput = filterSettings;
+      options.querySelector('#phClear').onclick = () => {
+        query.value = '';
+        filterSettings();
+        query.focus();
+      };
       const alerts=options.querySelector('#personalAlerts');
       const body=alerts.querySelector('div');
       const alertUrl='/api/webapp/alert-center';
@@ -16583,7 +16651,7 @@
     triggerHaptic("light");
 
     document.querySelectorAll("#hrBottomNavWrap .hr-nav-tab-btn[data-hr-tab]").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.hrTab === resolved);
+      updateNavButton(btn, btn.dataset.hrTab === resolved);
     });
 
     const panes = {
@@ -18047,9 +18115,7 @@
     try {
       const savedMode = localStorage.getItem("studmatch_mode");
       if (savedMode && ["dating", "career", "projects"].includes(savedMode)) {
-        document.getElementById("pillDating")?.classList.toggle("active", savedMode === "dating");
-        document.getElementById("pillCareer")?.classList.toggle("active", savedMode === "career");
-        document.getElementById("pillProjects")?.classList.toggle("active", savedMode === "projects");
+        updateModeButtons(savedMode);
         document.body.classList.toggle("career-theme", savedMode === "career");
         document.body.classList.toggle("projects-theme", savedMode === "projects");
         if (savedMode === "projects") {
