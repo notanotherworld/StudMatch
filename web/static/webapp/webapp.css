@@ -14,6 +14,22 @@
    ============================================================================== */
 
 :root {
+  --type-caption: 12px;
+  --type-small: 13px;
+  --type-label: 14px;
+  --type-body: 16px;
+  --type-heading: 20px;
+  --space-control: 12px;
+  --surface-field: #fff;
+  --surface-tabs: #eef0f8;
+  --surface-nav: rgba(255,255,255,.97);
+  --surface-active: #ede9ff;
+  --text-danger: #b51f40;
+  --text-placeholder: #596781;
+  --text-accent: #4936aa;
+  --field-edge: #8992aa;
+  --focus-ring: #5941c5;
+  --action-fill: #5842c8;
   --primary: #6C5CE7;
   --primary-gradient: linear-gradient(135deg, #FF6584 0%, #6C5CE7 100%);
   --secondary-gradient: linear-gradient(135deg, #A8A5FF 0%, #6C5CE7 100%);
@@ -27,7 +43,7 @@
   --bg-glass-dark: rgba(26, 26, 36, 0.75);
   
   --text-main: #18181B;
-  --text-muted: #64748B;
+  --text-muted: #53617A;
   --text-light: #FFFFFF;
   
   --border-light: rgba(230, 233, 245, 0.8);
@@ -55,12 +71,23 @@
 
 [data-theme="dark"],
 body[data-theme="dark"] {
-  --bg-main: #0F0F14;
-  --bg-card: #1A1A24;
+  color-scheme: dark;
+  --surface-field: #29293d;
+  --surface-tabs: #242438;
+  --surface-nav: rgba(29,29,43,.98);
+  --surface-active: #403765;
+  --text-danger: #ff96aa;
+  --text-placeholder: #afb8cf;
+  --text-accent: #e0d9ff;
+  --field-edge: #777995;
+  --focus-ring: #b7a5ff;
+  --action-fill: #6652d9;
+  --bg-main: #101018;
+  --bg-card: #1D1D2B;
   --bg-glass: rgba(26, 26, 36, 0.88);
   --bg-glass-dark: rgba(15, 15, 20, 0.92);
-  --text-main: #F8FAFC;
-  --text-muted: #94A3B8;
+  --text-main: #F5F5FC;
+  --text-muted: #C5C6D9;
   --border-light: rgba(255, 255, 255, 0.08);
   --border-glass: rgba(255, 255, 255, 0.12);
   --shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.35);
@@ -75,7 +102,7 @@ body[data-theme="light"] {
   --bg-glass: rgba(255, 255, 255, 0.82);
   --bg-glass-dark: rgba(26, 26, 36, 0.75);
   --text-main: #18181B;
-  --text-muted: #64748B;
+  --text-muted: #53617A;
   --border-light: rgba(230, 233, 245, 0.8);
   --border-glass: rgba(255, 255, 255, 0.6);
   --shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.04);
@@ -86,12 +113,12 @@ body[data-theme="light"] {
 /* Temporarily disabled until dark theme redesign is ready:
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg-main: #0F0F14;
-    --bg-card: #1A1A24;
+    --bg-main: #101018;
+    --bg-card: #1D1D2B;
     --bg-glass: rgba(26, 26, 36, 0.88);
     --bg-glass-dark: rgba(15, 15, 20, 0.92);
-    --text-main: #F8FAFC;
-    --text-muted: #94A3B8;
+    --text-main: #F5F5FC;
+    --text-muted: #C5C6D9;
     --border-light: rgba(255, 255, 255, 0.08);
     --border-glass: rgba(255, 255, 255, 0.12);
     --shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.35);
@@ -2313,7 +2340,7 @@ body {
   width: calc(100% - 32px);
   max-width: 340px;
   height: 62px;
-  background: rgba(255, 255, 255, 0.95);
+  background: var(--surface-nav);
   backdrop-filter: blur(24px);
   -webkit-backdrop-filter: blur(24px);
   border-radius: 34px;
@@ -16940,3 +16967,52 @@ html.app-no-motion *,html.app-no-motion *::before,html.app-no-motion *::after {a
 #audiencePreview article {margin-top:16px;overflow-wrap:anywhere;font-size:14px;line-height:1.45;color:var(--ph-sub)}
 #audiencePreview article p {margin:8px 0;color:var(--text-main)}
 #audiencePreview img {display:block;width:100%;max-height:32dvh;object-fit:contain;margin:12px auto;border-radius:14px}
+
+/* Shared reading scale and control states, including Telegram theme changes. */
+.bottom-nav-wrap .floating-nav {
+  background: var(--surface-nav);
+  border-color: var(--border-glass);
+}
+.floating-nav :is(.nav-tab-btn,.hr-nav-tab-btn) { min-width: 0; color: var(--text-muted); }
+.floating-nav .nav-label { color: var(--text-muted); font-size: var(--type-caption); line-height: 1.2; }
+.floating-nav :is(.nav-tab-btn,.hr-nav-tab-btn).active {
+  background: var(--surface-active);
+  box-shadow: inset 0 0 0 1px var(--border-light);
+}
+.floating-nav :is(.nav-tab-btn,.hr-nav-tab-btn).active .nav-label {color: var(--text-accent)}
+.header-mode-toggle .mode-pill-btn.active span { font-size: var(--type-small); }
+:is(.filter-input,.filter-select,.filter-textarea,.chat-input,.match-quick-input,.projects-search-input,.career-search-input) {
+  font-size: var(--type-body); line-height: 1.4; min-width: 0;
+}
+:root :is(.filter-input,.filter-select,.filter-textarea,.chat-input,.match-quick-input,.projects-search-input,.career-search-input),
+#phSettings :is(select,input[type=number],input[type=text],input[type=time],textarea) {
+  background-color: var(--surface-field); color: var(--text-main); border-color: var(--field-edge);
+  caret-color: var(--focus-ring);
+}
+:root :is(.filter-input,.filter-textarea,.chat-input,.match-quick-input,.projects-search-input,.career-search-input)::placeholder,
+#phSettings input::placeholder { color: var(--text-placeholder); opacity: 1; }
+:root :is(.filter-input,.filter-select,.filter-textarea,.chat-input,.match-quick-input,.projects-search-input,.career-search-input):focus {
+  outline: 2px solid var(--focus-ring); outline-offset: 1px; border-color: var(--focus-ring);
+}
+#profileEditModal .profile-edit-tabs {background:var(--surface-tabs);padding:6px;gap:6px}
+#profileEditModal .profile-edit-tab-btn {color:var(--text-muted);font-size:var(--type-label);line-height:1.3}
+#profileEditModal .profile-edit-tab-btn.active {background:var(--action-fill);color:#fff;box-shadow:none}
+#profileEditModal :is(.filter-input,.filter-select,.filter-textarea) {font-size:var(--type-body);min-height:44px}
+#profileEditModal :is(.editor-hint,.filter-label), .filter-label {font-size:var(--type-label);line-height:1.4}
+#profileEditModal .editor-hint {padding:var(--space-control);color:var(--text-main)}
+#profileContainer .profile-stat .stat-label {font-size:var(--type-small);color:var(--text-muted);line-height:1.3}
+#profileContainer .ph-bar button,#profileContainer .profile-manage-btn {font-size:var(--type-label)}
+#profileContainer #btnMyEditTop {font-size:var(--type-body);background:var(--action-fill)}
+#profileContainer .profile-name-title {font-size:24px}
+#profileContainer .ph-sections h3 {font-size:var(--type-heading)}
+#phSettings .profile-menu-item {font-size:var(--type-body);line-height:1.4}
+#phSettings .app-pref small, #phSettings .settings-caption {
+  color:var(--text-muted);font-size:var(--type-label);line-height:1.4;font-weight:500;
+}
+#phSettings .settings-title {font-size:var(--type-body);color:var(--text-main);font-weight:700}
+#phSettings #btnLogoutProfile .settings-title {color:var(--text-danger)}
+#profileEditModal #saveProfileEditBtn {
+  background:linear-gradient(115deg,#ab2964,var(--action-fill));
+  font-size:var(--type-body);color:white;box-shadow:var(--shadow-sm);
+}
+#profileContainer .stat-label {text-transform:none;letter-spacing:normal}

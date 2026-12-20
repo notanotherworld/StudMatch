@@ -8987,8 +8987,8 @@
                   <div style="display:flex;align-items:center;gap:10px;">
                     <span style="font-size:20px;">${uiIcon("hr").outerHTML}</span>
                     <div style="text-align:left;">
-                      <div style="font-size:14.5px;font-weight:700;color:var(--text-main);">Я рекрутер (HR)</div>
-                      <div style="font-size:11.5px;color:var(--text-muted);font-weight:500;">${(u.hr_profiles && u.hr_profiles.length > 0) ? "Привязать ещё компанию по логину или инвайту" : "Войти в кабинет HR и искать кандидатов"}</div>
+                      <div class="settings-title">Я рекрутер (HR)</div>
+                      <div class="settings-caption">${(u.hr_profiles && u.hr_profiles.length > 0) ? "Привязать ещё компанию по логину или инвайту" : "Войти в кабинет HR и искать кандидатов"}</div>
                     </div>
                   </div>
                   <span>→</span>
@@ -9023,8 +9023,8 @@
                 <div style="display: flex; align-items: center; gap: 12px;">
                   <span style="font-size: 20px;">${uiIcon("lock").outerHTML}</span>
                   <div style="text-align: left;">
-                    <div style="font-size: 14.5px; font-weight: 700; color: var(--text-main);">Настройки приватности</div>
-                    <div style="font-size: 11.5px; color: var(--text-muted); font-weight: 500;">Онлайн, фото, сообщения, видимость данных</div>
+                    <div class="settings-title">Настройки приватности</div>
+                    <div class="settings-caption">Онлайн, фото, сообщения, видимость данных</div>
                   </div>
                 </div>
                 <span>→</span>
@@ -9054,8 +9054,8 @@
                 <div style="display: flex; align-items: center; gap: 12px;">
                   <span style="font-size: 20px;">${uiIcon("bell").outerHTML}</span>
                   <div style="text-align: left;">
-                    <div style="font-size: 14.5px; font-weight: 700; color: var(--text-main);">Подсказки в приложении</div>
-                    <div style="font-size: 11.5px; color: var(--text-muted); font-weight: 500;">Всплывающие уведомления на этом устройстве</div>
+                    <div class="settings-title">Подсказки в приложении</div>
+                    <div class="settings-caption">Всплывающие уведомления на этом устройстве</div>
                   </div>
                 </div>
                 <label class="ios-toggle" onclick="event.stopPropagation()">
@@ -9089,8 +9089,8 @@
                 <div style="display: flex; align-items: center; gap: 12px;">
                   <span style="font-size: 20px;">${uiIcon("exit").outerHTML}</span>
                   <div style="text-align: left;">
-                    <div style="font-size: 14.5px; font-weight: 700; color: #EF4444;">Выйти на этом устройстве</div>
-                    <div style="font-size: 11.5px; color: var(--text-muted); font-weight: 500;">Сбросить сессию на этом устройстве</div>
+                    <div class="settings-title">Выйти на этом устройстве</div>
+                    <div class="settings-caption">Сбросить сессию на этом устройстве</div>
                   </div>
                 </div>
                 <span>→</span>
