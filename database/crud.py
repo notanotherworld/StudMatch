@@ -9,6 +9,7 @@ import string
 import logging
 import json
 
+from .account import available_to, contact_allowed
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update, and_, or_, func, case, exists, Float
 from sqlalchemy.sql import expression
@@ -497,6 +498,7 @@ async def get_top_profiles(
                 visibility.permitted(mode),
                 is_complete_cond,
                 User.is_active == True,
+                available_to(viewer_id),
                 ~Profile.user_id.in_(swiped_ids),
                 *education,
             )
@@ -731,6 +733,7 @@ async def _select_profiles(db, viewer_id, mode, exclude_ids, *, prepared=None, s
         visibility.permitted(current_mode),
         is_complete_cond,
         User.is_active == True,
+        available_to(viewer_id),
         Profile.user_id != viewer_id,
         Profile.name.isnot(None),
         Profile.name != "",
@@ -1118,7 +1121,7 @@ async def get_user_matches(
                     selectinload(User.university),
                     selectinload(User.privacy),
                 )
-                .where(User.id.in_(partner_ids))
+                .where(User.id.in_(partner_ids), available_to(user_id))
             )
             for u in partners_res.scalars().all():
                 partners_map[u.id] = u
@@ -1815,6 +1818,7 @@ async def get_incoming_likes(
         User.is_active == True,
         Profile.is_visible == True,
         visibility.permitted('incoming'),
+        available_to(user_id),
         ~Swipe.from_user_id.in_(swiped_subq),
     ]
     if mode:
@@ -1858,6 +1862,7 @@ async def get_incoming_likes_count(
         User.is_active == True,
         Profile.is_visible == True,
         visibility.permitted('incoming'),
+        available_to(user_id),
         ~Swipe.from_user_id.in_(swiped_subq),
     ]
     if mode:
@@ -1917,7 +1922,7 @@ async def get_employer_profiles(
             EmployerProfileAccess.employer_id == employer_id,
             User.is_active == True,
             Profile.is_visible == True,
-            visibility.permitted('employers'),
+            visibility.permitted('employers'), User.deactivated.is_(False),
             or_(UserPrivacy.allow_employer_access.is_(None), UserPrivacy.allow_employer_access == True),
         )
     )
@@ -1950,7 +1955,7 @@ async def get_employer_profile_counts(
         EmployerProfileAccess.employer_id == employer_id,
         User.is_active == True,
         Profile.is_visible == True,
-        visibility.permitted('employers'),
+        visibility.permitted('employers'), User.deactivated.is_(False),
         or_(UserPrivacy.allow_employer_access.is_(None), UserPrivacy.allow_employer_access == True),
     ]
     if vacancy_id is not None:
@@ -2156,6 +2161,7 @@ async def get_projects_feed(
     deadline = Project.details["deadline"].as_string()
     where_conditions = [
         Project.is_active.is_(True), User.is_active.is_(True), fresh,
+        available_to(viewer_user_id),
         func.coalesce(Project.details['_state'].as_string(),'open')=='open',
         func.coalesce(Project.details['_full'].as_boolean(),False).is_(False),
         func.coalesce(Project.details["recruitment"].as_string(), "").not_in(STOPPED_RECRUITMENT),
@@ -4178,7 +4184,7 @@ async def send_campus_gift(
         return False, "Отправитель не найден.", None
 
     recipient = await get_user(db, recipient_id)
-    if not recipient or not recipient.is_active:
+    if not recipient or not await contact_allowed(db, sender_id, recipient_id):
         return False, "Получатель подарка не найден.", None
 
     # 1. Проверяем, есть ли подарок в личном инвентаре пользователя

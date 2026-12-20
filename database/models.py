@@ -192,11 +192,28 @@ class InterestTag(Base):
 # ─────────────────────────────────────────────────────────────
 # Пользователи
 # ─────────────────────────────────────────────────────────────
+class MiniSession(Base):
+    __tablename__ = 'mini_sessions'
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('users.id', ondelete='CASCADE'), index=True)
+    fingerprint: Mapped[str] = mapped_column(String(64), unique=True)
+    created_at: Mapped[int] = mapped_column(BigInteger)
+    expires_at: Mapped[int] = mapped_column(BigInteger, index=True)
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class AccountBlock(Base):
+    __tablename__ = 'account_blocks'
+    owner_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    target_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+
+
 class User(Base):
     __tablename__ = "users"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)  # Telegram user_id
     tg_username: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    deactivated: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     source_bot_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)  # ID бота-источника для мультибота
     email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, unique=True)
     email_verified: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -1457,6 +1474,16 @@ class ScoutInvite(Base):
     status: Mapped[str] = mapped_column(String(16))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class AlertCenter(Base):
+    __tablename__ = 'alert_center'
+    user_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    options: Mapped[dict] = mapped_column(JSON, default=dict)
+    counts: Mapped[dict] = mapped_column(JSON, default=dict)
+    oldest: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    last_sent: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    next_due: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), index=True)
 
 
 class ProjectNoticeSettings(Base):

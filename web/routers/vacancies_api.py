@@ -150,6 +150,9 @@ async def _resolve_hr_context_or_raise(
         raise HTTPException(status_code=401, detail="Требуется авторизация HR или привязанного рекрутера")
 
     payload = decode_token(token)
+    if payload and 'user_id' in payload:
+        from web.services.mini_sessions import require_session
+        await require_session(db, payload)
     if not payload:
         raise HTTPException(status_code=401, detail="Неверный или истёкший токен")
 
@@ -168,7 +171,7 @@ async def _resolve_hr_context_or_raise(
         except (TypeError, ValueError):
             raise HTTPException(status_code=401, detail="Неверный токен")
         user = await get_user(db, uid)
-        if not user or not user.is_active:
+        if not user or not user.is_active or user.deactivated:
             raise HTTPException(status_code=401, detail="Пользователь заблокирован или не найден")
         await update_user_last_active(db, user.id)
         req_emp_id = x_employer_id if x_employer_id is not None else employer_id
@@ -224,6 +227,9 @@ async def _resolve_match_actor(
         raise HTTPException(status_code=401, detail="Требуется авторизация")
 
     payload = decode_token(token)
+    if payload and 'user_id' in payload:
+        from web.services.mini_sessions import require_session
+        await require_session(db, payload)
     if not payload:
         raise HTTPException(status_code=401, detail="Неверный или истёкший токен")
 
@@ -249,7 +255,7 @@ async def _resolve_match_actor(
         except (TypeError, ValueError):
             raise HTTPException(status_code=401, detail="Неверный токен")
         user = await get_user(db, uid)
-        if not user or not user.is_active:
+        if not user or not user.is_active or user.deactivated:
             raise HTTPException(status_code=401, detail="Пользователь заблокирован или не найден")
         await update_user_last_active(db, user.id)
 
@@ -820,6 +826,9 @@ async def list_vacancy_matches_endpoint(
         raise HTTPException(status_code=401, detail="Требуется авторизация")
 
     payload = decode_token(token)
+    if payload and 'user_id' in payload:
+        from web.services.mini_sessions import require_session
+        await require_session(db, payload)
     if not payload:
         raise HTTPException(status_code=401, detail="Неверный или истёкший токен")
 
@@ -848,7 +857,7 @@ async def list_vacancy_matches_endpoint(
             except (TypeError, ValueError):
                 raise HTTPException(status_code=401, detail="Неверный токен")
             user = await get_user(db, uid)
-            if not user or not user.is_active:
+            if not user or not user.is_active or user.deactivated:
                 raise HTTPException(status_code=401, detail="Пользователь заблокирован или не найден")
             await update_user_last_active(db, user.id)
 
@@ -1212,6 +1221,9 @@ async def get_candidate_resume_pdf(
         raise HTTPException(status_code=401, detail="Требуется авторизация")
 
     payload = decode_token(token)
+    if payload and 'user_id' in payload:
+        from web.services.mini_sessions import require_session
+        await require_session(db, payload)
     if not payload:
         raise HTTPException(status_code=401, detail="Неверный или истёкший токен")
 

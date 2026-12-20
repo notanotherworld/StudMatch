@@ -1385,9 +1385,9 @@
         <button class="modal-close-btn" id="profileEditCloseBtn" aria-label="Закрыть"><img class="sm-icon sm-symbol" src="/static/webapp/icons/close.svg" alt="" /></button>
       </div>
 
-      <!-- Tabs: Dating vs Career vs Projects -->
-      <div class="profile-edit-tabs">
-        <button type="button" class="profile-edit-tab-btn active" data-edit-tab="dating">
+      <div class="profile-edit-tabs" role="group" aria-label="Разделы профиля">
+        <button type="button" class="profile-edit-tab-btn active" data-edit-tab="basic">Основное</button>
+        <button type="button" class="profile-edit-tab-btn" data-edit-tab="dating">
           <img class="sm-icon" src="/static/webapp/icons/likes.svg" alt="" /> Знакомства
         </button>
         <button type="button" class="profile-edit-tab-btn" data-edit-tab="career">
@@ -1399,8 +1399,8 @@
       </div>
 
       <div class="modal-body profile-edit-modal-body">
-        <!-- Tab 1: Dating Profile -->
-        <div class="profile-edit-pane active" id="paneEditDating">
+        <div class="profile-edit-pane active" id="paneEditBasic">
+          <p class="editor-hint">Имя и учёба общие для всех разделов. Выберите вуз из списка по названию или сокращению.</p>
           <div class="filter-group">
             <label class="filter-label" for="editDatingName"><img class="sm-icon" src="/static/webapp/icons/profile.svg" alt="" /> Имя:</label>
             <input type="text" id="editDatingName" class="filter-input" placeholder="Ваше имя" maxlength="100" />
@@ -1428,6 +1428,9 @@
             <input type="text" id="editDatingMajor" class="filter-input" placeholder="Например: Экономика, ИТ, Юриспруденция" maxlength="200" />
           </div>
 
+        </div>
+        <div class="profile-edit-pane" id="paneEditDating">
+          <p class="editor-hint">Расскажите, кого хотите встретить и чем заняться вместе. Добавьте интересы для начала разговора.</p>
           <div class="profile-edit-genders">
             <div class="filter-group">
               <label class="filter-label"><img class="sm-icon sm-symbol" src="/static/webapp/icons/pair.svg" alt="" /> Ваш пол:</label>
@@ -1466,9 +1469,7 @@
 
         <!-- Tab 2: Career Profile -->
         <div class="profile-edit-pane" id="paneEditCareer">
-          <p class="career-modal-subtitle">
-            Настройте профессиональную анкету для ленты нетворкинга и предложений работодателей.
-          </p>
+          <p class="editor-hint">Укажите желаемую должность, навыки и формат работы. Например: стажёр-аналитик, SQL и Excel, удалённо.</p>
 
           <div class="filter-group">
             <label class="filter-label" for="editCareerGoal"><img class="sm-icon sm-symbol" src="/static/webapp/icons/target.svg" alt="" /> Карьерная цель / О себе:</label>
@@ -1512,6 +1513,7 @@
 
         <!-- Tab 3: Projects Profile -->
         <div class="profile-edit-pane" id="paneEditProjects">
+          <p class="editor-hint">Назовите роль и добавьте навыки или пример проекта. Так команде будет проще понять, чем вы можете помочь.</p>
           <p class="career-modal-subtitle">
             Все поля необязательны. Из карьерной анкеты можно перенести навыки, цель, формат и портфолио только в пустые поля.
           </p>
@@ -1557,6 +1559,7 @@
       </div>
 
       <div class="modal-footer">
+        <div id="draftStatus" role="status"></div>
         <button class="btn-primary" id="saveProfileEditBtn" style="width: 100%; padding: 14px; font-weight: 700; border-radius: 14px;">
           <img class="sm-icon sm-symbol" src="/static/webapp/icons/save.svg" alt="" /> Сохранить изменения
         </button>

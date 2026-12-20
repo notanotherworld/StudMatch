@@ -44,6 +44,8 @@ async def test_swipe_does_not_wait_for_delivery_or_cleanup(monkeypatch, matched)
     user = SimpleNamespace(id=1, mode=b.ModeEnum.dating, is_active=True, profile=SimpleNamespace(name='A'))
     db = AsyncMock()
     db.scalar.return_value = None
+    monkeypatch.setattr(b, 'contact_allowed', AsyncMock(return_value=True))
+    monkeypatch.setattr(b.visibility, 'allowed', AsyncMock(return_value=True))
     ready = asyncio.Event()
     slow = asyncio.Event()
     started = asyncio.Event()
@@ -65,6 +67,7 @@ async def test_swipe_does_not_wait_for_delivery_or_cleanup(monkeypatch, matched)
     monkeypatch.setattr(b, 'send_like_notification', notify)
     monkeypatch.setattr(multi_bot, 'send_message_to_user', notify)
     monkeypatch.setattr(session, 'AsyncSessionLocal', MagicMock(return_value=AsyncMock()))
+    monkeypatch.setattr('database.alert_center.immediate', AsyncMock(return_value=True))
     try:
         await asyncio.wait_for(b.swipe_callback(cb, user, db), 1)
         await asyncio.wait_for(started.wait(), 1)
@@ -130,6 +133,8 @@ async def test_double_click_while_first_is_saving(monkeypatch):
     user = SimpleNamespace(id=1, mode=b.ModeEnum.dating, superlike_balance=2)
     db = AsyncMock()
     db.scalar.return_value = None
+    monkeypatch.setattr(b, 'contact_allowed', AsyncMock(return_value=True))
+    monkeypatch.setattr(b.visibility, 'allowed', AsyncMock(return_value=True))
     entered, finish = asyncio.Event(), asyncio.Event()
     async def save(*args, **kwargs):
         entered.set()

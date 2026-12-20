@@ -11,6 +11,8 @@ from urllib.parse import urlparse
 from fastapi import WebSocket, WebSocketDisconnect
 
 import database.session as _db_session
+from fastapi import HTTPException
+from web.services import mini_sessions
 from bot.config import settings
 from bot.utils import dynamic_settings
 from database.crud import get_user
@@ -133,6 +135,9 @@ class VacancyChatConnectionManager:
         for pkey, sockets in list(room.items()):
             for ws in list(sockets):
                 try:
+                    if not await mini_sessions.socket_active(ws, _get_session_factory()):
+                        dead.append((pkey, ws))
+                        continue
                     await ws.send_json(payload)
                 except Exception:
                     dead.append((pkey, ws))
@@ -230,10 +235,15 @@ async def vacancy_chat_websocket_endpoint(websocket: WebSocket, match_id: str) -
                 await websocket.close(code=1008)
                 return
             ws_user = await get_user(db, user_id)
-            if not ws_user or not ws_user.is_active:
+            if not ws_user or not ws_user.is_active or ws_user.deactivated:
                 await websocket.close(code=1008)
                 return
 
+            try:
+                websocket.mini_session_id = await mini_sessions.require_session(db, payload)
+            except HTTPException:
+                await websocket.close(code=1008)
+                return
             as_role = eff_role or ""
 
             is_candidate = match.candidate_user_id == ws_user.id
@@ -282,6 +292,8 @@ async def vacancy_chat_websocket_endpoint(websocket: WebSocket, match_id: str) -
     try:
         while True:
             data = await websocket.receive_json()
+            if not await mini_sessions.socket_active(websocket, session_factory):
+                return
             event_type = data.get("type") if isinstance(data, dict) else None
             if event_type == "ping":
                 await websocket.send_json({"type": "pong"})

@@ -55,6 +55,11 @@ class AuthMiddleware(BaseMiddleware):
                         pass
                 return
 
+            if user.deactivated:
+                text = 'Аккаунт деактивирован. Откройте Mini App, чтобы восстановить его.'
+                if isinstance(event, (Message, CallbackQuery)):
+                    await event.answer(text)
+                return
             await update_user_last_active(db, user.id)
             data["db"] = db
             data["user"] = user

@@ -8848,6 +8848,31 @@ img, video, canvas {
 }
 
 /* Gallery Grid (Reference 2: 2 vertical + 3 square) */
+/* Owner gallery: keep the full-screen viewer and its upload control separate. */
+.gallery-tools {
+  width: min(92vw, 420px); max-height: 90vh; overflow-y: auto;
+  border: 0; border-radius: 22px; padding: 16px; margin: auto;
+  color: var(--tg-theme-text-color, #202335); background: var(--tg-theme-bg-color, white);
+}
+.gallery-tools::backdrop { background: rgba(15, 17, 30, .65); }
+.gallery-tools [hidden] { display: none !important; }
+.gallery-tools img, .gallery-tools canvas {
+  display: block; width: 100%; height: min(32vh, 300px); object-fit: contain; margin: 10px auto;
+}
+.gallery-tools button, #profileContainer .gallery-manage {
+  width: 100%; min-height: 42px; border-radius: 12px; border: 0;
+  font: inherit; font-size: 14px; font-weight: 600; background: rgba(120,120,160,.14); color: inherit;
+}
+#profileContainer .gallery-manage { margin: 8px 0; color: var(--ph-action); }
+.gallery-tools button:disabled { opacity: .4; }
+.gallery-tools [aria-pressed=true], .gallery-tools [data-save] { background: #5846cb; color: white; }
+.gallery-tools .gallery-slots, .gallery-tools label { display: flex; gap: 6px; align-items: center; }
+.gallery-tools label { justify-content: space-between; font-size: 13px; }
+.gallery-tools input[type=range] { width: 52%; min-height: 34px; }
+.gallery-tools .gallery-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.gallery-tools p, .gallery-tools [role=alert] { margin: 10px 0; text-align: center; font-size: 14px; }
+.gallery-tools [data-cancel] { background: transparent; }
+
 .profile-gallery-grid {
   display: flex;
   flex-direction: column;
@@ -9459,6 +9484,13 @@ img, video, canvas {
 }
 
 /* ─── Unified Profile Edit Modal ────────────────────────────── */
+#profileEditModal .profile-edit-tabs {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;padding:4px 12px;flex-shrink:0}
+#profileEditModal .profile-edit-tab-btn {min-width:0;font-size:13px;padding:8px 2px;min-height:40px;border-radius:12px}
+#profileEditModal .profile-edit-tab-btn img {display:none}
+#profileEditModal .editor-hint {margin:0 0 16px;padding:12px;background:rgba(134,111,225,.12);border-radius:14px;font-size:13px;line-height:1.45}
+#profileEditModal .modal-footer {display:grid;grid-template-columns:minmax(0,1fr);gap:5px}
+#draftStatus {text-align:center;font-size:13px;overflow-wrap:anywhere}
+#draftStatus:empty {display:none}
 #profileEditModal {
   z-index: 260;
 }
@@ -16876,6 +16908,15 @@ select:has(> option[data-symbol="views"]:checked) { --campus-choice: url("/stati
 #profileContainer .profile-economy-btn {min-height:44px;background:#ffe295;color:#292442;padding:0 10px}
 #profileContainer .profile-card-section {padding:16px 0;margin:0;border-top:1px solid var(--ph-rule);box-shadow:none;border-radius:0}
 #profileContainer #phSettings {padding:0;margin:0;box-shadow:none;border:none;background:none;overflow:visible}
+#phSettings .app-pref {cursor:pointer;font-weight:700;line-height:1.35}
+#phSettings .app-pref small {display:block;margin-top:3px;color:var(--text-muted);font-weight:500;font-size:12px}
+#appTheme {flex:none;min-height:44px;background:var(--bg-main);color:var(--text-main);border:1px solid var(--ph-rule);padding:0 8px;border-radius:12px;font-size:14px}
+#phSettings .app-pref input {appearance:none;flex:none;width:46px;height:28px;padding:3px;margin:0;background:#788399;border:none;border-radius:16px;cursor:pointer}
+#phSettings .app-pref input:checked {background:#6955dc}
+#phSettings .app-pref input::before {content:'';display:block;width:22px;height:22px;background:white;border-radius:50%;transition:transform .16s ease}
+#phSettings .app-pref input:checked::before {transform:translateX(18px)}
+#phSettings .app-pref :focus-visible {outline:2px solid var(--ph-action);outline-offset:3px}
+html.app-no-motion *,html.app-no-motion *::before,html.app-no-motion *::after {animation:none!important;transition:none!important;scroll-behavior:auto!important}
 #phSettings .ph-group {color:var(--ph-action);font-size:14px;margin:22px 0 4px;font-weight:700}
 #phSettings .profile-menu-item {display:flex;justify-content:space-between;align-items:center;min-height:54px;padding:12px 4px;gap:8px;background:none;border:0;border-bottom:1px solid var(--ph-rule);border-radius:0;font:inherit;font-size:14px;text-align:left;color:var(--text-main);overflow-wrap:anywhere}
 #profileContainer :is(button,[role=button]):focus-visible {outline:2px solid var(--ph-action);outline-offset:2px}
@@ -16887,3 +16928,15 @@ select:has(> option[data-symbol="views"]:checked) { --campus-choice: url("/stati
 #profileContainer [data-profile-section] {display:grid;grid-template-columns:24px 1fr auto 12px;gap:10px;align-items:center;text-align:left;width:100%;min-height:52px;color:inherit;font:inherit;font-size:15px;background:none;border:0;border-bottom:1px solid var(--ph-rule);padding:4px}
 #profileContainer [data-profile-section] small {color:var(--ph-sub);font-size:13px}
 #profileContainer [data-profile-section] span {color:var(--ph-action);font-size:20px}
+#profileContainer #btnMyPreviewTop {grid-column:1/-1;grid-row:2}
+#audiencePreview {box-sizing:border-box;width:min(460px,94vw);max-height:85dvh;margin:auto;padding:16px;border:0;border-radius:22px;background:white;color:#231f38;overflow:auto;overscroll-behavior:contain}
+[data-theme=dark] #audiencePreview {background:#201c30;color:white}
+#audiencePreview::backdrop {background:#110d28aa}
+#audiencePreview header {display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+#audiencePreview h2 {margin:0;font-size:19px}
+#audiencePreview [role=group] {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+#audiencePreview button {min-width:44px;min-height:44px;border:0;border-radius:12px;background:var(--ph-soft);color:var(--ph-action);font-size:13px;font-weight:600;overflow-wrap:anywhere}
+#audiencePreview button[aria-pressed=true] {background:#5741ca;color:white}
+#audiencePreview article {margin-top:16px;overflow-wrap:anywhere;font-size:14px;line-height:1.45;color:var(--ph-sub)}
+#audiencePreview article p {margin:8px 0;color:var(--text-main)}
+#audiencePreview img {display:block;width:100%;max-height:32dvh;object-fit:contain;margin:12px auto;border-radius:14px}

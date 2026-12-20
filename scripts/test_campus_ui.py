@@ -301,6 +301,7 @@ async def test_profile_search_on_narrow_screen():
         body = page.locator("#profileEditModal .modal-body")
         assert await body.evaluate("el => el.scrollWidth <= el.clientWidth")
         await option.click()
+        await page.click('[data-edit-tab="dating"]')
         await page.locator('#editDatingTargetGenderPills [data-target="all"]').click()
         await page.locator("#saveProfileEditBtn").click()
         await page.locator("#profileEditModal").wait_for(state="hidden")

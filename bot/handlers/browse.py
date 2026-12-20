@@ -29,6 +29,7 @@ from bot.keyboards.swipe import (
 )
 from bot.states.fsm import LetterState
 from database import visibility
+from database.account import contact_allowed
 from database.crud import (
     get_next_profile, create_swipe, get_user, deduct_superlike,
     get_match_between_users, transfer_superlike_rating,
@@ -777,6 +778,7 @@ async def open_user_profile(callback: CallbackQuery, user: User, db: AsyncSessio
         target_id = int(callback.data.split(":")[2])
         target = await get_user(db, target_id)
         if not target or not target.is_active or not target.profile or not target.profile.is_visible or (
+            not await contact_allowed(db, user.id, target_id) or
             target_id != user.id and not await visibility.allowed(db, target_id, user.mode)
             and not await get_match_between_users(db, user.id, target_id)):
             await callback.answer("Анкета пользователя не найдена или скрыта.", show_alert=True)
@@ -1008,7 +1010,7 @@ async def view_match_profile(callback: CallbackQuery, user: User, db: AsyncSessi
             return
 
         partner = await get_user(db, partner_id)
-        if not partner or not partner.is_active or not partner.profile:
+        if not partner or not await contact_allowed(db, user.id, partner_id) or not partner.profile:
             await callback.answer("Анкета больше не найдена или была удалена.", show_alert=True)
             answered = True
             return
@@ -1165,11 +1167,13 @@ async def handle_gift_rating(callback: CallbackQuery, user: User, db: AsyncSessi
     # Отправляем уведомление получателю в боте
     sender_name = user.profile.name if (user.profile and user.profile.name) else "Студент"
     try:
-        await callback.bot.send_message(
-            chat_id=target_id,
-            text=f"⭐ <b>{html.escape(sender_name)}</b> отправил(а) тебе суперлайк (+1 к рейтингу)!",
-            parse_mode="HTML",
-        )
+        from database.alert_center import immediate
+        if await immediate(db, target_id, 'gifts'):
+            await callback.bot.send_message(
+                chat_id=target_id,
+                text=f"⭐ <b>{html.escape(sender_name)}</b> отправил(а) тебе суперлайк (+1 к рейтингу)!",
+                parse_mode="HTML",
+            )
     except Exception as e:
         logger.warning(f"Failed to notify target user {target_id} of rating gift: {e}")
 
@@ -1333,9 +1337,12 @@ async def _deliver_like(bot, sender_id, target_id, mode, action, letter=None):
     from database.session import AsyncSessionLocal
     async with AsyncSessionLocal() as db:
         sender = await get_user(db, sender_id)
-        if not sender or not sender.is_active or sender.mode != mode:
+        if not sender or not await contact_allowed(db, target_id, sender_id) or not await contact_allowed(db, sender_id, target_id) or sender.mode != mode:
             return
         if await get_match_between_users(db, sender_id, target_id, mode=mode):
+            return
+        from database.alert_center import immediate
+        if not await immediate(db, target_id, 'likes'):
             return
         await send_like_notification(bot=bot, from_user=sender, target_user_id=target_id,
                                      action=action, db=db, letter_text=letter)
@@ -1524,7 +1531,7 @@ async def process_incoming_like(callback: CallbackQuery, user: User, db: AsyncSe
         await callback.message.answer("Анкета больше не найдена.")
         return
 
-    if not await visibility.allowed(db, target_id, like_mode):
+    if not await contact_allowed(db, user.id, target_id) or not await visibility.allowed(db, target_id, like_mode):
         await callback.message.answer("Анкета скрыта.")
         return
     is_match = await create_swipe(db, from_id=user.id, to_id=target_id, action=SwipeAction.like, mode=like_mode)
@@ -1550,8 +1557,8 @@ async def process_incoming_like(callback: CallbackQuery, user: User, db: AsyncSe
         )
 
         # Уведомляем инициатора первого лайка
-        from bot.utils.multi_bot import send_message_to_user
-        spawn(send_message_to_user,
+        from database.alert_center import send_match
+        spawn(send_match,
                 target_id,
                 f"🎉 <b>Это взаимно!</b>\n\n"
                 f"<b>{html.escape(my_name)}</b> ответил(а) взаимностью на твой лайк!\n\n"
@@ -1644,6 +1651,7 @@ async def prompt_letter(callback: CallbackQuery, state: FSMContext, user: User, 
 
     target = await get_user(db, target_id)
     if not target or not target.is_active or not target.profile or not target.profile.is_visible or (
+            not await contact_allowed(db, user.id, target_id) or
             target_id != user.id and not await visibility.allowed(db, target_id, user.mode)
             and not await get_match_between_users(db, user.id, target_id)):
         await callback.answer("Пользователь не найден.", show_alert=True)
@@ -1724,7 +1732,7 @@ async def swipe_callback(callback: CallbackQuery, user: User, db: AsyncSession):
 
 
 async def _save_and_advance(callback, user, db, action_str, target_id):
-    if not await visibility.allowed(db, target_id, user.mode):
+    if not await contact_allowed(db, user.id, target_id) or not await visibility.allowed(db, target_id, user.mode):
         await callback.message.answer("Анкета скрыта. Обновите ленту.")
         return
     # Проверяем существующий свайп ДО списания суперлайка и трекинга дейликов (BOT-H13)
@@ -1803,8 +1811,8 @@ async def _save_and_advance(callback, user, db, action_str, target_id):
         )
 
         # Уведомляем вторую сторону
-        from bot.utils.multi_bot import send_message_to_user
-        spawn(send_message_to_user,
+        from database.alert_center import send_match
+        spawn(send_match,
                 target_id,
                 f"🎉 <b>Это взаимно!</b>\n\n"
                 f"<b>{html.escape(my_name)}</b> и ты понравились друг другу!\n\n"
@@ -2151,7 +2159,7 @@ async def send_letter(message: Message, state: FSMContext, user: User, db: Async
         await message.answer("Ошибка отправки письма.")
         return
 
-    if not await visibility.allowed(db, target_id, user.mode) and not await get_match_between_users(db, user.id, target_id):
+    if not await contact_allowed(db, user.id, target_id) or (not await visibility.allowed(db, target_id, user.mode) and not await get_match_between_users(db, user.id, target_id)):
         await message.answer("Анкета скрыта.")
         return
     raw_msg = message.text or message.caption or ""
@@ -2214,8 +2222,8 @@ async def send_letter(message: Message, state: FSMContext, user: User, db: Async
             parse_mode="HTML",
             reply_markup=match_keyboard(match_id=match_id),
         )
-        from bot.utils.multi_bot import send_message_to_user
-        spawn(send_message_to_user,
+        from database.alert_center import send_match
+        spawn(send_match,
                 target_id,
                 f"🎉 <b>Это взаимно!</b>\n\n"
                 f"<b>{html.escape(my_name)}</b> и ты понравились друг другу!\n\n"

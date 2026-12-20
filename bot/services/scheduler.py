@@ -460,10 +460,11 @@ async def streak_reminders_loop(bot: Bot) -> None:
 
 
 async def project_alert_loop():
-    from database import project_notices as notices
+    from database import alert_center, project_notices as notices
     while True:
         try:
-            for find, work in ((notices.pending, notices.flush), (notices.subscribers, notices.collect)):
+            for find, work in ((notices.pending, notices.flush), (notices.subscribers, notices.collect),
+                               (alert_center.pending, alert_center.flush)):
                 async with AsyncSessionLocal() as db:
                     users = await find(db)
                 for uid in users:

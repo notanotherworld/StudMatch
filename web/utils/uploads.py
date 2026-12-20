@@ -29,20 +29,33 @@ except Exception:
     pass
 
 
-def _verify_image_bytes(data: bytes) -> Optional[str]:
-    """Проверяет, что байты являются реальным изображением JPEG/PNG/WEBP, и возвращает безопасное расширение."""
+def _normalize_image(data: bytes, sanitize: bool) -> Optional[tuple[str, bytes]]:
+    """Decode one bounded frame; never serve original metadata or trailing bytes."""
+    from PIL import ImageOps
     try:
-        with Image.open(io.BytesIO(data)) as img:
-            fmt = (img.format or "").upper()
+        with Image.open(io.BytesIO(data), formats=list(ALLOWED_PIL_FORMATS)) as img:
+            fmt = img.format
+            if img.width * img.height > 25_000_000 or getattr(img, "is_animated", False):
+                return None
             img.verify()
-        if fmt not in ALLOWED_PIL_FORMATS:
-            return None
-        return {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp"}[fmt]
+        with Image.open(io.BytesIO(data), formats=[fmt]) as img:
+            img.load()
+            extension = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp"}[fmt]
+            if not sanitize:
+                return extension, data
+            ImageOps.exif_transpose(img, in_place=True)
+            clean = img.convert("RGB" if fmt == "JPEG" else "RGBA")
+            clean.info.clear()
+            output = io.BytesIO()
+            clean.save(output, format=fmt, quality=92)
+            if output.tell() > MAX_FILE_SIZE:
+                return None
+            return extension, output.getvalue()
     except Exception:
         return None
 
 
-async def save_avatar_upload(upload_file: Optional[UploadFile]) -> Optional[str]:
+async def save_avatar_upload(upload_file: Optional[UploadFile], *, sanitize: bool = False) -> Optional[str]:
     """
     Валидирует (чанками + проверка реального формата через Pillow) и асинхронно сохраняет аватарку.
     Возвращает URL-путь вида '/static/uploads/avatars/<uuid>.<ext>' или None.
@@ -76,9 +89,10 @@ async def save_avatar_upload(upload_file: Optional[UploadFile]) -> Optional[str]
             return None
 
         content = b"".join(chunks)
-        verified_ext = await asyncio.to_thread(_verify_image_bytes, content)
-        if not verified_ext:
+        normalized = await asyncio.to_thread(_normalize_image, content, sanitize)
+        if not normalized:
             return None
+        verified_ext, content = normalized
 
         unique_filename = f"{uuid.uuid4().hex}{verified_ext}"
         target_path = os.path.join(UPLOAD_DIR, unique_filename)

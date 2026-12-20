@@ -13,7 +13,7 @@ import re
 from contextlib import asynccontextmanager
 from weakref import WeakValueDictionary
 from datetime import datetime, timezone, timedelta
-from typing import Optional, List, Dict, Any, Set, Tuple, Union
+from typing import Literal, Optional, List, Dict, Any, Set, Tuple, Union
 from urllib.parse import parse_qsl, quote
 
 import os
@@ -34,6 +34,7 @@ import uuid
 
 from bot.config import settings
 from database import visibility
+from web.services import mini_sessions
 from database.models import StudentProof
 from database.session import AsyncSessionLocal
 from database.campuses import (
@@ -167,16 +168,22 @@ def verify_telegram_init_data(init_data: str, bot_token: str) -> Optional[Dict[s
         return None
 
 
-def create_student_token(user_id: int, tg_username: Optional[str] = None) -> str:
+def create_student_token(user_id: int, tg_username: Optional[str] = None, *, managed=False) -> str:
     """Генерация JWT-токена для студента."""
     expire = datetime.now(timezone.utc) + timedelta(days=STUDENT_SESSION_TTL_DAYS)
     payload = {
         "user_id": user_id,
         "tg_username": tg_username,
         "role": "student",
+        "jti": uuid.uuid4().hex,
+        "managed": managed,
         "exp": expire,
     }
     return jwt.encode(payload, SECRET, algorithm=ALGORITHM)
+
+
+from database.account import available_to, contact_allowed
+from . import account
 
 
 async def get_current_student(
@@ -205,8 +212,14 @@ async def get_current_student(
     user = await get_user(db, int(user_id))
     if not user or not user.is_active:
         raise HTTPException(status_code=401, detail="Пользователь заблокирован или не найден")
+    request.state.mini_session_id = await mini_sessions.require_session(db, payload)
+    if user.deactivated and not request.url.path.startswith('/api/webapp/account/') and request.url.path != '/api/webapp/account':
+        raise HTTPException(403, 'account_deactivated')
     await update_user_last_active(db, user.id)
     return user
+
+
+router.include_router(account.routes(get_current_student, get_db))
 
 
 # ─── WebApp Rate Limiting (H10) ──────────────────────────────
@@ -442,7 +455,8 @@ async def webapp_auth(
         user.superlike_balance = max(user.superlike_balance or 0, 9999)
         await db.commit()
 
-    token = create_student_token(user.id, user.tg_username)
+    token = create_student_token(user.id, user.tg_username, managed=True)
+    await mini_sessions.require_session(db, jwt.decode(token, SECRET, algorithms=[ALGORITHM]), issuing=True)
     response.set_cookie(
         key="student_token",
         value=token,
@@ -478,6 +492,7 @@ async def webapp_auth(
     return {
         "status": "ok",
         "token": token,
+        "deactivated": user.deactivated,
         "maintenance": {
             "is_active": is_maintenance,
             "message": maintenance_message,
@@ -510,9 +525,31 @@ async def webapp_auth(
     }
 
 
+@router.get("/api/webapp/sessions")
+async def webapp_sessions(request: Request, student: User = Depends(get_current_student),
+                          db: AsyncSession = Depends(get_db)):
+    rows = await mini_sessions.active_sessions(db, student.id, request.state.mini_session_id)
+    return {"status": "ok", "sessions": rows}
+
+
+@router.post("/api/webapp/sessions/{sid}/revoke")
+async def revoke_session(sid: str, request: Request, student: User = Depends(get_current_student),
+                         db: AsyncSession = Depends(get_db)):
+    if sid == request.state.mini_session_id:
+        raise HTTPException(409, "Используйте выход из аккаунта")
+    await mini_sessions.revoke(db, student.id, sid)
+    return {"status": "ok"}
+
+
 @router.post("/api/webapp/logout")
-async def webapp_logout(response: Response):
-    """Сброс сессии студента и удаление авторизационной cookie."""
+async def webapp_logout(response: Response, request: Request = None, db: AsyncSession = Depends(get_db)):
+    if request is not None:
+        try:
+            student = await get_current_student(request, request.headers.get('authorization'), db)
+            await mini_sessions.revoke(db, student.id, request.state.mini_session_id)
+        except HTTPException as exc:
+            if exc.status_code not in (401, 404):
+                raise
     response.delete_cookie(
         key="student_token",
         httponly=True,
@@ -699,7 +736,7 @@ async def webapp_swipe(
     if payload.target_id == student_id:
         raise HTTPException(status_code=400, detail="Нельзя свайпать самого себя")
 
-    if not await visibility.allowed(db, payload.target_id, user_mode):
+    if not await contact_allowed(db, student.id, payload.target_id) or not await visibility.allowed(db, payload.target_id, user_mode):
         raise HTTPException(status_code=404, detail="Анкета скрыта")
 
     # Проверяем существующий свайп ДО списания суперлайка и трекинга дейликов (API-H8, API-C2)
@@ -781,14 +818,14 @@ async def webapp_swipe(
             # Отправка Telegram-уведомления партнеру в фоновом режиме без раскрытия Telegram
             try:
                 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
-                from bot.utils.multi_bot import send_message_to_user
+                from database.alert_center import send_match
                 my_prof = await get_profile(db, student_id)
                 student_name = my_prof.name if (my_prof and my_prof.name) else "Студент"
                 chat_url = f"{settings.webapp_url}?startapp=chat_{match_id_str}" if match_id_str else settings.webapp_url
                 kb = InlineKeyboardMarkup(inline_keyboard=[[
                     InlineKeyboardButton(text="💬 Открыть чат в приложении", web_app=WebAppInfo(url=chat_url))
                 ]])
-                await send_message_to_user(
+                await send_match(
                     partner.id,
                     (
                         f"🎉 <b>Это взаимно!</b>\n\n"
@@ -796,7 +833,6 @@ async def webapp_swipe(
                         f"Начните общение во внутреннем чате приложения 💬"
                     ),
                     source_bot_id=getattr(partner, "source_bot_id", None),
-                    db=db,
                     reply_markup=kb,
                 )
             except Exception as e:
@@ -858,6 +894,9 @@ class ChatConnectionManager:
         for uid, ws_set in list(room.items()):
             for ws in list(ws_set):
                 try:
+                    if not await mini_sessions.socket_active(ws, AsyncSessionLocal):
+                        dead_conns.append((uid, ws))
+                        continue
                     await ws.send_json(message)
                 except Exception:
                     dead_conns.append((uid, ws))
@@ -875,6 +914,10 @@ async def notify_partner_about_message(
     recipient_id: int, sender_name: str, message_text: str, match_id: str
 ):
     import time
+    from database.alert_center import immediate
+    async with AsyncSessionLocal() as db:
+        if not await immediate(db, recipient_id, 'messages'):
+            return
     now = time.time()
     cache_key = f"{match_id}:{recipient_id}"
     last_notified = _chat_notify_timestamps.get(cache_key, 0)
@@ -1040,6 +1083,8 @@ async def webapp_get_match_messages(
         raise HTTPException(status_code=403, detail="Доступ запрещён")
 
     partner_id = match.user2_id if match.user1_id == student.id else match.user1_id
+    if not await contact_allowed(db, student.id, partner_id):
+        raise HTTPException(403, 'Чат недоступен')
     partner = await get_user(db, partner_id)
     if not partner:
         raise HTTPException(status_code=404, detail="Собеседник не найден")
@@ -1190,6 +1235,8 @@ async def webapp_send_message(
         raise HTTPException(status_code=403, detail="Доступ запрещён")
 
     partner_id = match.user2_id if match.user1_id == student.id else match.user1_id
+    if not await contact_allowed(db, student.id, partner_id):
+        raise HTTPException(403, 'Чат недоступен')
     partner_privacy = await get_or_create_user_privacy(db, partner_id)
     msg_perm = partner_privacy.message_permission or "matches"
     if msg_perm == "nobody":
@@ -1251,6 +1298,8 @@ async def webapp_request_telegram(
         raise HTTPException(status_code=403, detail="Доступ запрещён")
 
     partner_id = match.user2_id if match.user1_id == student.id else match.user1_id
+    if not await contact_allowed(db, student.id, partner_id):
+        raise HTTPException(403, 'Чат недоступен')
     partner = await get_user(db, partner_id)
     if not partner:
         raise HTTPException(status_code=404, detail="Собеседник не найден")
@@ -1274,7 +1323,8 @@ async def webapp_request_telegram(
             from bot.utils.multi_bot import send_message_to_user
 
             # Уведомляем собеседника
-            if student.tg_username:
+            from database.alert_center import immediate
+            if student.tg_username and await immediate(db, partner.id, 'messages'):
                 clean_my_tg = student.tg_username.lstrip("@").strip()
                 kb_partner = InlineKeyboardMarkup(inline_keyboard=[[
                     InlineKeyboardButton(text="💬 Написать в Telegram", url=f"https://t.me/{clean_my_tg}")
@@ -1292,7 +1342,7 @@ async def webapp_request_telegram(
                 )
 
             # Уведомляем инициатора
-            if partner.tg_username:
+            if partner.tg_username and await immediate(db, student.id, 'messages'):
                 clean_partner_tg = partner.tg_username.lstrip("@").strip()
                 kb_me = InlineKeyboardMarkup(inline_keyboard=[[
                     InlineKeyboardButton(text="💬 Написать в Telegram", url=f"https://t.me/{clean_partner_tg}")
@@ -1485,7 +1535,12 @@ async def websocket_chat_endpoint(websocket: WebSocket, match_id: str):
 
     async with AsyncSessionLocal() as db:
         ws_user = await get_user(db, user_id)
-        if not ws_user or not ws_user.is_active:
+        if not ws_user or not ws_user.is_active or ws_user.deactivated:
+            await websocket.close(code=1008)
+            return
+        try:
+            websocket.mini_session_id = await mini_sessions.require_session(db, payload)
+        except HTTPException:
             await websocket.close(code=1008)
             return
         match = await get_match_by_id(db, match_uuid)
@@ -1493,6 +1548,10 @@ async def websocket_chat_endpoint(websocket: WebSocket, match_id: str):
             await websocket.close(code=1008)
             return
 
+        peer = match.user2_id if match.user1_id == user_id else match.user1_id
+        if not await contact_allowed(db, user_id, peer):
+            await websocket.close(code=1008)
+            return
     await chat_manager.connect(websocket, match_id, user_id)
     # Оповещаем собеседника в этой комнате о входе в сеть
     await chat_manager.broadcast_to_match(match_id, {
@@ -1502,7 +1561,14 @@ async def websocket_chat_endpoint(websocket: WebSocket, match_id: str):
     try:
         while True:
             data = await websocket.receive_json()
+            if not await mini_sessions.socket_active(websocket, AsyncSessionLocal):
+                return
             event_type = data.get("type")
+            if event_type in ('typing', 'read'):
+                async with AsyncSessionLocal() as db:
+                    if not await contact_allowed(db, user_id, peer) or not await contact_allowed(db, peer, user_id):
+                        await websocket.close(code=1008)
+                        return
             if event_type == "ping":
                 await websocket.send_json({"type": "pong"})
             elif event_type == "typing":
@@ -1849,7 +1915,7 @@ async def webapp_stories(
         .where(
             and_(
                 User.id != student.id,
-                User.is_active.is_(True),
+                User.is_active.is_(True), available_to(student.id),
                 Profile.is_visible.is_(True),
                 visibility.permitted('dating'),
                 Profile.is_complete.is_(True),
@@ -1873,7 +1939,7 @@ async def webapp_stories(
             .where(
                 and_(
                     User.id.notin_(existing_ids),
-                    User.is_active.is_(True),
+                    User.is_active.is_(True), available_to(student.id),
                     Profile.is_visible.is_(True),
                     visibility.permitted('dating'),
                     Profile.is_complete.is_(True),
@@ -1951,6 +2017,67 @@ async def webapp_stories(
 
 
 # ─── API: Профиль текущего студента ──────────────────────────
+@router.get("/api/webapp/profile/preview/{audience}")
+async def audience_preview(
+    audience: Literal["student", "matched", "employer", "founder"],
+    student: User = Depends(get_current_student),
+    db: AsyncSession = Depends(get_db),
+):
+    """Owner-only projections, without running a feed or assuming a viewer identity."""
+    from database.models import ScoutConsent
+    from database.project_rank import ROLE, labels
+    from services.vacancy_matching import extract_candidate_skills, serialize_candidate_card
+
+    def preview(note, **fields):
+        card = {k: v for k, v in fields.items() if v not in (None, '', [])}
+        return JSONResponse({'status': 'ok', 'card': card, 'note': note},
+                            headers={'Cache-Control': 'private, no-store'})
+
+    uid = student.id
+    user = await db.scalar(select(User).where(User.id == uid).options(
+        selectinload(User.profile), selectinload(User.privacy), selectinload(User.university)))
+    if not user or not user.is_active or not user.profile:
+        return preview('Анкета недоступна.')
+    p, privacy = user.profile, user.privacy
+    channel = {'student': 'dating', 'employer': 'employers', 'founder': 'projects'}
+    if audience != 'matched' and (not p.is_visible or not await visibility.allowed(db, uid, channel[audience])):
+        return preview('Анкета недоступна для нового поиска. Проверьте видимость и паузу.')
+
+    if audience == 'founder':
+        consent = await db.get(ScoutConsent, uid)
+        roles = labels(p.project_role, ROLE) | labels((p.project_preferences or {}).get('roles'), ROLE)
+        if user.is_fake or not p.is_complete or not consent or not consent.token or not roles:
+            return preview('Анкета недоступна в поиске участников. Нужны заполненная анкета, роль и согласие на приглашения.')
+        return preview('В поиске видна только подходящая роль. Совместимость зависит от проекта. '
+                       'Карьера и портфолио передаются отдельно по согласию в конкретном отклике.',
+                       roles=sorted(roles))
+
+    if audience == 'employer':
+        if not p.career_is_complete or (privacy and not privacy.allow_employer_access):
+            return preview('Анкета недоступна в подборе. Проверьте карьерную анкету и доступ работодателей.')
+        skills = await extract_candidate_skills(db, [p])
+        hr = serialize_candidate_card(user, p, privacy, skills[uid])
+        keys = ('name', 'age', 'year', 'major', 'university', 'career_goal', 'career_work_format',
+                'skills', 'career_portfolio_url', 'rating_score', 'photos')
+        return preview('Карточка подбора до мэтча. Показ зависит от вакансии. Доступ к резюме проверяется отдельно.',
+                       **{k: hr[k] for k in keys})
+
+    if audience == 'student' and not p.is_complete:
+        return preview('Анкета недоступна в знакомствах. Завершите заполнение.')
+    hidden = set(privacy.private_photos or []) if privacy else set()
+    photos = [resolve_photo_url(pid) for pid in (p.photos or [p.avatar_file_id])
+              if pid and str(pid).strip() not in hidden]
+    tags = await db.scalars(select(InterestTag.name).where(InterestTag.id.in_(p.interest_ids or [])))
+    note = ('После взаимного мэтча доступны и закрытые фото. Здесь только открытые. '
+            'Telegram — только после взаимного открытия контактов.' if audience == 'matched' else
+            'Карточка в знакомствах. Показ зависит от фильтров другого студента.')
+    return preview(note, name=p.name, major=p.major, goal=p.goal, custom_interests=p.custom_interests,
+                   tags=list(tags), university=user.university.short_name if user.university else None,
+                   age=None if privacy and privacy.hide_age else p.age,
+                   year=None if privacy and privacy.hide_course else p.year,
+                   rating_score=round(p.rating_score or 0, 1), photos=list(filter(None, photos)))
+
+
 @router.get("/api/webapp/profile")
 async def webapp_profile(
     student: User = Depends(get_current_student),
@@ -2443,7 +2570,7 @@ async def webapp_upload_profile_photo(
             raise HTTPException(status_code=400, detail="Достигнут лимит: максимум 6 фотографий в профиле")
 
         from web.utils.uploads import save_avatar_upload
-        photo_url = await save_avatar_upload(photo)
+        photo_url = await save_avatar_upload(photo, sanitize=True)
         if not photo_url:
             raise HTTPException(status_code=400, detail="Неверный формат или размер файла (поддерживаются JPG, PNG, WEBP до 10MB)")
 
@@ -2455,6 +2582,64 @@ async def webapp_upload_profile_photo(
         "photos": resolved_photos,
         "photo_url": resolve_photo_url(photo_url),
     }
+
+
+class GallerySnapshot(BaseModel):
+    photos: list[str]
+    private: list[StrictBool]
+
+    def check(self, photos, hidden):
+        if (self.photos != list(map(resolve_photo_url, photos)) or
+                self.private != [pid in hidden for pid in photos]):
+            raise HTTPException(409, "Галерея изменилась. Обнови профиль.")
+
+
+class GalleryOrder(GallerySnapshot):
+    order: list[StrictInt]
+
+
+@router.post("/api/webapp/profile/photos/reorder")
+async def reorder_gallery(payload: GalleryOrder, student: User = Depends(get_current_student),
+                          db: AsyncSession = Depends(get_db)):
+    async with _edit_gallery(db, student.id) as (photos, hidden):
+        payload.check(photos, hidden)
+        if sorted(payload.order) != list(range(len(photos))):
+            raise HTTPException(409, "Неверный порядок фотографий")
+        photos[:] = [photos[i] for i in payload.order]
+        if any(pid not in hidden for pid in photos) and photos[0] in hidden:
+            raise HTTPException(409, "Скрытое фото нельзя сделать главным перестановкой")
+    return {"status": "ok", "photos": list(map(resolve_photo_url, photos))}
+
+
+@router.post("/api/webapp/profile/photos/replace")
+async def replace_gallery_photo(snapshot: str = Form(...), index: int = Form(...),
+                                photo: UploadFile = File(...), student: User = Depends(get_current_student),
+                                db: AsyncSession = Depends(get_db)):
+    from web.utils import uploads
+    try:
+        expected = GallerySnapshot.model_validate_json(snapshot)
+    except ValueError:
+        raise HTTPException(400, "Неверные данные галереи")
+    uploaded = None
+    try:
+        async with _edit_gallery(db, student.id) as (photos, hidden):
+            expected.check(photos, hidden)
+            if not 0 <= index < len(photos):
+                raise HTTPException(409, "Фотография не найдена")
+            uploaded = await uploads.save_avatar_upload(photo, sanitize=True)
+            if not uploaded:
+                raise HTTPException(400, "Выбери JPG, PNG или WebP до 10 МБ и 25 Мп")
+            if photos[index] in hidden:
+                hidden.add(uploaded)
+            photos[index] = uploaded
+    except Exception:
+        if uploaded:
+            try:
+                os.remove(os.path.join(uploads.UPLOAD_DIR, os.path.basename(uploaded)))
+            except OSError:
+                logger.warning("Не удалось удалить несохранённое фото", exc_info=True)
+        raise
+    return {"status": "ok", "photos": list(map(resolve_photo_url, photos))}
 
 
 @router.delete("/api/webapp/profile/photos")
@@ -2691,11 +2876,13 @@ async def webapp_send_rating(
     try:
         from bot.utils.multi_bot import send_message_to_user
         sender_name = html.escape(result.get("sender_name") or "Студент")
-        await send_message_to_user(
-            payload.target_user_id,
-            f"⭐ <b>{sender_name}</b> отправил(а) тебе суперлайк (+1 к рейтингу)!",
-            db=db,
-        )
+        from database.alert_center import immediate
+        if await immediate(db, payload.target_user_id, 'gifts'):
+            await send_message_to_user(
+                payload.target_user_id,
+                f"⭐ <b>{sender_name}</b> отправил(а) тебе суперлайк (+1 к рейтингу)!",
+                db=db,
+            )
     except Exception as e:
         logger.warning(f"Failed to notify recipient of superlike rating gift: {e}")
 
@@ -2877,7 +3064,7 @@ async def webapp_career_feed(
         .where(
             and_(
                 User.id != student.id,
-                User.is_active.is_(True),
+                User.is_active.is_(True), available_to(student.id),
                 Profile.is_visible.is_(True),
                 visibility.permitted('career'),
                 or_(
@@ -3096,7 +3283,7 @@ async def webapp_teams(student: User = Depends(get_current_student), db: AsyncSe
         query = (select(Profile.user_id, Profile.photos, Profile.avatar_file_id, UserPrivacy.private_photos)
                  .join(User, User.id == Profile.user_id)
                  .outerjoin(UserPrivacy, UserPrivacy.user_id == Profile.user_id)
-                 .where(Profile.user_id.in_(ids), User.is_active.is_(True)))
+                 .where(Profile.user_id.in_(ids), User.is_active.is_(True), available_to(student.id)))
         for uid, photos, avatar, hidden in await db.execute(query):
             first = (photos or [avatar])[0]
             if first and str(first) not in {str(item) for item in hidden or []}:
@@ -4063,7 +4250,7 @@ async def webapp_get_user_details(
         }
 
     target = await get_user(db, user_id)
-    if not target or not target.is_active:
+    if not target or not await contact_allowed(db, student.id, user_id):
         raise HTTPException(status_code=404, detail="Пользователь не найден")
 
     # BUG-08 FIX: Защита от прямого обхода пейвола через GET /api/webapp/user/{user_id}
@@ -4287,7 +4474,7 @@ async def webapp_get_hall_of_fame(
         .join(User, Profile.user_id == User.id)
         .options(selectinload(User.university), selectinload(User.privacy))
         .where(
-            User.is_active.is_(True),
+            User.is_active.is_(True), available_to(student.id),
             Profile.is_complete.is_(True),
             Profile.is_visible.is_(True),
             visibility.permitted('dating'),
@@ -4358,7 +4545,7 @@ async def webapp_get_hall_of_fame(
             .select_from(Profile)
             .join(User, Profile.user_id == User.id)
             .where(
-                User.is_active.is_(True),
+                User.is_active.is_(True), available_to(student.id),
                 Profile.is_complete.is_(True),
                 Profile.is_visible.is_(True),
                 visibility.permitted('dating'),
@@ -5767,7 +5954,10 @@ async def _notify_gift_recipient_bg(
     """Отправляет Telegram-уведомление о подарке в фоне через бота-источника получателя."""
     try:
         from bot.utils.multi_bot import send_message_to_user
-        await send_message_to_user(recipient_id, text, source_bot_id=source_bot_id)
+        from database.alert_center import immediate
+        async with AsyncSessionLocal() as db:
+            if await immediate(db, recipient_id, 'gifts'):
+                await send_message_to_user(recipient_id, text, source_bot_id=source_bot_id, db=db)
     except Exception as e:
         logger.warning(f"Failed to send gift Telegram notification to {recipient_id}: {e}")
 
@@ -6344,6 +6534,30 @@ async def scout_answer(ident: uuid.UUID, action: str, student: User = Depends(ge
     from database import scouting
     await _scout_call(scouting.answer(db, student.id, ident, action))
     return {'status': 'ok'}
+
+
+class PersonalAlerts(BaseModel):
+    model_config = {'extra': 'forbid'}
+    mode: Optional[str] = Field(None, pattern='^(instant|daily|weekly|off)$')
+    start: Optional[StrictInt] = Field(None, ge=0, le=23)
+    end: Optional[StrictInt] = Field(None, ge=0, le=23)
+    likes: Optional[StrictBool] = None
+    matches: Optional[StrictBool] = None
+    messages: Optional[StrictBool] = None
+    gifts: Optional[StrictBool] = None
+
+
+@router.get('/api/webapp/alert-center')
+async def personal_alert_options(student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from database.alert_center import settings
+    return {'status': 'ok', 'options': await settings(db, student.id)}
+
+
+@router.post('/api/webapp/alert-center')
+async def personal_alert_save(payload: PersonalAlerts, student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from database.alert_center import configure
+    opts = await configure(db, student.id, **payload.model_dump(exclude_none=True))
+    return {'status': 'ok', 'options': opts}
 
 
 class ProjectAlertOptions(BaseModel):

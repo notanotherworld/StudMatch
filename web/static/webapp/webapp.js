@@ -325,7 +325,9 @@
 
   // Haptic feedback helper
   function triggerHaptic(type = "light") {
+    if (!preferences.vibration) return;
     try {
+      if (!tg?.HapticFeedback) return navigator.vibrate?.(12);
       if (tg && tg.HapticFeedback) {
         if (type === "success" || type === "warning" || type === "error") {
           tg.HapticFeedback.notificationOccurred(type);
@@ -357,6 +359,10 @@
     fetchOpts.headers = headers;
 
     const res = await fetch(url, fetchOpts);
+    if (res.status === 401 && res.headers.get('X-Session-Ended')) {
+      endMiniSession();
+      return {status: 'error', _httpOk: false, httpStatus: 401};
+    }
     if (res.status === 401 && !options._retried && !options.skipAuthRetry) {
       console.warn("[StudMatch] Token expired or 401, re-authenticating...");
       await authenticateUser();
@@ -372,6 +378,7 @@
       data = { status: "error", ok: false, detail: `Ошибка ответа сервера (${res.status})` };
     }
     if (data && typeof data === "object") {
+      if (data.detail === 'account_deactivated') showPausedAccount();
       data.httpStatus = res.status;
       data._httpOk = res.ok;
       if (!res.ok) {
@@ -385,6 +392,111 @@
       }
     }
     return data;
+  }
+
+  function showPausedAccount() {
+    if (document.getElementById('pausedAccount')) return;
+    const dialog = document.createElement('dialog');
+    dialog.id = 'pausedAccount';
+    dialog.style.cssText = 'width:min(90vw,420px);box-sizing:border-box;border:none;border-radius:20px;background:var(--bg,#222);color:var(--text,#fff)';
+    dialog.oncancel = event => event.preventDefault();
+    document.body.append(dialog);
+    dialog.showModal();
+    accountPanel(dialog);
+  }
+
+  async function accountPanel(root) {
+    root.style.display = 'grid';
+    root.style.gap = '10px';
+    const status = document.createElement('small');
+    status.setAttribute('role','status');
+    const controls = document.createElement('div');
+    controls.style.cssText = 'display:grid;gap:8px;min-width:0';
+    root.replaceChildren(controls, status);
+    function add(tag, text, parent=controls) {
+      const el = document.createElement(tag);
+      el.textContent = text;
+      parent.append(el);
+      return el;
+    }
+    function button(text, fn, parent) {
+      const el = add('button', text, parent);
+      el.type = 'button';
+      el.className = 'profile-menu-item';
+      el.style.cssText = 'color:inherit;width:100%;padding:12px;border-radius:12px;background:rgba(127,127,127,.15)';
+      el.onclick = fn;
+    }
+    function input(label, parent) {
+      const el = add('input','',parent);
+      el.placeholder = label;
+      el.setAttribute('aria-label',label);
+      el.style.cssText = 'min-width:0;padding:12px;border-radius:10px';
+      return el;
+    }
+    let busy = false;
+    async function send(path='', method='GET', body) {
+      if (busy) return;
+      busy = true;
+      status.textContent = 'Загрузка…';
+      try {
+        const data = await apiFetch('/api/webapp/account'+path,{method,body:JSON.stringify(body)});
+        if (!data._httpOk) throw Error(typeof data.detail === 'string' ? data.detail : 'Проверьте введённые данные');
+        status.textContent = '';
+        if (path === '/reactivate') return location.reload();
+        if (path === '/deactivate') return showPausedAccount();
+        if (path === '/export') {
+          const {httpStatus, _httpOk, ...personal} = data;
+          const link = document.createElement('a');
+          link.href = URL.createObjectURL(new Blob([JSON.stringify(personal,null,2)],{type:'application/json'}));
+          link.download = 'studmatch.json';
+          link.click();
+          setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+          return;
+        }
+        controls.replaceChildren();
+        if (data.deactivated) {
+          add('strong','Аккаунт деактивирован');
+          button('Восстановить аккаунт',()=>send('/reactivate','POST'));
+        }
+        add('strong','Чёрный список');
+        if (!data.blocked.length) add('small','Список пуст');
+        for (const id of data.blocked) button(`Разблокировать ID ${id}`,()=>send(`/blocks/${id}`,'DELETE'));
+        const target = input('Telegram ID');
+        target.inputMode = 'numeric';
+        button('Заблокировать',()=>{
+          const id = target.value.trim();
+          if (!/^[1-9]\d{0,15}$/.test(id)) return status.textContent = 'Введите числовой Telegram ID';
+          send('/blocks/'+id,'PUT');
+        });
+        button('Скачать данные (JSON)',()=>send('/export'));
+        if (!data.deactivated) {
+          add('small','Деактивация приостановит доступ и скроет анкету из ленты. Данные сохранятся.');
+          button('Деактивировать аккаунт',()=>send('/deactivate','POST'));
+        }
+        if (data.deletion_pending) add('small','Запрос на удаление передан администрации.');
+        else {
+          const box = add('div','');
+          box.style.cssText = 'display:grid;gap:8px';
+          const reset = () => {
+            box.replaceChildren();
+            button('Запросить удаление',()=>{
+              box.replaceChildren();
+              add('small','Администрация рассмотрит запрос на удаление аккаунта и данных. Удаление необратимо. Введите УДАЛИТЬ.',box);
+              const confirmation = input('УДАЛИТЬ',box);
+              button('Подтвердить запрос',()=>{
+                if (confirmation.value !== 'УДАЛИТЬ') return status.textContent='Введите УДАЛИТЬ';
+                send('/deletion','POST',{confirmation:confirmation.value});
+              },box);
+              button('Отмена',()=>{ if (!busy) { status.textContent=''; reset(); } },box);
+            },box);
+          };
+          reset();
+        }
+      } catch (e) { status.textContent = e.message || 'Ошибка соединения'; }
+      finally { busy = false; }
+    }
+    button('Загрузить настройки',()=>send());
+    await send();
   }
 
   function getEffectiveEmployerId() {
@@ -610,6 +722,55 @@
     currentDetailsSheetUserId = null;
   }
 
+  let sessionEnded = false;
+  function endMiniSession() {
+    sessionEnded = true;
+    resetAllClientState();
+    const notice = document.createElement('p');
+    notice.style.cssText = 'padding:32px;text-align:center';
+    notice.textContent = 'Сессия завершена. Откройте приложение заново в Telegram.';
+    document.body.replaceChildren(notice);
+    tg?.close?.();
+  }
+
+  async function loadMiniSessions() {
+    const panel = document.getElementById('miniSessions');
+    if (!panel) return;
+    panel.textContent = 'Загрузка…';
+    try {
+      const data = await apiFetch('/api/webapp/sessions', {cache: 'no-store'});
+      if (!data._httpOk || !Array.isArray(data.sessions)) throw new Error();
+      panel.replaceChildren();
+      for (const item of data.sessions) {
+        const row = document.createElement('div');
+        row.style.padding = '10px 0';
+        const label = item.current ? 'Текущая сессия' : 'Другая сессия';
+        row.textContent = `${label} · ${new Date(item.created_at * 1000).toLocaleString('ru-RU')}`;
+        if (!item.current) {
+          const button = document.createElement('button');
+          button.className = 'profile-menu-item';
+          button.textContent = 'Завершить сессию';
+          button.onclick = async () => {
+            if (!window.confirm('Завершить эту сессию Mini App?')) return;
+            button.disabled = true;
+            try {
+              const result = await apiFetch(`/api/webapp/sessions/${encodeURIComponent(item.id)}/revoke`, {method: 'POST'});
+              if (!result._httpOk || result.status !== 'ok') throw new Error();
+              row.remove();
+            } catch {
+              button.disabled = false;
+              button.textContent = 'Не удалось завершить. Повторить';
+            }
+          };
+          row.append(button);
+        }
+        panel.append(row);
+      }
+    } catch {
+      panel.textContent = 'Не удалось загрузить. Нажмите «Сессии Mini App» ещё раз.';
+    }
+  }
+
   async function handleLogout() {
     triggerHaptic("medium");
     const confirmLogout = () => {
@@ -627,29 +788,24 @@
 
     triggerHaptic("heavy");
     try {
-      await fetch("/api/webapp/logout", {
+      const result = await fetch("/api/webapp/logout", {
         method: "POST",
         headers: {
           "Authorization": state.token ? `Bearer ${state.token}` : "",
           "Content-Type": "application/json"
         }
       });
-    } catch (e) {
-      console.warn("[Auth] Logout request failed:", e);
+      if (!result.ok && result.status !== 401) throw new Error();
+    } catch {
+      window.alert('Не удалось выйти. Попробуйте ещё раз.');
+      return;
     }
-
-    resetAllClientState();
-
-    if (tg && typeof tg.close === "function") {
-      tg.close();
-    } else {
-      window.location.reload();
-    }
+    endMiniSession();
   }
 
   // 1. Авторизация
   async function authenticateUser() {
-    if (isAuthenticating) return;
+    if (sessionEnded || isAuthenticating) return;
     isAuthenticating = true;
 
     if (reconnectTimer) {
@@ -708,6 +864,11 @@
               "Content-Type": "application/json"
             }
           });
+          if (profRes.status === 401 && profRes.headers.get('X-Session-Ended')) return endMiniSession();
+          if (profRes.status === 403 && (await profRes.clone().json()).detail === 'account_deactivated') {
+            state.token = tokenToTry;
+            return showPausedAccount();
+          }
           if (profRes.ok) {
             const profData = await profRes.json();
             if (profData && profData.status === "ok" && profData.user) {
@@ -715,6 +876,7 @@
                 console.log("[StudMatch] Re-used valid saved session token for user:", profData.user.id);
                 state.token = tokenToTry;
                 state.currentUser = profData.user;
+                loadPreferences();
                 localStorage.setItem("studmatch_token", tokenToTry);
                 localStorage.setItem("studmatch_tg_user_id", String(profData.user.id));
                 if (profData.maintenance) {
@@ -808,7 +970,9 @@
         }
         retryCount = 0;
         state.token = data.token;
+        if (data.deactivated) return showPausedAccount();
         state.currentUser = data.user;
+        loadPreferences();
         localStorage.setItem("studmatch_token", data.token);
         localStorage.setItem("studmatch_tg_user_id", String(data.user.id));
         updateHeaderUser();
@@ -2377,7 +2541,7 @@
     deckEmpty.style.display = "none";
 
     // Рендерим до 3 карточек в стеке
-    const visibleCards = remaining.slice(0, 3).reverse();
+    const visibleCards = remaining.slice(0, preferences.saver ? 1 : 3).reverse();
     visibleCards.forEach((item, index) => {
       const isTop = index === visibleCards.length - 1;
       const cardEl = (item.is_project || state.currentUser?.mode === "projects")
@@ -3723,6 +3887,138 @@
   window.openFullscreenGallery = openFullscreenGallery;
   window.closeFullscreenGallery = closeFullscreenGallery;
 
+  function manageGallery(raw) {
+    const snapshot = { photos: raw.map(p => p.url), private: raw.map(p => p.is_private) };
+    const dialog = document.createElement("dialog");
+    dialog.className = "gallery-tools";
+    dialog.setAttribute("aria-label", "Управление фото");
+    dialog.innerHTML = `
+      <div class="gallery-slots"></div>
+      <p data-access></p>
+      <img alt="Предпросмотр" />
+      <canvas hidden aria-label="Предпросмотр обрезки"></canvas>
+      <div data-controls hidden>
+        <label>Масштаб<input type="range" data-zoom min="1" max="4" step="0.05" value="1"></label>
+        <label>По горизонтали<input type="range" data-x value="50"></label>
+        <label>По вертикали<input type="range" data-y value="50"></label>
+      </div>
+      <div class="gallery-actions">
+        <button data-left>← Раньше</button><button data-right>Позже →</button>
+        <button data-crop>Обрезать</button><button data-replace>Заменить</button>
+      </div>
+      <input hidden type="file" accept="image/jpeg,image/png,image/webp">
+      <div role="alert"></div>
+      <button data-save hidden>Сохранить</button>
+      <button data-cancel>Отмена</button>`;
+    document.body.append(dialog);
+    const get = selector => dialog.querySelector(selector);
+    const image = get("img"), canvas = get("canvas"), input = get("input[type=file]");
+    const error = get("[role=alert]"), save = get("[data-save]");
+    let index = 0, replacement, localUrl, busy = false;
+    const release = () => {
+      if (localUrl) URL.revokeObjectURL(localUrl);
+      localUrl = replacement = null;
+      input.value = "";
+    };
+    dialog.onclose = () => { release(); dialog.remove(); };
+    dialog.oncancel = event => { if (busy) event.preventDefault(); };
+    get("[data-cancel]").onclick = () => dialog.close();
+    function orderFor(delta) {
+      const order = raw.map((_, i) => i);
+      const next = index + delta;
+      if (!raw[next]) return null;
+      [order[index], order[next]] = [next, index];
+      return raw[order[0]].is_private && raw.some(p => !p.is_private) ? null : order;
+    }
+    function select(i, file = null) {
+      release();
+      index = i;
+      replacement = file;
+      if (file) localUrl = URL.createObjectURL(file);
+      error.textContent = "";
+      image.hidden = false;
+      image.src = localUrl || raw[i].url;
+      canvas.hidden = get("[data-controls]").hidden = true;
+      save.hidden = !file;
+      save.disabled = get("[data-crop]").disabled = true;
+      get("[data-left]").disabled = !!file || !orderFor(-1);
+      get("[data-right]").disabled = !!file || !orderFor(1);
+      get("[data-access]").textContent = `Фото ${i + 1} · ${raw[i].is_private ? "Скрытое" : "Открытое"} · Видимость сохранится`;
+      dialog.querySelectorAll("[data-slot]").forEach((btn, n) => btn.setAttribute("aria-pressed", String(n === i)));
+    }
+    raw.forEach((p, i) => {
+      const btn = document.createElement("button");
+      btn.dataset.slot = i;
+      btn.textContent = String(i + 1);
+      btn.onclick = () => select(i);
+      get(".gallery-slots").append(btn);
+    });
+    image.onload = () => { save.disabled = get("[data-crop]").disabled = false; };
+    image.onerror = () => { error.textContent = "Не удалось открыть фото. Выбери другое."; };
+    get("[data-replace]").onclick = () => input.click();
+    input.onchange = () => {
+      const file = input.files[0];
+      if (!file) return;
+      if (file.size > 10485760 || !["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+        error.textContent = "Выбери JPG, PNG или WebP до 10 МБ";
+        input.value = "";
+        return;
+      }
+      select(index, file);
+    };
+    function draw() {
+      const w = image.naturalWidth, h = image.naturalHeight;
+      const side = Math.max(1, Math.floor(Math.min(w, h) / get("[data-zoom]").value));
+      const x = (w - side) * get("[data-x]").value / 100;
+      const y = (h - side) * get("[data-y]").value / 100;
+      canvas.width = canvas.height = Math.min(1600, side);
+      canvas.getContext("2d").drawImage(image, x, y, side, side, 0, 0, canvas.width, canvas.height);
+    }
+    get("[data-controls]").oninput = draw;
+    get("[data-crop]").onclick = () => {
+      get("[data-zoom]").value = 1;
+      get("[data-x]").value = get("[data-y]").value = 50;
+      draw();
+      image.hidden = get("[data-left]").disabled = get("[data-right]").disabled = true;
+      canvas.hidden = get("[data-controls]").hidden = save.hidden = false;
+    };
+    async function submit(order) {
+      if (busy) return;
+      busy = dialog.inert = true;
+      error.textContent = "Сохраняем…";
+      try {
+        let body;
+        if (order) {
+          body = JSON.stringify({ ...snapshot, order });
+        } else {
+          const photo = canvas.hidden ? replacement : await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", 0.94));
+          if (!photo) throw new Error();
+          body = new FormData();
+          body.append("index", index);
+          body.append("snapshot", JSON.stringify(snapshot));
+          body.append("photo", photo, canvas.hidden ? photo.name : "crop.jpg");
+        }
+        const result = await apiFetch(`/api/webapp/profile/photos/${order ? "reorder" : "replace"}`, { method: "POST", body });
+        if (result?.status === "ok" || result?.httpStatus === 409) {
+          dialog.close();
+          showAppToast(result.status === "ok" ? "Галерея обновлена" : "Галерея изменилась. Проверь фото.");
+          await loadProfile();
+        } else {
+          error.textContent = result?.detail || "Не удалось сохранить фото";
+        }
+      } catch {
+        error.textContent = "Не удалось сохранить. Проверь фото и попробуй снова.";
+      } finally {
+        busy = dialog.inert = false;
+      }
+    }
+    get("[data-left]").onclick = () => submit(orderFor(-1));
+    get("[data-right]").onclick = () => submit(orderFor(1));
+    save.onclick = () => submit(null);
+    select(0);
+    dialog.showModal();
+  }
+
   // ─── Gallery Grid Builder (2 Top + 3/4 Bottom) ──────────────────────
   function buildGalleryGridHtml(photos, photosMeta, isOwnProfile = false) {
     const rawList = Array.isArray(photos) ? photos : [];
@@ -4941,6 +5237,61 @@
   }
 
   // 7.1. Модальное окно настроек приватности профиля
+  function showAudiencePreview() {
+    const modal = document.createElement('dialog');
+    modal.id = 'audiencePreview';
+    modal.setAttribute('aria-labelledby', 'previewTitle');
+    modal.innerHTML = `<header><h2 id="previewTitle">Как меня видят</h2>
+      <form method="dialog"><button aria-label="Закрыть">✕</button></form></header>
+      <div role="group" aria-label="Кто смотрит"></div><article aria-live="polite"></article>`;
+    document.getElementById('profileContainer').append(modal);
+    modal.onclose = () => modal.remove();
+    const group = modal.querySelector('[role=group]');
+    const article = modal.querySelector('article');
+    const labels = {name:'Имя', age:'Возраст', year:'Курс', university:'Вуз', major:'Специальность',
+      goal:'Цель', tags:'Интересы', custom_interests:'Увлечения', rating_score:'Рейтинг',
+      career_goal:'Карьерная цель', career_work_format:'Формат', skills:'Навыки',
+      career_portfolio_url:'Портфолио', roles:'Возможные роли'};
+    let sequence = 0;
+    async function load(role) {
+      const request = ++sequence;
+      for (const button of group.children) button.setAttribute('aria-pressed', String(button.dataset.audience === role));
+      article.textContent = 'Загрузка…';
+      try {
+        const data = await apiFetch('/api/webapp/profile/preview/' + role);
+        if (!modal.open || request !== sequence) return;
+        if (!data?.card || !data.note) throw new Error('preview');
+        article.textContent = data.note;
+        for (const src of data.card.photos || []) {
+          const photo = new Image();
+          photo.alt = 'Фото анкеты';
+          photo.src = src;
+          article.append(photo);
+        }
+        for (const [key, label] of Object.entries(labels)) {
+          const value = data.card[key];
+          if (value == null) continue;
+          const line = document.createElement('p');
+          line.textContent = `${label}: ${Array.isArray(value) ? value.join(', ') : value}`;
+          article.append(line);
+        }
+      } catch {
+        if (request === sequence) article.textContent = 'Не удалось загрузить. Нажмите на роль ещё раз.';
+      }
+    }
+    for (const [role, title] of Object.entries({student:'Студент', matched:'После мэтча',
+                                               employer:'Работодатель', founder:'Основатель проекта'})) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.audience = role;
+      button.textContent = title;
+      button.onclick = () => load(role);
+      group.append(button);
+    }
+    modal.showModal();
+    load('student');
+  }
+
   async function showVisibility(change) {
     const modal = document.getElementById("visibilityModal");
     const body = document.getElementById("visibilityActions");
@@ -5426,14 +5777,7 @@
 
     const u = state.currentUser || {};
 
-    // 1. Установка активной вкладки (dating, career или projects)
-    let activeTab = initialTab;
-    if (!activeTab) {
-      if (u.mode === "career") activeTab = "career";
-      else if (u.mode === "projects") activeTab = "projects";
-      else activeTab = "dating";
-    }
-    switchProfileEditTab(activeTab);
+    switchProfileEditTab(initialTab || "basic");
 
     // 2. Заполнение полей Знакомств
     const nameInput = document.getElementById("editDatingName");
@@ -5507,6 +5851,7 @@
 
     originalProfile = structuredClone(u);
     initialForm = readProfileForm(false);
+    draftStatus('');
     initialForm.university_id = originalProfile.university_id ?? null;
     initialForm.interest_ids = [...(originalProfile.interest_ids || [])].sort((a, b) => a - b);
     document.getElementById("editDatingTagsCloud").replaceChildren();
@@ -5525,7 +5870,13 @@
     });
   }
 
-  function closeProfileEditModal() {
+  const draftStatus = text => document.getElementById('draftStatus').textContent=text;
+  function hasDraft(){
+    const form=readProfileForm(true);
+    return !form || editUniversity.changed || Object.keys(changedFields(form,initialForm,originalProfile).expected).length>0;
+  }
+  function closeProfileEditModal(force) {
+    if(force!==true && (document.getElementById('saveProfileEditBtn').disabled || (hasDraft() && !window.confirm('Закрыть без сохранения изменений?')))) return;
     editUniversity.stopSearch();
     triggerHaptic("light");
     const modal = document.getElementById("profileEditModal");
@@ -5550,7 +5901,10 @@
   function switchProfileEditTab(tabName) {
     document.querySelectorAll(".profile-edit-tab-btn").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.editTab === tabName);
+      btn.setAttribute('aria-pressed',String(btn.dataset.editTab===tabName));
     });
+    document.getElementById('paneEditBasic').classList.toggle('active',tabName==='basic');
+    document.querySelector('#profileEditModal .modal-body').scrollTop=0;
     const datingPane = document.getElementById("paneEditDating");
     const careerPane = document.getElementById("paneEditCareer");
     const projectsPane = document.getElementById("paneEditProjects");
@@ -5717,12 +6071,17 @@
     if (!form) return;
     const payload = changedFields(form, initialForm, originalProfile);
     if ("project_preferences" in payload && !readProjectPreferences(true)) return;
-    if ("name" in payload && !payload.name) return showAppToast("Укажите ваше имя");
+    if ("name" in payload && !payload.name) {switchProfileEditTab('basic'); return showAppToast("Укажите ваше имя");}
     if ("age" in payload && (!Number.isInteger(payload.age) || payload.age < 18 || payload.age > 60)) {
+      switchProfileEditTab('basic');
       return showAppToast("Возраст должен быть от 18 до 60 лет");
     }
-    if (!editUniversity.validate(() => switchProfileEditTab("dating"))) return;
-    if (!Object.keys(payload.expected).length) return closeProfileEditModal();
+    if (!editUniversity.validate(() => switchProfileEditTab("basic"))) return;
+    if (!Object.keys(payload.expected).length) return closeProfileEditModal(true);
+    const area=document.querySelector('#profileEditModal .modal-body');
+    if(area.inert)return;
+    area.inert=true;
+    draftStatus('Сохраняем…');
 
     if (saveBtn) {
       saveBtn.disabled = true;
@@ -5752,17 +6111,20 @@
           }
         }
 
-        closeProfileEditModal();
+        closeProfileEditModal(true);
         await loadProfile();
       } else {
+        draftStatus(res?.detail || 'Не сохранено. Повторите попытку.');
         triggerHaptic("error");
         showAppToast(res?.detail || "Не удалось сохранить анкету");
       }
     } catch (err) {
       console.error("Save profile error:", err);
+      draftStatus('Не сохранено. Проверьте соединение и повторите.');
       triggerHaptic("error");
       showAppToast("Ошибка соединения при сохранении");
     } finally {
+      area.inert=false;
       if (saveBtn) {
         saveBtn.disabled = false;
         setSymbolLabel(saveBtn, "💾 Сохранить изменения");
@@ -5771,6 +6133,10 @@
   }
 
   function setupProfileEditListeners() {
+    const editor=document.querySelector('#profileEditModal .modal-body');
+    const refreshDraft=()=>{if(!editor.inert && initialForm)draftStatus(hasDraft()?'Есть несохранённые изменения':'');};
+    editor.addEventListener('input',refreshDraft);
+    editor.addEventListener('click',e=>{if(e.target.closest('button,.edit-tag-chip,.gender-pill'))queueMicrotask(refreshDraft);});
     document.getElementById("profileEditCloseBtn")?.addEventListener("click", closeProfileEditModal);
 
     const modal = document.getElementById("profileEditModal");
@@ -8338,6 +8704,7 @@
       if (!data.user) return;
       const u = data.user;
       state.currentUser = u;
+      loadPreferences();
       updateHrRoleHeaderUI();
       if (u.rewind_count !== undefined) {
         updateRewindBadges(u.rewind_count);
@@ -8510,6 +8877,7 @@
               <button class="profile-manage-btn primary" id="btnMyEditTop">
                 <span style="font-size:16px;">${uiIcon("edit").outerHTML}</span> Редактировать
               </button>
+              <button type="button" class="profile-manage-btn secondary" id="btnMyPreviewTop" aria-haspopup="dialog">Как меня видят</button>
               <button class="profile-manage-btn secondary" id="btnMyFiltersTop">
                 <span style="font-size:16px;"><img class="sm-icon" src="/static/webapp/icons/filters.svg" alt="" /></span> Фильтры
               </button>
@@ -8662,6 +9030,22 @@
                 <span>→</span>
               </div>
               <h3 class="ph-group">Приложение</h3>
+              <label class="profile-menu-item app-pref"><span>Тема оформления<small>Авто — как в Telegram или системе</small></span>
+                <select id="appTheme" aria-label="Тема оформления">
+                  <option value="auto">Авто</option>
+                  <option value="light">Светлая</option>
+                  <option value="dark">Тёмная</option>
+                </select>
+              </label>
+              ${[
+                ['motion','Анимации','Переходы между экранами и эффекты наград'],
+                ['vibration','Вибрация','Отклик при касаниях, если доступен'],
+                ['saver','Экономия трафика','Загружать фото в ленте только для открытой карточки']
+              ].map(([key,title,note]) => `
+                <label class="profile-menu-item app-pref">
+                  <span>${title}<small>${note}</small></span>
+                  <input type="checkbox" role="switch" aria-label="${title}" data-pref="${key}" ${preferences[key] ? 'checked' : ''}>
+                </label>`).join('')}
               <div class="profile-menu-item" id="btnOpenOnboarding">
                 <span>${uiIcon("sparkles").outerHTML} О платформе и подарке</span>
                 <span>→</span>
@@ -8683,6 +9067,11 @@
                 <span>${uiIcon("refresh").outerHTML} Сбросить историю свайпов</span>
                 <span>→</span>
               </div>
+              <h3 class="ph-group">Уведомления</h3>
+              <details id="personalAlerts" style="padding:14px;color:var(--text-main)">
+                <summary style="cursor:pointer;font-weight:700">Личные уведомления в Telegram</summary>
+                <div style="display:grid;gap:14px;margin-top:16px"></div>
+              </details>
               <h3 class="ph-group">Помощь и документы</h3>
               <div class="profile-menu-item" id="btnOpenSupport">
                 <span><img class="sm-icon" src="/static/webapp/icons/chat.svg" alt="" /> Поддержка и обратная связь</span>
@@ -8693,6 +9082,9 @@
                 <span>→</span>
               </div>
               <h3 class="ph-group">Аккаунт</h3>
+              <button type="button" class="profile-menu-item" id="btnMiniSessions" aria-controls="miniSessions">Сессии Mini App</button>
+              <div id="miniSessions" aria-live="polite"></div>
+              <section id="accountSettings"></section>
               <div class="profile-menu-item" id="btnLogoutProfile" style="color: #EF4444;">
                 <div style="display: flex; align-items: center; gap: 12px;">
                   <span style="font-size: 20px;">${uiIcon("exit").outerHTML}</span>
@@ -8708,9 +9100,58 @@
         </div>
       `;
 
+      accountPanel(container.querySelector('#accountSettings'));
       const options=container.querySelector('#phSettings');
+      const alerts=options.querySelector('#personalAlerts');
+      const body=alerts.querySelector('div');
+      const alertUrl='/api/webapp/alert-center';
+      let generation=0;
+      alerts.ontoggle=async()=>{
+        const request=++generation;
+        body.replaceChildren();
+        if(!alerts.open)return;
+        body.textContent='Загрузка…';
+        try{
+          const res=await apiFetch(alertUrl);
+          if(request!==generation)return;
+          if(!res?.options||res._httpOk===false)throw Error();
+          const labels={likes:'Лайки',matches:'Мэтчи',messages:'Сообщения',gifts:'Подарки'};
+          const hours=Array.from({length:24},(_,i)=>`<option value="${i}">${String(i).padStart(2,'0')}:00</option>`).join('');
+          body.innerHTML=`<label>Частота <select name="mode" style="display:block;max-width:100%;margin-top:6px">
+            <option value="instant">Сразу</option><option value="daily">Каждый день в 18:00</option>
+            <option value="weekly">По понедельникам в 18:00</option><option value="off">Не отправлять</option></select></label>
+            ${Object.entries(labels).map(([key,title])=>`<label><input type="checkbox" name="${key}"> ${title}</label>`).join('')}
+            <div>Тихие часы (МСК)<div style="margin-top:8px"><label>С <select name="start">${hours}</select></label> <label>до <select name="end">${hours}</select></label></div></div>
+            <small>Одинаковое время отключает тишину. После тихих часов придёт одна сводка. Уведомления проектов настраиваются отдельно.</small>
+            <button type="button" class="profile-menu-item">Сохранить</button><small role="status"></small>`;
+          const fields=[...body.querySelectorAll('[name]')];
+          for(const el of fields)el[el.type==='checkbox'?'checked':'value']=res.options[el.name];
+          const save=body.querySelector('button'), status=body.querySelector('[role=status]');
+          body.onchange=()=>{status.textContent='';};
+          save.onclick=async()=>{
+            const patch=Object.fromEntries(fields.map(el=>[el.name,el.type==='checkbox'?el.checked:el.name==='mode'?el.value:Number(el.value)]));
+            for(const el of [...fields,save])el.disabled=true;
+            status.textContent='Сохранение…';
+            try{
+              const saved=await apiFetch(alertUrl,{method:'POST',body:JSON.stringify(patch)});
+              if(saved?.status!=='ok'||saved._httpOk===false)throw Error();
+              status.textContent='Настройки сохранены';
+            }catch{status.textContent='Не удалось сохранить. Попробуйте ещё раз.';}
+            finally{for(const el of [...fields,save])el.disabled=false;}
+          };
+        }catch{if(request===generation)body.textContent='Не удалось загрузить. Закройте и откройте раздел ещё раз.';}
+      };
       const wrapper=container.querySelector('.profile-view-wrapper');
       wrapper.append(options);
+      const theme = options.querySelector('#appTheme');
+      theme.value = preferences.theme;
+      theme.onchange = () => savePreference('theme', theme.value);
+      options.querySelectorAll('[data-pref]').forEach(input => {
+        input.onchange = () => {
+          savePreference(input.dataset.pref, input.checked);
+          triggerHaptic();
+        };
+      });
       container.querySelectorAll('[data-profile-section]').forEach(btn=>{
         btn.onclick=()=>openProfileEditModal(btn.dataset.profileSection);
       });
@@ -8841,6 +9282,17 @@
           handleDeleteProfilePhoto(idx, targetUrl);
         });
       });
+
+      const grid = container.querySelector(".profile-gallery-grid");
+      if (grid && userPhotos.length && u.raw_photos?.length === userPhotos.length &&
+          userPhotos.every((url, i) => u.raw_photos[i]?.url === url && typeof u.raw_photos[i].is_private === "boolean")) {
+        const manage = document.createElement("button");
+        manage.type = "button";
+        manage.className = "gallery-manage";
+        manage.textContent = "Порядок, обрезка и замена фото";
+        manage.onclick = () => manageGallery(u.raw_photos);
+        grid.after(manage);
+      }
 
       // Primary photo switch buttons
       container.querySelectorAll(".gallery-cell-primary-btn").forEach((btn) => {
@@ -9033,6 +9485,7 @@
         openProfileEditModal();
       };
       document.getElementById("btnMyEditTop")?.addEventListener("click", handleEdit);
+      document.getElementById("btnMyPreviewTop")?.addEventListener("click", showAudiencePreview);
       document.getElementById("btnMyEditQuick")?.addEventListener("click", handleEdit);
 
       // Top action buttons
@@ -9075,7 +9528,7 @@
         triggerHaptic("light");
         localStorage.setItem("studmatch_notifications", newState ? "1" : "0");
         if (tg && tg.showAlert) {
-          tg.showAlert(newState ? "🔔 Уведомления о новых мэтчах и лайках включены!" : "🔕 Уведомления о мэтчах отключены.");
+          tg.showAlert(newState ? "Подсказки на этом устройстве включены" : "Подсказки на этом устройстве отключены");
         }
       };
       if (notifToggle) {
@@ -9101,6 +9554,7 @@
         openLegalDocsModal();
       });
 
+      document.getElementById('btnMiniSessions')?.addEventListener('click', loadMiniSessions);
       document.getElementById("btnLogoutProfile")?.addEventListener("click", handleLogout);
     } catch (e) {
       console.error("Profile load error:", e);
@@ -12308,6 +12762,7 @@
 
   // ─── Celebratory Reward Confetti Burst ─────────────────────────────
   function fireRewardConfetti(originX, originY) {
+    if (!preferences.motion) return;
     try {
       let canvas = document.getElementById("rewardConfettiCanvas");
       if (!canvas) {
@@ -13866,7 +14321,7 @@
       rotate(initial + Math.max(0, now - started) * (gentle ? .10 : .78));
       frame = requestAnimationFrame(waiting);
     }
-    frame = requestAnimationFrame(waiting);
+    if (preferences.motion) frame = requestAnimationFrame(waiting);
     let resp;
     try {
       resp = await apiFetch('/api/webapp/economy/wheel/spin', {
@@ -13888,7 +14343,8 @@
       const distance = (landing - from % 360 + 360) % 360;
       const travel = gentle ? (distance < 45 ? distance + 360 : distance) : 1080 + distance;
       const duration = gentle ? 800 : 2900;
-      await new Promise(resolve => {
+      if (!preferences.motion) rotate(landing);
+      else await new Promise(resolve => {
         const start = performance.now();
         function settle(now) {
           const progress = Math.min(1, Math.max(0, (now - start) / duration));
@@ -14785,31 +15241,39 @@
   }
 
   // ─── Theme Management System (StudMatch) ─────────────────────
-  // NOTE: Dark mode is temporarily disabled until redesign is complete.
-  // We strictly enforce light theme across all devices and clients.
-  function getSavedThemePreference() {
-    return "light";
-  }
+  const systemDark = matchMedia('(prefers-color-scheme: dark)');
+    let preferenceKey;
+    let preferences = {theme:'auto', motion:true, vibration:true, saver:false};
 
-  function getThemeLabel(mode) {
-    return "Светлая тема ☀️";
-  }
+    function applyTheme() {
+      const mode = preferences.theme === 'auto'
+        ? tg?.colorScheme || (systemDark.matches ? 'dark' : 'light') : preferences.theme;
+      document.documentElement.dataset.theme = mode;
+      document.documentElement.style.colorScheme = mode;
+      document.documentElement.classList.toggle('app-no-motion', !preferences.motion);
+    }
 
-  function applyTheme(themeMode = "light", triggerTransition = false) {
-    document.documentElement.setAttribute("data-theme", "light");
-    document.documentElement.removeAttribute("data-theme-dark");
-    try {
-      localStorage.setItem("studmatch_theme", "light");
-    } catch (e) {}
-  }
+    function loadPreferences() {
+      const id = state.currentUser?.id;
+      const key = id ? `sm:preferences:${id}` : null;
+      if (key === preferenceKey) return;
+      preferenceKey = key;
+      let saved;
+      try { saved = key && JSON.parse(localStorage.getItem(key)); } catch {}
+      preferences = {
+        theme:['dark','light'].includes(saved?.theme) ? saved.theme : 'auto',
+        motion:saved?.motion !== false, vibration:saved?.vibration !== false, saver:saved?.saver === true
+      };
+      applyTheme();
+    }
 
-  function setThemePreference(mode) {
-    applyTheme("light", false);
-  }
-
-  function openThemeModal() {
-    // Disabled while dark theme is being reworked
-  }
+    function savePreference(name, value) {
+      preferences[name] = value;
+      applyTheme();
+      try {
+        if (preferenceKey) localStorage.setItem(preferenceKey, JSON.stringify(preferences));
+      } catch { showAppToast('Настройки действуют только до закрытия приложения'); }
+    }
 
   function closeThemeModal() {
     const modal = document.getElementById("themeModal");
@@ -15412,7 +15876,7 @@
     }
     if (emptyEl) emptyEl.style.display = "none";
 
-    const visibleCards = remaining.slice(0, 3).reverse();
+    const visibleCards = remaining.slice(0, preferences.saver ? 1 : 3).reverse();
     visibleCards.forEach((vac, idx) => {
       const isTop = idx === visibleCards.length - 1;
       const cardEl = createVacancyCardElement(vac, isTop);
@@ -16978,7 +17442,7 @@
     }
     if (emptyEl) emptyEl.style.display = "none";
 
-    const visibleCards = remaining.slice(0, 3).reverse();
+    const visibleCards = remaining.slice(0, preferences.saver ? 1 : 3).reverse();
     visibleCards.forEach((cand, idx) => {
       const isTop = idx === visibleCards.length - 1;
       const cardEl = createHrCandidateCardElement(cand, isTop);
@@ -17573,7 +18037,9 @@
 
   document.addEventListener("DOMContentLoaded", () => {
     try {
-      applyTheme("light", false);
+      loadPreferences();
+      systemDark.addEventListener('change', applyTheme);
+      tg?.onEvent?.('themeChanged', applyTheme);
     } catch (e) {
       console.warn("Theme init error:", e);
     }
