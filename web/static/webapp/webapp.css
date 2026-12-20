@@ -17472,3 +17472,83 @@ body:has(#pillDating.active) :is(#cardDeck .action-btn, #deckEmpty button):focus
   #projectsFeedList .project-catalog-card-btns {flex-direction:column}
   #pxSheet .px-fields {grid-template-columns:minmax(0,1fr)}
 }
+
+/* Design 2.0 · Market, wallet and rewards. Gift content is independent. */
+#shopModal {--market-gold:#fff1cd;--market-amber:#65420d;--market-positive:#11694b}
+[data-theme=dark] #shopModal {--market-gold:#3c3128;--market-amber:#ffe1a0;--market-positive:#75e8be}
+#shopModal #shopChipCredits {background:linear-gradient(112deg,#302552,#4b367c);border-radius:16px}
+#shopModal #shopBalanceDisplay {font-size:20px;letter-spacing:-.4px;font-variant-numeric:tabular-nums}
+#shopModal .shop-chip-refill-badge {min-height:34px;font-size:13px}
+#shopModal .shop-tab-btn {min-height:48px;min-width:0;gap:4px}
+#shopModal .shop-tab-text {font-size:clamp(11px,3.2vw,13px);line-height:1.25;letter-spacing:-.2px}
+#shopModal .shop-tab-btn.active {color:var(--action);border-bottom-color:var(--action)}
+#shopModal :is(.market-box,.credit-pack-card,.shop-quest-item,.streak-card,.shop-equipped-card) {
+  border:1px solid var(--rule);border-radius:18px;background:var(--veil);color:var(--ink);box-shadow:none;
+}
+#shopModal .market-box {font-size:14px;line-height:1.45}
+#shopModal .market-box h3 {font-size:17px;letter-spacing:-.25px}
+#shopModal .market-box summary {font-size:16px;min-height:46px}
+#shopModal .market-row {padding:12px 0;font-variant-numeric:tabular-nums}
+#shopModal .market-row small, #shopModal #plusCompare table {font-size:13px;line-height:1.45}
+#shopModal #plusCompare table {table-layout:fixed;overflow-wrap:anywhere}
+#shopModal :is(#shopSpecialOffer,.quests-prem-banner,.shop-intro) {
+  background:var(--market-gold);color:var(--market-amber);box-shadow:none;border:1px solid transparent;
+}
+#shopModal .shop-special-desc {color:var(--market-amber);font-size:14px}
+#shopModal #btnBuySpecialOffer {background:var(--market-amber);color:var(--market-gold)}
+#shopModal #fortuneBadgeText {font-size:14px;color:var(--ink)}
+#shopModal :is(#shopCatalogFilters,#shopInventoryFilters) .shop-filter-pill {
+  background:var(--veil);color:var(--hint);border:0;min-height:44px;font-size:13px;line-height:1.25;
+}
+#shopModal :is(#shopCatalogFilters,#shopInventoryFilters) .shop-filter-pill.active,
+#shopModal .market-box button[aria-pressed=true], #shopModal .quests-subtab-btn.active {
+  background:var(--action-fill);color:#fff;box-shadow:none;
+}
+#shopModal #shopCatalogGrid {gap:10px;margin-top:12px}
+#shopModal #shopCatalogGrid .shop-card-item {border:1px solid var(--rule);border-radius:18px;padding:14px 12px;background:var(--veil)}
+#shopModal .shop-item-icon-box {background:var(--paper)}
+#shopModal .shop-item-title {font-size:16px}
+#shopModal .shop-item-desc {font-size:14px;line-height:1.45}
+#shopModal :is(.btn-buy-credit-pack,.btn-buy-shop-item,.btn-claim-quest) {font-size:16px;min-height:44px;min-width:72px}
+#shopModal #shopCreditPacksGrid .btn-buy-credit-pack {font-size:16px;background:var(--action-fill);font-variant-numeric:tabular-nums}
+#shopModal .credit-pack-title {font-size:15px;overflow-wrap:anywhere}
+#shopModal .credit-pack-card small {font-size:13px;color:inherit}
+#shopModal .shop-intro :is(.credit-pack-title,.credit-pack-amount) {color:var(--market-amber)}
+#shopModal :is(.quests-subtabs,.streak-freeze-pill,.quests-countdown-badge) {background:var(--veil);color:var(--hint);border:1px solid var(--rule);box-shadow:none;opacity:1}
+#shopModal .quests-subtabs {height:auto;padding:4px;border-radius:16px}
+#shopModal .quests-subtab-btn {min-height:44px;border-radius:12px;font-size:14px;color:var(--ink);padding:4px;white-space:normal}
+#shopModal .quests-section-header, #shopModal .shop-equipped-header {flex-wrap:wrap;gap:8px}
+#shopModal .quests-prem-banner {flex-wrap:wrap;gap:8px;font-size:14px;border-radius:16px}
+#shopModal .quests-prem-banner > div {flex:1 1 190px}
+#shopModal .quests-prem-banner div[style*="11.5px"] {font-size:13px!important;opacity:1!important;line-height:1.45}
+#shopModal .quests-prem-banner-btn {background:var(--market-amber);color:var(--market-gold);min-height:44px;padding:8px 14px;font-size:14px}
+#shopModal .streak-day-cell {background:var(--paper);color:var(--ink);opacity:1}
+#shopModal .streak-day-cell.current {outline:2px solid var(--action);background:var(--tint)}
+#shopModal .streak-day-cell :is(.streak-day-name,.streak-day-reward) {color:var(--ink);font-size:12px}
+#shopModal #btnClaimDailyStreak:disabled {background:var(--paper);color:var(--hint);opacity:1;box-shadow:none}
+#shopModal :is(.streak-card-subtitle,.shop-quest-desc,.shop-equipped-desc,.shop-inv-sub) {color:var(--hint);font-size:14px;line-height:1.45;opacity:1}
+#shopModal :is(.shop-quest-title,.shop-equipped-title,.shop-equipped-name,.shop-inv-title) {color:var(--ink);font-size:16px;line-height:1.35;white-space:normal;overflow-wrap:anywhere}
+#shopModal .shop-quest-top {flex-wrap:wrap;gap:10px}
+#shopModal :is(.shop-quest-progress-val,.shop-quest-claimed,.shop-equipped-slot-count) {color:var(--market-positive);font-size:13px}
+#shopModal #shopInventoryFilters {flex-wrap:wrap;gap:6px;mask-image:none;overflow:visible}
+#shopModal #shopInventoryFilters .shop-filter-pill {padding:0 12px}
+#shopModal #walletCounts {color:var(--hint);font-size:14px}
+#shopModal #walletRows strong {font-variant-numeric:tabular-nums}
+#fortuneWheelModal :is(#wheelPrizes,#winHistory) {font-size:14px;line-height:1.45;color:var(--text-main)}
+#fortuneWheelModal :is(#wheelPrizes,#winHistory) summary {font-size:16px;min-height:46px}
+#fortuneWheelModal #wheelPrizes small {color:var(--text-muted);font-size:13px}
+@media (max-width:365px) {
+  #shopModal .shop-nav-tabs {margin-inline:6px;width:calc(100% - 12px)}
+  #shopModal .shop-modal-body {padding-inline:12px}
+  #shopModal #shopCreditPacksGrid {grid-template-columns:1fr}
+  #shopModal #shopCatalogGrid .shop-card-item {padding:12px 8px}
+  #shopModal #shopCatalogFilters .shop-filter-pill {font-size:12px}
+  #shopModal .quests-subtab-btn {font-size:13px}
+  #shopModal .streak-card {padding:12px 8px}
+}
+#shopModal #shopCreditPacksGrid .btn-buy-credit-pack:disabled {
+  color:var(--hint);background:var(--paper);border:1px dashed var(--field-edge);opacity:1;cursor:not-allowed;
+}
+#shopModal #packGoal::placeholder {color:var(--text-placeholder);opacity:1}
+#shopModal #packGoal:focus-visible {outline:2px solid var(--focus-ring);outline-offset:1px}
+#shopModal .streak-flame-badge {color:var(--market-amber);background:var(--market-gold);font-size:12px}
