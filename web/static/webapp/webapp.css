@@ -17616,3 +17616,11 @@ html:is([data-reading=medium],[data-reading=large]) {
 html.app-contrast body:has(#pillDating.active) #cardDeck .swipe-card:not(.project-card-swipe) .card-info-bottom {
   background:linear-gradient(transparent,#090911e8 44px,#090911);
 }
+
+/* Keep editor dismissal reachable with large text on compact screens. */
+#profileEditModal #profileEditCloseBtn {
+  display:grid;place-items:center;flex:0 0 44px;width:44px;height:44px;
+  padding:0;border:1px solid var(--border-light);border-radius:50%;
+  color:var(--text-main);background:var(--surface-tabs);cursor:pointer;
+}
+#profileEditCloseBtn:focus-visible {outline:2px solid var(--focus-ring);outline-offset:2px}
