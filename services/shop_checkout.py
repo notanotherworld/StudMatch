@@ -77,6 +77,7 @@ async def _quote(db, code, item):
                     "code",
                 )
             }
+            terms.update(on_sale=bool(pack.get('on_sale')), regular_price=pack.get('regular_price',pack['price']))
             if pack.get("bundle"):
                 terms.update(
                     bundle=pack["bundle"],

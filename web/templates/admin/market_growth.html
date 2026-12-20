@@ -1,0 +1,32 @@
+{% extends "admin/base.html" %}
+{% block title %}Магазин · Аналитика{% endblock %}
+{% block content %}
+<style>
+.mkt {max-width:100%;min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:18px}
+.mkt header>div>a {color:var(--text);text-decoration:underline}.mkt header,.mkt nav {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.mkt :is(h1,h2,p) {margin:0 0 10px}.mkt h2 {font-size:18px}.mkt p {font-size:13px;opacity:.78;line-height:1.55}
+.mkt section,.mkt article {border:1px solid var(--border);border-radius:16px;padding:18px;background:rgba(127,127,158,.045);min-width:0}
+.mkt .summary {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(158px,100%),1fr));gap:10px}
+.mkt article b {display:block;font-size:clamp(18px,2vw,26px);margin-top:8px;overflow-wrap:anywhere}
+.mkt .scroll {overflow:auto}.mkt table {width:100%;white-space:nowrap}.mkt :is(td,th){text-align:right;padding:10px;font-variant-numeric:tabular-nums}.mkt :is(td,th):first-child{text-align:left}
+.mkt .stage {display:grid;grid-template-columns:minmax(105px,1fr) 2fr 68px;gap:10px;align-items:center;margin:14px 0;font-size:13px}
+.mkt .stage i {height:9px;border-radius:6px;background:#9080f3}.mkt .stage b {text-align:right}
+@media(max-width:480px){.mkt section{padding:10px}.mkt .stage{grid-template-columns:110px 1fr 50px}}
+</style>
+{% macro pct(n,total) -%}{{ ('%.1f'|format(100*n/total) ~ '%') if total else '—' }}{%- endmacro %}
+<div class="mkt">
+<header><div><a href="/admin/economy">← Экономика</a><h1>Аналитика магазина</h1><p>С {{ d.since }} · МСК · без тестовых анкет</p></div>
+<nav>{% for n in [7,14,30,90] %}<a class="btn {{ 'btn-primary' if d.days==n else 'btn-ghost' }}" href="?days={{n}}">{{n}} дн.</a>{% endfor %}</nav></header>
+<div class="summary">{% for label,value in [('После возвратов',d.net|string ~ ' ₽'),('До возвратов',d.gross|string ~ ' ₽'),('Возвращено',d.refunds|string ~ ' ₽'),('Оплачено счетов',d.orders),('Ожидают оплаты',d.waiting),('Выдано зачётов',d.issued),('Списано зачётов',d.spent)] %}<article>{{label}}<b>{{value}}</b></article>{% endfor %}</div>
+<p>По дате создания студенческого счёта и текущему статусу. Возврат учитывается на полную сумму счёта. Без HR, комиссий и расчёта прибыли. Оборот зачётов — по дате операции.</p>
+<section><h2>Воронка Mini App · {{pct(d.paid_visits,d.visits)}} до покупки</h2>
+{% for label,n in [('Открыли',d.visits),('Увидели товар',d.seen),('Выбрали',d.clicks),('Подтвердили',d.intents),('Купили',d.paid_visits)] %}<div class="stage"><span>{{label}}</span><i style="width:{{100*n/d.visits if d.visits else 0}}%"></i><b>{{n}}</b></div>{% endfor %}
+<p>Единица — открытие магазина, а не человек. Для следующих шагов нужен тот же товар и место показа. Покупка — совпадение ID запроса с успешным платежом или квитанцией за зачёты. Неотслеженные покупки в воронку не входят.</p></section>
+<section><h2>Эффективность предложений</h2><p>До 100 строк по охвату. Повторные показы одного предложения в одном визите не суммируются. Конверсия — покупки от показов, не причинный эффект.</p>
+<div class="scroll"><table><thead><tr><th>Источник · товар</th><th>Показы</th><th>Клики</th><th>Подтверждения</th><th>Покупки</th><th>Конверсия</th></tr></thead><tbody>
+{% for row in d.offers %}<tr><td>{{ {'smart':'Для вас','advisor':'Подбор','plus':'Premium','catalog':'Каталог','packs':'Пакеты','boost':'Баннер'}.get(row.source,row.source) }} · {{row.code}}</td><td>{{row.views}}</td><td>{{row.clicks}}</td><td>{{row.intents}}</td><td>{{row.wins}}</td><td>{{pct(row.wins,row.views)}}</td></tr>{% else %}<tr><td colspan="6">Нет показов за период</td></tr>{% endfor %}</tbody></table></div></section>
+<section><h2>Счета и акции · все каналы</h2><div class="scroll"><table><thead><tr><th>Пакет</th><th>Условия</th><th>Счета</th><th>Оплачено</th><th>Конверсия</th><th>Выручка, ₽</th></tr></thead><tbody>
+{% for code,kind,total,paid,amount in d.sales %}<tr><td>{{code or '—'}}</td><td>{{kind}}</td><td>{{total}}</td><td>{{paid}}</td><td>{{pct(paid,total)}}</td><td>{{amount}}</td></tr>{% else %}<tr><td colspan="6">Нет счетов</td></tr>{% endfor %}</tbody></table></div></section>
+{% for name,headers,rows in [('Движение зачётов',['Операция','Начислено','Списано'],d.flows),('Колесо удачи',['Выигрыш','Всего','Из них бесплатно'],d.spins)] %}<section><h2>{{name}}</h2><div class="scroll"><table><thead><tr>{% for label in headers %}<th>{{label}}</th>{% endfor %}</tr></thead><tbody>{% for row in rows %}<tr>{% for v in row %}<td>{{v}}</td>{% endfor %}</tr>{% else %}<tr><td colspan="3">Нет операций</td></tr>{% endfor %}</tbody></table></div></section>{% endfor %}
+</div>
+{% endblock %}

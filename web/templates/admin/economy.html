@@ -23,6 +23,7 @@
       <p>Управление каталогом товаров, ценами в валюте, балансами студентов и мониторинг транзакций</p>
     </div>
     <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
+      {% if admin.role == 'superadmin' %}<a class="btn btn-ghost" href="/admin/economy/analytics">Аналитика магазина</a>{% endif %}
       <button type="button" class="btn btn-primary" onclick="openAddModal()">
         ➕ Добавить товар в магазин
       </button>

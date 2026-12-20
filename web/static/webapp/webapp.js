@@ -12394,7 +12394,7 @@
       const row=document.createElement('div');row.className='market-row';
       const caption=document.createElement('div');caption.textContent=`${p.bonus_value} дн. · ${(p.price_credits/p.bonus_value).toLocaleString('ru-RU',{maximumFractionDigits:2})} зач./день`;
       const btn=document.createElement('button');btn.disabled=!canShop();btn.textContent=`${ov?.is_premium?'Продлить':'Купить'} · ${p.price_credits} зач.`;
-      btn.onclick=()=>buyShopItem(p.code,p.title,p.price_credits);row.append(caption,btn);box.append(row);
+      placement(btn,p.code,'plus');btn.onclick=()=>buyShopItem(p.code,p.title,p.price_credits,'plus');row.append(caption,btn);box.append(row);
     }
     if (!plans.length)box.textContent=shopState.loading?'Загрузка…':'Нет доступных тарифов';
   }
@@ -12414,7 +12414,42 @@
     }
   }
   marketEl('shopPlus').ontoggle=()=>{if(marketEl('shopPlus').open)loadShopProjects();};
+  function showRewardsTab(which) {
+    marketEl('readyOnly').setAttribute('aria-pressed','false');
+    switchShopTab('quests');switchQuestsSubTab(which);
+    document.querySelector('#shopModal .shop-modal-body').scrollTop=0;
+  }
+  function renderPersonalShelf(){
+    const shelf=marketEl('personalShelf'),rows=marketEl('personalRows'),ov=shopState.overview;
+    rows.replaceChildren();shelf.hidden=true;
+    if(!canShop()||shopState.catalogFilter!=='all'||marketEl('shopAffordable').getAttribute('aria-pressed')==='true')return;
+    function offer(code,title,why,action){
+      if(rows.children.length>=2)return;
+      const button=document.createElement('button');button.type='button';button.dataset.offer=code;
+      const name=document.createElement('b'),note=document.createElement('small');name.textContent=title;note.textContent=why;
+      if(!['quests','streak'].includes(code))placement(button,code,'smart');
+      button.append(name,note);button.onclick=action;rows.append(button);shelf.hidden=false;
+    }
+    const daily=(ov.quests||ov.daily_quests||[]).filter(rewardReady),permanent=(ov.permanent_quests||[]).filter(rewardReady);
+    const ready=[...daily,...permanent];
+    if(ov.can_claim_streak && ov.today_streak_reward)offer('streak',`Стипендия · +${ov.today_streak_reward} зач.`, 'Можно забрать сегодня',()=>showRewardsTab('daily'));
+    if(ready.length)offer('quests',`Награды · +${ready.reduce((s,q)=>s+Number(q.reward_credits),0)} зач.`,`Можно забрать за задания: ${ready.length}`,()=>showRewardsTab(daily.length?'daily':'permanent'));
+    const now=Date.now()+(shopState.serverOffset||0);
+    const reasons=[];
+    if(ov.streak_days>=3 && !ov.streak_freeze_count)reasons.push(['freeze','Нет защиты для вашей серии']);
+    if(ov.is_premium && Date.parse(ov.premium_expires)-now<=3*86400000)reasons.push(['premium','Подписка скоро закончится']);
+    if(!ov.rewind_count)reasons.push(['rewind','В рюкзаке нет откатов']);
+    if(!ov.superlike_balance)reasons.push(['superlike','Суперлайков не осталось']);
+    if(!ov.is_premium && daily.length===0 && (ov.quests||[]).some(q=>!q.is_claimed))reasons.push(['premium','Больше зачётов за задания']);
+    for (const [kind,why] of reasons){
+      const p=shopState.catalog.filter(x=>x.bonus_type===kind&&x.is_available!==false&&x.price_credits>0&&x.price_credits<=ov.credits_balance).sort((a,b)=>a.price_credits-b.price_credits)[0];
+      if(p){offer(p.code,`${p.title} · ${p.price_credits} зач.`,why,()=>buyShopItem(p.code,p.title,p.price_credits,'smart'));break;}
+    }
+    const pack=creditPacks().filter(p=>p.available&&p.on_sale&&!pendingPack(p.code)&&Date.parse(p.change_at)>now).sort((x,y)=>x.price-y.price)[0];
+    if(pack)offer(pack.code,`${pack.total} зач. за ${pack.price} ₽`,'Акция до '+marketDate(pack.change_at),()=>buyCreditPack(pack.code,'smart'));
+  }
   function renderShopCatalog() {
+    renderPersonalShelf();
     renderPlus();
     const container = document.getElementById("shopCatalogGrid");
     if (!container) return;
@@ -12424,14 +12459,15 @@
     const affordable = document.getElementById('shopAffordable');
     affordable.disabled = !canShop();
     const withinBudget = affordable.getAttribute('aria-pressed') === 'true';
-    offer.hidden = withinBudget || !boost || shopState.catalogFilter !== 'all';
+    offer.hidden = Date.parse(shopState.overview?.boost_expires)>Date.now()+(shopState.serverOffset||0) || withinBudget || !boost || shopState.catalogFilter !== 'all';
     if (!offer.hidden) {
       offer.querySelector("h3").textContent = boost.title || boost.code;
       offer.querySelector("p").textContent = boost.description || "";
       const button = document.getElementById("btnBuySpecialOffer");
       button.innerHTML = `${Number(boost.price_credits)} <img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="зачётов">`;
       button.disabled = !canShop();
-      button.onclick = () => buyShopItem(boost.code, boost.title, boost.price_credits);
+      placement(button,boost.code,'boost');
+      button.onclick = () => buyShopItem(boost.code, boost.title, boost.price_credits,'boost');
     }
     if (!shopState.catalog.length) {
       if (shopState.loading) {
@@ -12506,6 +12542,7 @@
     }).join("");
 
     container.querySelectorAll(".btn-buy-shop-item").forEach((btn) => {
+      placement(btn,btn.dataset.code,'catalog');
       btn.addEventListener("click", async () => {
         const itemCode = btn.dataset.code;
         const itemTitle = btn.dataset.title;
@@ -12545,7 +12582,7 @@
     const p=getRecommendedCreditPack(goal-balance);
     if(!p){box.textContent='Нет пакета на всю недостающую сумму. Зачёты можно заработать в заданиях.';return;}
     box.textContent=`Не хватает ${goal-balance}. Самый дешёвый подходящий пакет: ${p.title}. После пополнения — ${balance+p.total}.`;
-    const btn=document.createElement('button');btn.textContent=`+${p.total} зач. за ${p.price} ₽`;btn.onclick=()=>buyCreditPack(p.code);box.append(btn);
+    const btn=document.createElement('button');btn.textContent=`+${p.total} зач. за ${p.price} ₽`;placement(btn,p.code,'advisor');btn.onclick=()=>buyCreditPack(p.code,'advisor');box.append(btn);
   }
   marketEl('packGoal').oninput=advisePack;
   function renderShopPacks() {
@@ -12572,6 +12609,7 @@
       button.dataset.code = p.code;
       if (p.is_starter) button.id = "btnBuyStarterPack";
       button.disabled = !canShop() || !p.available || pendingPack(p.code);
+      placement(button,p.code,'packs');
       button.onclick = () => buyCreditPack(p.code);
       grid.append(card);
     }
@@ -12675,6 +12713,7 @@
       }
     }
     renderShopPacks();
+    renderPersonalShelf();
     renderPayments(owner);
     await Promise.all([...owner.pending.values()].map(row => checkPayment(owner, row)));
     owner.listing = false;
@@ -12684,13 +12723,14 @@
     return [...(paymentOwner()?.pending.values() || [])].some(row => row.pack_code === code);
   }
 
-  async function submitPurchase(owner, generation, path, body) {
+  async function submitPurchase(owner, generation, path, body, source) {
     if (!currentShop(owner) || !canShop() || generation !== shopState.generation) {
       showAppToast("Данные изменились. Проверьте условия ещё раз.");
       return;
     }
     if (body.pack_code && pendingPack(body.pack_code)) return renderPayments(owner);
     const request = {...body, request_id: crypto.randomUUID()};
+    marketEvent('confirm',body.pack_code||body.item_code,source,request.request_id);
     shopState.busy = true;
     renderShopCatalog();
     renderShopPacks();
@@ -12715,10 +12755,11 @@
     loadShopData();
   }
 
-  function buyCreditPack(code) {
+  function buyCreditPack(code,source='packs') {
     const p = creditPacks().find(pack => pack.code === code);
     if (!canShop() || !p?.available || pendingPack(code)) return;
     if (Date.parse(p.change_at)<=Date.now()+(shopState.serverOffset||0)){loadShopData();showAppToast('Условия изменились. Проверьте цену.');return;}
+    marketClick(code,source);
     const owner = paymentOwner();
     const generation = shopState.generation;
     showSpendConfirmModal({
@@ -12728,22 +12769,35 @@
       onConfirm: () => submitPurchase(owner, generation, "payments/create-pack", {
         pack_code: code, expected_price: p.price, expected_credits: p.total,
         ...(p.bundle ? {expected_bundle:p.bundle} : {}),
-      }),
+      },source),
     });
   }
 
-  function buyShopItem(code, title, price) {
+  function buyShopItem(code, title, price,source='catalog') {
     const item = shopState.catalog.find(it => it.code === code);
     if (!canShop() || !item || item.is_available === false || item.price_credits !== price) return;
+    marketClick(code,source);
     const owner = paymentOwner();
     const generation = shopState.generation;
     showSpendConfirmModal({
       icon: item.icon || "🛍", title: `Купить «${title || code}»?`, desc: item.description || "",
       cost: price, submitText: `Купить за ${price} 🎓`,
-      onConfirm: () => submitPurchase(owner, generation, "shop/buy", {item_code: code, expected_price: price}),
+      onConfirm: () => submitPurchase(owner, generation, "shop/buy", {item_code: code, expected_price: price},source),
     });
   }
 
+  function rewardReady(q){return !q.is_claimed && (q.is_ready || q.is_completed || q.current_progress >= (q.target_progress||q.target_count||1));}
+  function orderedQuests(rows){
+    const rank=q=>rewardReady(q)?0:q.is_claimed?2:1;
+    return marketEl('readyOnly').getAttribute('aria-pressed')==='true'?rows.filter(rewardReady):[...rows].sort((a,b)=>rank(a)-rank(b));
+  }
+  marketEl('readyOnly').onclick=()=>{
+    const btn=marketEl('readyOnly'),ov=shopState.overview,only=btn.getAttribute('aria-pressed')!=='true';
+    btn.setAttribute('aria-pressed',String(only));
+    if(only) switchQuestsSubTab(!(ov?.quests||ov?.daily_quests||[]).some(rewardReady)&&(ov?.permanent_quests||[]).some(rewardReady)?'permanent':'daily');
+    renderShopQuests();
+  };
+  marketEl('freeTicket').onclick=()=>openFortuneWheelModal();
   function renderShopQuests() {
     const ov = shopState.overview;
     const questsList = document.getElementById("shopQuestsList");
@@ -12760,7 +12814,7 @@
       const streak = ov.streak_days || 0;
       const freezeCount = ov.streak_freeze_count || 0;
       const canClaim = !!ov.can_claim_streak;
-      const streakMap = [4, 6, 8, 10, 12, 16, 24];
+      const streakMap = ov.streak_rewards || [4, 6, 8, 10, 12, 16, 24];
 
       // Update flame badge text
       const flameBadge = document.getElementById("streakFlameBadge");
@@ -12792,7 +12846,7 @@
       }
 
       const nextStreak = canClaim ? streak + 1 : streak;
-      const activeClaimDay = canClaim ? (((nextStreak - 1) % 7) + 1) : 0;
+      const activeClaimDay = canClaim ? (ov.streak_day || ((nextStreak - 1) % 7) + 1) : 0;
       const completedDay = !canClaim ? (((streak - 1) % 7) + 1) : (activeClaimDay - 1);
 
       daysRow.innerHTML = [1, 2, 3, 4, 5, 6, 7].map((d) => {
@@ -12815,13 +12869,13 @@
           cellClass += " super-day";
         }
 
-        const rewardLabel = isSuper ? `+24 🎓⭐` : `+${streakMap[d - 1]}`;
+        const rewardLabel = isSuper ? `+${streakMap[6]} 🎓⭐` : `+${streakMap[d - 1]}`;
 
         return `
           <div class="${cellClass}" title="День ${d}: ${rewardLabel}">
             <div class="streak-day-name">Д${d}</div>
             ${iconHtml}
-            <div class="streak-day-reward">${isSuper ? `<span>+24</span><span>${symbolHTML("🎓⭐")}</span>` : rewardLabel}</div>
+            <div class="streak-day-reward">${isSuper ? `<span>+${streakMap[6]}</span><span>${symbolHTML("🎓⭐")}</span>` : rewardLabel}</div>
           </div>
         `;
       }).join("");
@@ -12840,10 +12894,14 @@
     }
 
     // Quests List
-    const rawQuests = ov.quests || ov.daily_quests || [];
+    const daily=ov.quests||ov.daily_quests||[], permanent=ov.permanent_quests||[], all=[...daily,...permanent];
+    const ready=all.filter(rewardReady),total=ready.reduce((sum,q)=>sum+Number(q.reward_credits||0),0);
+    marketEl('freeSummary').textContent=`Получено: ${all.filter(q=>q.is_claimed).length} из ${all.length} · Готово: ${ready.length} (+${total} зач.)`;
+    marketEl('freeTicket').hidden=!ov.wheel_status?.can_spin_free;
+    const rawQuests=orderedQuests(daily);
     if (questsList) {
       if (rawQuests.length === 0) {
-        questsList.innerHTML = `<div style="text-align:center; padding:24px 16px; color:var(--text-muted); font-size:13px;">Все задания на сегодня обновлены.</div>`;
+        questsList.innerHTML = `<div style="text-align:center; padding:24px 16px; color:var(--text-muted); font-size:13px;">Нет подходящих ежедневных заданий.</div>`;
         renderShopPermanentQuests();
         return;
       }
@@ -12945,7 +13003,7 @@
     triggerHaptic("medium");
     try {
       const resp = await apiFetch("/api/webapp/economy/quests/claim", {
-        method: "POST",
+        method: "POST", skipAuthRetry:true,
         body: JSON.stringify({ quest_key: questKey }),
       });
       const isOk = resp && (resp.status === "ok" || resp.status === "success" || resp.ok);
@@ -12977,14 +13035,14 @@
     const list = document.getElementById("shopPermanentQuestsList");
     if (!list) return;
     const ov = shopState.overview;
-    const permQuests = ov?.permanent_quests || [];
+    const permQuests = orderedQuests(ov?.permanent_quests || []);
 
     if (permQuests.length === 0) {
       if (shopState.loading) {
         list.innerHTML = getQuestsSkeletonsHtml(3);
         return;
       }
-      list.innerHTML = `<div style="text-align:center; padding:24px 16px; color:var(--text-muted); font-size:13px;">Постоянные задания пока не назначены.</div>`;
+      list.innerHTML = `<div style="text-align:center; padding:24px 16px; color:var(--text-muted); font-size:13px;">Нет подходящих постоянных заданий.</div>`;
       return;
     }
 
@@ -13054,7 +13112,7 @@
     triggerHaptic("medium");
     try {
       const resp = await apiFetch("/api/webapp/economy/permanent-quests/claim", {
-        method: "POST",
+        method: "POST", skipAuthRetry:true,
         body: JSON.stringify({ quest_key: questKey }),
       });
       const isOk = resp && (resp.status === "ok" || resp.status === "success" || resp.ok);
@@ -13368,14 +13426,50 @@
     }
   }
 
+  // View events require actual visibility. Analytics must never block checkout.
+  let marketVisit=null, marketObserver=null;
+  const marketSeen=new Set();
+  function marketEvent(stage,code='',source='shop',request_id=null){
+    if (!marketVisit || marketVisit.uid!==state.currentUser?.id || !state.token) return;
+    const marker=JSON.stringify([stage,code,source,request_id]);
+    if(marketSeen.has(marker))return;
+    marketSeen.add(marker);
+    apiFetch('/api/webapp/economy/market-events',{method:'POST',skipAuthRetry:true,
+      body:JSON.stringify({visit:marketVisit.id,stage,source,code,request_id})}).catch(()=>{});
+  }
+  function watchMarket(){
+    marketObserver?.disconnect();
+    if (!marketVisit || document.hidden || !window.IntersectionObserver) return;
+    const token=marketVisit;
+    marketObserver=new IntersectionObserver(entries=>{
+      if(token!==marketVisit || document.hidden)return;
+      for(const row of entries){
+        const el=row.target;
+        if(!el.isConnected||row.intersectionRatio<.5||el.disabled)continue;
+        const rect=el.getBoundingClientRect();
+        if(el.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2)))
+          marketEvent('view',el.dataset.sku,el.dataset.placement);
+      }
+    },{threshold:[.5,1]});
+    marketEl('shopModal').querySelectorAll('[data-placement]').forEach(el=>marketObserver.observe(el));
+  }
+  new MutationObserver(()=>{if(marketVisit)watchMarket();}).observe(marketEl('shopModal'),{childList:true,subtree:true,attributes:true,attributeFilter:['open','hidden','disabled','data-sku']});
+  document.addEventListener('visibilitychange',watchMarket);
+  function placement(button,code,source){button.dataset.sku=code;button.dataset.placement=source;}
+  function marketClick(code,source){marketEvent('view',code,source);marketEvent('click',code,source);}
   function openShopModal(tab = "catalog") {
     const modal = document.getElementById("shopModal");
     if (!modal) return;
     triggerHaptic("light");
     modal.style.display = "flex";
     modal.classList.add("active");
+    if(!marketVisit || marketVisit.uid!==state.currentUser?.id){
+      marketSeen.clear();
+      if(globalThis.crypto?.randomUUID){marketVisit={id:crypto.randomUUID(),uid:state.currentUser?.id};marketEvent('open');}
+    }
     startQuestsCountdown();
     switchShopTab(tab);
+    watchMarket();
     loadShopData(false);
     if (!paymentSession) recoverPayments();
   }
@@ -13384,6 +13478,7 @@
     const modal = document.getElementById("shopModal");
     if (!modal) return;
     triggerHaptic("light");
+    marketVisit=null;marketObserver?.disconnect();
     marketEl('packGoal').value='';marketEl('walletHistory').open=false;marketEl('walletRows').replaceChildren();marketEl('walletActive').replaceChildren();
     walletSeq++;projectLoad++;marketEl('shopPlus').open=false;marketEl('plusProjects').replaceChildren();
     stopQuestsCountdown();
@@ -13436,7 +13531,7 @@
     const step = 360 / wheelState.sectors.length;
     rotor.replaceChildren();
     legend.replaceChildren();
-    const stops = wheelState.sectors.map(({code,title}, i) => {
+    const stops = wheelState.sectors.map(({code,title,probability}, i) => {
       const slice = document.createElement('span');
       slice.className = 'fw-slice';
       slice.style.setProperty('--angle', `${step*i}deg`);
@@ -13446,6 +13541,9 @@
       rotor.append(slice);
       const item = document.createElement('li');
       item.append(wheelIcon(code), title);
+      if(Number.isFinite(probability)){
+        const chance=document.createElement('b');chance.textContent=probability.toLocaleString('ru-RU',{maximumFractionDigits:4})+'%';item.append(chance);
+      }
       legend.append(item);
       return `${palette[i%8]} ${i*step}deg ${(i+1)*step-.6}deg, #fff ${(i+1)*step-.6}deg ${(i+1)*step}deg`;
     });
@@ -13507,7 +13605,27 @@
     }
   }
 
+  let winSeq=0;
+  async function loadWins(before=0){
+    const seq=++winSeq,uid=state.currentUser?.id,box=fw('winList'),more=fw('winMore');
+    more.hidden=true;
+    if(!before)box.textContent='Загрузка…';
+    const data=await apiFetch('/api/webapp/economy/wheel/history'+(before?'?before='+before:'')).catch(()=>null);
+    if(seq!==winSeq||uid!==state.currentUser?.id)return;
+    if(!shopOk(data)||!Array.isArray(data.rows)){
+      if(!before)box.textContent='Не удалось загрузить выигрыши.';
+      more.hidden=false;more.textContent='Повторить';more.onclick=()=>loadWins(before);return;
+    }
+    if(!before)box.textContent=data.rows.length?'':'Здесь появятся новые выигрыши.';
+    for(const x of data.rows){
+      const row=document.createElement('div');row.className='market-row';
+      row.innerHTML=`<b>${escapeHtml(x.title)}</b><span>${x.cost?Number(x.cost)+' зач.':'Бесплатно'}</span><small>${marketDate(x.date)}</small>`;box.append(row);
+    }
+    more.hidden=!data.more;more.textContent='Показать ещё';more.onclick=()=>loadWins(data.rows.at(-1).id);
+  }
+  fw('winHistory').ontoggle=()=>{if(fw('winHistory').open)loadWins();};
   function openFortuneWheelModal() {
+    fw('winHistory').open=false;fw('winList').replaceChildren();
     const modal = fw('fortuneWheelModal');
     modal.style.display = 'flex';
     modal.classList.add('active');
@@ -13530,7 +13648,7 @@
 
   function closeFortuneWheelModal() {
     if (wheelState.isSpinning) return;
-    ++wheelState.seq;
+    ++wheelState.seq; ++winSeq;
     clearInterval(wheelState.countdownInterval);
     fw('fortuneWheelModal').classList.remove('active');
     fw('fortuneWheelModal').style.display = 'none';
@@ -13560,7 +13678,7 @@
     let resp;
     try {
       resp = await apiFetch('/api/webapp/economy/wheel/spin', {
-        method:'POST', body:JSON.stringify({use_paid:usePaid}),
+        method:'POST', skipAuthRetry:true, body:JSON.stringify({use_paid:usePaid}),
       });
     } catch { /* Never replay a possibly debited spin. */ }
     cancelAnimationFrame(frame);
@@ -13601,6 +13719,7 @@
     if (resp.superlike_balance !== undefined && state.currentUser) state.currentUser.superlike_balance = resp.superlike_balance;
     triggerHaptic('success');
     showFortuneWinPopup(resp.sector);
+    if(fw('winHistory').open)loadWins();
     fetchFortuneWheelStatus();
     loadShopData();
   }
@@ -14444,7 +14563,7 @@
       claimStreakBtn.disabled = true;
       triggerHaptic("medium");
       try {
-        const resp = await apiFetch("/api/webapp/economy/streak/claim", { method: "POST" });
+        const resp = await apiFetch("/api/webapp/economy/streak/claim", { method: "POST", skipAuthRetry:true });
         const isOk = resp && (resp.status === "ok" || resp.status === "success" || resp.ok);
         if (isOk) {
           triggerHaptic("success");
@@ -14461,7 +14580,7 @@
         triggerHaptic("error");
         showAppToast(e.message || "Ошибка");
       } finally {
-        claimStreakBtn.disabled = false;
+        claimStreakBtn.disabled = !shopState.overview?.can_claim_streak;
       }
     });
 

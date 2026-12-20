@@ -1916,6 +1916,7 @@
         <div id="shopPayments" aria-live="polite"></div>
         <!-- 1. Catalog View -->
         <div id="shopViewCatalog" class="shop-view-section">
+          <section class="market-box" hidden id="personalShelf"><h3>Для вас</h3><div id="personalRows"></div></section>
           <details class="market-box" id="shopPlus">
             <summary>Premium и проекты</summary>
             <div id="plusStatus"></div>
@@ -2050,6 +2051,9 @@
 
         <!-- 4. Quests View -->
         <div id="shopViewQuests" class="shop-view-section" style="display:none;">
+          <section class="market-box"><h3>Бесплатные награды</h3><div id="freeSummary" aria-live="polite"></div>
+            <div class="market-switch"><button id="readyOnly" aria-pressed="false" type="button">Только готовые</button><button id="freeTicket" type="button" hidden>Бесплатное вращение</button></div>
+          </section>
           <!-- Quests Subtabs: Ежедневные vs Постоянные -->
           <div class="quests-subtabs">
             <button type="button" class="quests-subtab-btn active" id="btnSubtabDailyQuests" data-target="daily">
@@ -2271,6 +2275,7 @@
           <svg class="fw-pin" viewBox="0 0 36 42" aria-hidden="true"><path fill="#ffb632" stroke="#35255d" stroke-width="3" d="M4 20a15 15 0 1 1 28 0L21 38q-3 5-6 0Z"/><circle cx="18" cy="15" r="6" fill="#fff7de"/></svg>
         </div>
         <details id="wheelPrizes"><summary>Что можно выиграть?</summary><ul id="fortuneSectorsLegend"></ul><small>Шансы на призы разные. Размер сектора не показывает вероятность.</small></details>
+        <details id="winHistory"><summary>История выигрышей</summary><div id="winList" aria-live="polite"></div><button hidden id="winMore" type="button">Ещё</button></details>
       </div>
       <footer>
         <div id="fortuneStatusText"></div>

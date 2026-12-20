@@ -2458,7 +2458,7 @@ async def claim_daily_streak(db: AsyncSession, user_id: int) -> Tuple[bool, str,
     Возвращает (success: bool, status_message: str, current_streak: int, reward_credits: int).
     """
     res = await db.execute(
-        select(User).where(User.id == user_id).with_for_update()
+        select(User).where(User.id == user_id).with_for_update().execution_options(populate_existing=True)
     )
     user = res.scalar_one_or_none()
     if not user:
@@ -3227,7 +3227,7 @@ async def claim_daily_quest(
                 UserDailyQuest.quest_date == today_start,
                 UserDailyQuest.quest_key == quest_key,
             )
-        ).with_for_update()
+        ).with_for_update().execution_options(populate_existing=True)
     )
     quest = res.scalar_one_or_none()
     if not quest:
@@ -3500,7 +3500,7 @@ async def claim_permanent_quest(
                 UserPermanentQuest.user_id == user_id,
                 UserPermanentQuest.quest_key == quest_key,
             )
-        ).with_for_update()
+        ).with_for_update().execution_options(populate_existing=True)
     )
     quest = res.scalar_one_or_none()
     if not quest:
@@ -4420,6 +4420,7 @@ async def get_fortune_wheel_status(db: AsyncSession, user_id: int) -> dict:
                 "icon": s["icon"],
                 "title": s["title"],
                 "color": s["color"],
+                "probability": 100 * s['weight'] / sum(x['weight'] for x in FORTUNE_WHEEL_SECTORS),
             }
             for s in FORTUNE_WHEEL_SECTORS
         ],
@@ -4437,7 +4438,7 @@ async def spin_fortune_wheel(
     Выдаёт выигранный приз и возвращает данные сектора.
     """
     res = await db.execute(
-        select(User).where(User.id == user_id).with_for_update()
+        select(User).where(User.id == user_id).with_for_update().execution_options(populate_existing=True)
     )
     user = res.scalar_one_or_none()
     if not user:
@@ -4527,6 +4528,9 @@ async def spin_fortune_wheel(
         else:
             db.add(UserInventoryItem(user_id=user_id, item_code=gift_code, quantity=1))
 
+    from .models import WheelWin
+    db.add(WheelWin(user_id=user_id, code=chosen_sector['code'], title=chosen_sector['title'],
+                    cost=0 if is_free else FORTUNE_PAID_SPIN_PRICE))
     await db.commit()
     await db.refresh(user)
 

@@ -5314,6 +5314,9 @@ async def webapp_economy_overview(
     if user.last_streak_date and _to_utc_aware(user.last_streak_date).astimezone(MSK_TZ).date() == local_now.date():
         can_claim_streak = False
 
+    gap = (local_now.date() - _to_utc_aware(user.last_streak_date).astimezone(MSK_TZ).date()).days if user.last_streak_date else None
+    if can_claim_streak and not (gap == 1 or (gap == 2 and user.streak_freeze_count)):
+        streak = 0
     next_streak = streak + 1 if can_claim_streak else streak
     cycle_day = ((next_streak - 1) % 7) + 1 if next_streak > 0 else 1
     today_reward = STREAK_REWARDS_MAP.get(cycle_day, 10)
@@ -5479,6 +5482,9 @@ async def webapp_economy_overview(
         "equipped_frame": user.equipped_frame,
         "equipped_frame_title": get_frame_title(user.equipped_frame),
         "can_claim_streak": can_claim_streak,
+        "streak_day": cycle_day,
+        "streak_rewards": list(STREAK_REWARDS_MAP.values()),
+        "boost_expires": _to_utc_aware(user.boost_until).isoformat() if user.boost_until else None,
         "today_streak_reward": today_reward,
         "daily_quests": quests_data,
         "quests": quests_data,
@@ -5768,6 +5774,30 @@ async def webapp_check_payment_status(req: CheckPaymentStatusRequest, student: U
 # ═════════════════════════════════════════════════════════════════
 # 🎲 КОЛЕСО ФОРТУНЫ («СЧАСТЛИВЫЙ БИЛЕТ») И 🎁 ПОДАРКИ КАМПУСА
 # ═════════════════════════════════════════════════════════════════
+
+from services.market_growth import Touch, track
+
+
+@router.post('/api/webapp/economy/market-events')
+async def record_market_event(event: Touch, student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    await check_webapp_rate_limit(student.id, 'market_events', limit=90, window_seconds=60.0)
+    await track(db, student, event)
+    return {'status': 'success'}
+
+
+@router.get('/api/webapp/economy/wheel/history')
+async def wheel_history(before: int | None = Query(None, gt=0), student: User = Depends(get_current_student),
+                        db: AsyncSession = Depends(get_db)):
+    from database.models import WheelWin
+    from database.project_boost import utc
+    from sqlalchemy import select
+    query = select(WheelWin).where(WheelWin.user_id == student.id)
+    if before:
+        query = query.where(WheelWin.id < before)
+    rows = (await db.scalars(query.order_by(WheelWin.id.desc()).limit(13))).all()
+    return dict(status='success', more=len(rows)>12, rows=[dict(id=x.id, code=x.code, title=x.title,
+                cost=x.cost, date=utc(x.created_at).isoformat()) for x in rows[:12]])
+
 
 @router.get("/api/webapp/economy/wheel/status")
 async def webapp_wheel_status(

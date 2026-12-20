@@ -1539,3 +1539,31 @@ class ProjectAffiliation(Base):
     representative_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('project_representatives.id', ondelete='CASCADE'), index=True)
     status: Mapped[str] = mapped_column(String(12), default='pending')
     approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
+class WheelWin(Base):
+    __tablename__ = 'wheel_wins'
+    __table_args__ = (Index('ix_wins_user_id','user_id','id'),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'))
+    code: Mapped[str] = mapped_column(String(50))
+    title: Mapped[str] = mapped_column(String(150))
+    cost: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class MarketEvent(Base):
+    __tablename__ = 'market_events'
+    __table_args__ = (
+        Index('uq_market_touch', 'user_id', 'visit', 'stage', 'code', 'source', unique=True,
+              postgresql_where=text('request_id IS NULL'), sqlite_where=text('request_id IS NULL')),
+        UniqueConstraint('user_id', 'request_id', name='uq_market_request'),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'))
+    visit: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    stage: Mapped[str] = mapped_column(String(16))
+    code: Mapped[str] = mapped_column(String(64))
+    source: Mapped[str] = mapped_column(String(16))
+    request_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)

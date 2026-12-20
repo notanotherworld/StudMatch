@@ -16832,3 +16832,19 @@ select:has(> option[data-symbol="views"]:checked) { --campus-choice: url("/stati
 #packGoal { width:100%; min-height:44px; margin:7px 0; border-radius:12px; padding:8px 12px; font-size:16px; background:var(--paper); color:var(--ink); border:1px solid var(--rule); box-sizing:border-box; }
 #packChoice button { display:block; width:100%; margin-top:10px; }
 #shopModal .credit-pack-card .sale-note { font-weight:700; color:var(--action); }
+
+#fortuneWheelModal #fortuneSectorsLegend {grid-template-columns:1fr}
+#fortuneSectorsLegend b {margin-left:auto;font-variant-numeric:tabular-nums}
+#winHistory {margin-top:8px;padding:0 14px 10px;background:#9588b811;border-radius:16px;font-size:14px}
+#winHistory summary {cursor:pointer;line-height:46px;font-weight:650}
+#winHistory .market-row {border-top:1px solid #9588b83a}
+#winHistory small {color:inherit;opacity:.8}
+#winMore {width:100%;min-height:44px;background:#9588b821;border:0;border-radius:12px;color:inherit}
+#freeTicket[hidden] {display:none}
+
+#personalShelf {padding:10px 14px}
+#personalShelf h3 {margin:0;color:var(--hint);font-size:12px;letter-spacing:.04em;text-transform:uppercase}
+#personalShelf #personalRows button {display:block;width:100%;text-align:left;background:none;padding:9px 24px 9px 0;position:relative;color:var(--ink);border-radius:0;line-height:1.4;font-size:14px;overflow-wrap:anywhere}
+#personalShelf #personalRows button+button {border-top:1px solid var(--rule)}
+#personalShelf button::after {content:'›';position:absolute;right:4px;top:50%;transform:translateY(-50%);font-size:23px;color:var(--action)}
+#personalShelf small {display:block;color:var(--hint);font-size:12px;font-weight:500}

@@ -90,6 +90,17 @@ async def economy_dashboard_page(
     )
 
 
+@router.get('/economy/analytics', response_class=HTMLResponse)
+async def market_dashboard(request: Request, days: int = Query(30), admin=Depends(require_superadmin),
+                           db: AsyncSession = Depends(get_db)):
+    from fastapi import HTTPException
+    from services.market_growth import report
+    if days not in (7,14,30,90):
+        raise HTTPException(422,'Выберите период: 7, 14, 30 или 90 дней')
+    return templates.TemplateResponse(request=request, name='admin/market_growth.html',
+        context={'admin':admin, 'd':await report(db,days)})
+
+
 def _error(message):
     return RedirectResponse("/admin/economy?" + urlencode({"error": message}), status_code=303)
 
