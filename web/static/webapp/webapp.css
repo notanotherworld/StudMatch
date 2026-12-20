@@ -17552,3 +17552,67 @@ body:has(#pillDating.active) :is(#cardDeck .action-btn, #deckEmpty button):focus
 #shopModal #packGoal::placeholder {color:var(--text-placeholder);opacity:1}
 #shopModal #packGoal:focus-visible {outline:2px solid var(--focus-ring);outline-offset:1px}
 #shopModal .streak-flame-badge {color:var(--market-amber);background:var(--market-gold);font-size:12px}
+
+/* Design 2.0 · Device reading preferences */
+html.app-amoled[data-theme=dark] {
+  --bg-main:#000; --bg-card:#0c0c11; --bg-glass:rgba(0,0,0,.96);
+  --surface-nav:#09090e; --surface-tabs:#17171f; --surface-field:#14141e;
+  --border-light:#33333f; --border-glass:#383848;
+}
+html.app-amoled body, html.app-amoled .app-screen, html.app-amoled header.app-header,
+html.app-amoled #profileContainer {background:#000}
+html.app-amoled #phSettings .ph-panel {background:var(--bg-card)}
+html.app-amoled #shopModal {--paper:#000;--veil:#121219;--rule:#343442}
+html.app-amoled #careerVacanciesView {--job-paper:#0b0c11;--job-soft:#151622}
+html.app-amoled :is(#screen-likes,#screen-matches) {--social-panel:#101015}
+html.app-contrast {
+  --text-main:#080814;--text-muted:#28283d;--text-placeholder:#34344d;
+  --border-light:#737387;--field-edge:#51516b;--focus-ring:#4824c2;
+}
+html.app-contrast[data-theme=dark] {
+  --text-main:#fff;--text-muted:#eeeef9;--text-placeholder:#e1e1f4;
+  --border-light:#9595aa;--field-edge:#bfbfda;--focus-ring:#e5d7ff;
+}
+html.app-contrast #profileContainer {--ph-rule:var(--border-light);--ph-sub:var(--text-muted)}
+html.app-contrast :is(#screen-likes,#screen-matches,#careerVacanciesView,#projectsFeedView,#pxSheet,#shopModal) {
+  --social-note:var(--text-muted);--job-muted:var(--text-muted);--catalog-note:var(--text-muted);
+  --hint:var(--text-muted);--rule:var(--border-light);--job-line:var(--border-light);--catalog-edge:var(--border-light);
+}
+html.app-contrast :is(button,[role=button],select,input,textarea):focus-visible {outline:3px solid var(--focus-ring);outline-offset:1px}
+html.app-contrast #phSettings .app-pref input {box-shadow:0 0 0 2px var(--field-edge)}
+html[data-reading=medium] {--type-caption:13px;--type-small:14px;--type-label:15px;--type-body:17px;--type-heading:21px}
+html[data-reading=large] {--type-caption:14px;--type-small:15px;--type-label:16px;--type-body:19px;--type-heading:23px}
+html:is([data-reading=medium],[data-reading=large]) :is(.settings-title,.app-pref,.settings-caption,.editor-hint,.filter-label,.market-row,.shop-item-desc,.shop-quest-desc,.shop-equipped-desc,.shop-inv-sub,.profile-role-subtitle,.profile-card-section p,.profile-menu-item,.app-pref small) {
+  font-size:var(--type-label);line-height:1.45;overflow-wrap:anywhere;
+}
+html:is([data-reading=medium],[data-reading=large]) #shopModal :is(.shop-item-desc,.shop-quest-desc,.shop-equipped-desc,.market-row,.shop-inv-sub) {font-size:var(--type-label)}
+html:is([data-reading=medium],[data-reading=large]) #profileContainer [data-profile-section] {font-size:var(--type-body);gap:6px;overflow-wrap:anywhere}
+html:is([data-reading=medium],[data-reading=large]) #profileContainer [data-profile-section] small {font-size:var(--type-small)}
+#phSettings .app-pref:has(select) {flex-wrap:wrap}
+#phSettings .app-pref:has(select) span {flex:1 1 144px}
+#phSettings .app-pref select {font:inherit;font-size:var(--type-label);padding:6px 8px;max-width:100%;margin-left:auto}
+@media (max-width:365px) {
+  html[data-reading=large] .floating-nav .nav-label {font-size:12px}
+  html[data-reading=large] #profileContainer .ph-bar {flex-wrap:wrap}
+  html[data-reading=large] #profileContainer .profile-manage-actions {grid-template-columns:1fr}
+}
+@keyframes sm-screen-in {from {opacity:.55} to {opacity:1}}
+@keyframes sm-panel-in {from {opacity:.4;transform:translateY(5px)} to {opacity:1;transform:none}}
+@media (prefers-reduced-motion:no-preference) {
+  html:not(.app-no-motion) .app-screen.active {animation:sm-screen-in 160ms ease-out}
+  html:not(.app-no-motion) #phSettings:not([hidden]) .ph-panel {animation:sm-panel-in 190ms ease-out}
+  html:not(.app-no-motion) #phSettings .app-pref select {transition:background-color .16s,border-color .16s}
+}
+html:is([data-reading=medium],[data-reading=large]) {
+  & #likesContainer :is(.like-card-sub,.likes-empty-card-sub),
+  & #matchesContainer .match-univ,
+  & #careerVacanciesView .vacancy-company-name,
+  & #projectsFeedList :is(.px-facts,.project-catalog-founder-uni) {font-size:var(--type-label)}
+  & #likesContainer .like-card-name,
+  & #matchesContainer :is(.match-name,.match-last-msg),
+  & #projectsFeedList :is(.project-catalog-card-pitch,.project-catalog-card-desc) {font-size:var(--type-body)}
+  & body:has(#pillDating.active) #cardDeck .swipe-card:not(.project-card-swipe) :is(.card-subtext,.card-bio) {font-size:var(--type-label)}
+}
+html.app-contrast body:has(#pillDating.active) #cardDeck .swipe-card:not(.project-card-swipe) .card-info-bottom {
+  background:linear-gradient(transparent,#090911e8 44px,#090911);
+}

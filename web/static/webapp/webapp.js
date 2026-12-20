@@ -9037,10 +9037,20 @@
                   <option value="auto">Авто</option>
                   <option value="light">Светлая</option>
                   <option value="dark">Тёмная</option>
+                  <option value="amoled">AMOLED</option>
+                </select>
+              </label>
+              <label class="profile-menu-item app-pref">
+                <span>Размер текста<small>Текст и подписи в приложении</small></span>
+                <select id="readingSize" aria-label="Размер текста">
+                  <option value="normal">Обычный</option>
+                  <option value="medium">Больше</option>
+                  <option value="large">Крупный</option>
                 </select>
               </label>
               ${[
-                ['motion','Анимации','Переходы между экранами и эффекты наград'],
+                ['contrast','Высокий контраст','Ярче подписи и чётче границы'],
+                ['motion','Анимации',reducedMotion.matches ? 'Система ограничивает движение' : 'Переходы между экранами и эффекты наград'],
                 ['vibration','Вибрация','Отклик при касаниях, если доступен'],
                 ['saver','Экономия трафика','Загружать фото в ленте только для открытой карточки']
               ].map(([key,title,note]) => `
@@ -9212,6 +9222,9 @@
       const wrapper=container.querySelector('.profile-view-wrapper');
       wrapper.append(options);
       const theme = options.querySelector('#appTheme');
+      const size = options.querySelector('#readingSize');
+      size.value = preferences.size;
+      size.onchange = () => savePreference('size', size.value);
       theme.value = preferences.theme;
       theme.onchange = () => savePreference('theme', theme.value);
       options.querySelectorAll('[data-pref]').forEach(input => {
@@ -12830,7 +12843,7 @@
 
   // ─── Celebratory Reward Confetti Burst ─────────────────────────────
   function fireRewardConfetti(originX, originY) {
-    if (!preferences.motion) return;
+    if (!preferences.motion || reducedMotion.matches) return;
     try {
       let canvas = document.getElementById("rewardConfettiCanvas");
       if (!canvas) {
@@ -15310,15 +15323,20 @@
 
   // ─── Theme Management System (StudMatch) ─────────────────────
   const systemDark = matchMedia('(prefers-color-scheme: dark)');
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
     let preferenceKey;
-    let preferences = {theme:'auto', motion:true, vibration:true, saver:false};
+    let preferences = {theme:'auto', size:'normal', contrast:false, motion:true, vibration:true, saver:false};
 
     function applyTheme() {
       const mode = preferences.theme === 'auto'
-        ? tg?.colorScheme || (systemDark.matches ? 'dark' : 'light') : preferences.theme;
-      document.documentElement.dataset.theme = mode;
+        ? tg?.colorScheme || (systemDark.matches ? 'dark' : 'light') : preferences.theme === 'amoled' ? 'dark' : preferences.theme;
+      const root = document.documentElement;
+      root.classList.toggle('app-amoled', preferences.theme === 'amoled');
+      root.classList.toggle('app-contrast', preferences.contrast);
+      root.dataset.reading = preferences.size;
+      root.dataset.theme = mode;
       document.documentElement.style.colorScheme = mode;
-      document.documentElement.classList.toggle('app-no-motion', !preferences.motion);
+      document.documentElement.classList.toggle('app-no-motion', !preferences.motion || reducedMotion.matches);
     }
 
     function loadPreferences() {
@@ -15329,7 +15347,9 @@
       let saved;
       try { saved = key && JSON.parse(localStorage.getItem(key)); } catch {}
       preferences = {
-        theme:['dark','light'].includes(saved?.theme) ? saved.theme : 'auto',
+        size:['medium','large'].includes(saved?.size) ? saved.size : 'normal',
+        contrast:saved?.contrast === true,
+        theme:['dark','light','amoled'].includes(saved?.theme) ? saved.theme : 'auto',
         motion:saved?.motion !== false, vibration:saved?.vibration !== false, saver:saved?.saver === true
       };
       applyTheme();
@@ -18107,6 +18127,7 @@
     try {
       loadPreferences();
       systemDark.addEventListener('change', applyTheme);
+      reducedMotion.addEventListener('change', applyTheme);
       tg?.onEvent?.('themeChanged', applyTheme);
     } catch (e) {
       console.warn("Theme init error:", e);
