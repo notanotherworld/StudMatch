@@ -28,8 +28,11 @@ async def register(db, secret, viewer, token):
         from sqlalchemy.dialects.sqlite import insert
     else:
         from sqlalchemy.dialects.postgresql import insert
-    await db.execute(insert(CardView).values(id=event_id, viewer_id=viewer, mode=mode,
+    inserted = await db.execute(insert(CardView).values(id=event_id, viewer_id=viewer, mode=mode,
                                             candidate_id=int(candidate)).on_conflict_do_nothing())
+    if inserted.rowcount == 1:
+        from services.growth import activity
+        await activity(db, viewer, datetime.now(timezone.utc))
     await db.commit()
     return True
 

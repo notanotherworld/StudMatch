@@ -1,6 +1,6 @@
 import os
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import pytest
 from fastapi import FastAPI
@@ -18,7 +18,8 @@ async def test_deck_request(monkeypatch):
     app.include_router(api.router)
     user = SimpleNamespace(id=9, mode=api.ModeEnum.career)
     app.dependency_overrides[api.get_current_student] = lambda: user
-    app.dependency_overrides[api.get_db] = lambda: None
+    db = SimpleNamespace(scalar=AsyncMock(return_value=8))
+    app.dependency_overrides[api.get_db] = lambda: db
     find = AsyncMock(return_value=[])
     monkeypatch.setattr(api, 'get_profile_batch', find)
     monkeypatch.setattr(api, 'check_webapp_rate_limit', AsyncMock())
@@ -26,9 +27,13 @@ async def test_deck_request(monkeypatch):
         url = '/api/webapp/feed'
         response = await client.get(url, params={'skipped_only': 'true', 'exclude_ids': '1,2,2'})
         assert response.json()['profiles'] == []
-        find.assert_awaited_once_with(None, viewer_id=9, mode=user.mode, exclude_ids={1, 2}, skipped_only=True)
+        assert response.json()['campus_filter'] and not response.json()['can_review']
+        find.assert_awaited_once_with(db, viewer_id=9, mode=user.mode, exclude_ids={1, 2}, skipped_only=True)
         for bad in ['1,x', '1,,3', '9'*25, ','.join(['1']*101)]:
             assert (await client.get(url, params={'exclude_ids': bad})).status_code == 422
         find.reset_mock()
         assert (await client.get(url)).json()['count'] == 0
-        find.assert_awaited_once_with(None, viewer_id=9, mode=user.mode, exclude_ids=set(), skipped_only=False)
+        assert find.await_args_list == [
+            call(db, viewer_id=9, mode=user.mode, exclude_ids=set(), skipped_only=False),
+            call(db, viewer_id=9, mode=user.mode, skipped_only=True),
+        ]

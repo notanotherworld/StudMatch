@@ -88,7 +88,7 @@ async def checks(engine, data):
                 await ensure_database_schema(engine)
                 warnings.assert_not_called()
             async with session() as db:
-                assert (await db.execute(text('select version_num from alembic_version'))).scalar_one() == '067_invites'
+                assert (await db.execute(text('select version_num from alembic_version'))).scalar_one() == '068_growth_days'
                 if startup == 0:
                     from database.models import Profile
                     db.add_all([User(id=101, superlike_balance=3), User(id=102), User(id=103)])
@@ -166,6 +166,14 @@ async def checks(engine, data):
             await db.commit()
         results = await race(lambda db: crud.confirm_payment(db, 'local'))
         assert sum(result is not None for result in results) == 1
+        async with session() as db:
+            assert (await db.get(GrowthEntry,(pid,0))).delta == 1500
+            original = pid
+            manual = Payment(user_id=103, yookassa_payment_id='shadow-probe', amount_rub=100,
+                             status=PaymentStatus.succeeded, product=PaymentProduct.premium_1m)
+            db.add(manual)
+            await db.commit()
+            pid = manual.id
         async def book(db):
             delta = await settle(db, pid, now)
             await db.commit()
@@ -183,7 +191,7 @@ async def checks(engine, data):
             assert await reverse(db,pid,10000) == -825
             await db.commit()
         async with session() as db:
-            assert sorted((await db.scalars(select(GrowthEntry.delta))).all()) == [-825,-675,1500]
+            assert sorted((await db.scalars(select(GrowthEntry.delta).where(GrowthEntry.payment_id==pid))).all()) == [-825,-675,1500]
         print('PASS Growth concurrent attribution, rollback, settlement and refunds')
         for status in (PaymentStatus.succeeded, PaymentStatus.refunded):
             if status == PaymentStatus.refunded:
@@ -192,6 +200,8 @@ async def checks(engine, data):
                 assert await crud.confirm_payment(db, 'local') is None
                 assert await db.scalar(select(Payment.status).where(Payment.yookassa_payment_id == 'local')) == status
                 assert ((await db.get(User, 103)).premium_until is not None) == (status == PaymentStatus.succeeded)
+        async with session() as db:
+            assert (await db.get(GrowthEntry,(original,10000))).delta == -1500
         print('PASS concurrent confirmation, refund and replay')
         from database.models import Match, ModeEnum, ChatMessage
         from web.routers import webapp as api

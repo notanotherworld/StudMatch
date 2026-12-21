@@ -1583,6 +1583,8 @@ async def confirm_payment(db: AsyncSession, yookassa_payment_id: str) -> Optiona
         try:
             await _settle_shop_order(db, payment)
             payment.checkout_url = None
+            from services.growth import capture
+            await capture(db, payment)
             await db.commit()
             return payment
         except Exception:
@@ -1693,6 +1695,8 @@ async def confirm_payment(db: AsyncSession, yookassa_payment_id: str) -> Optiona
         await db.rollback()
         raise
 
+    from services.growth import capture
+    await capture(db, payment)
     await db.commit()
     return payment
 
@@ -1793,6 +1797,10 @@ async def process_payment_refund(
                 elif prod_val in ('boost_24h', 'premium_1m', 'premium_30d', 'premium_7d') or payment.product in (PaymentProduct.boost_24h, PaymentProduct.premium_1m):
                     await _refund_time(db, payment, user)
 
+    if payment.status == PaymentStatus.succeeded:
+        from decimal import Decimal
+        from services.growth import reverse
+        await reverse(db, payment.id, int(Decimal(str(payment.amount_rub)) * 100))
     payment.status = PaymentStatus.refunded if reason == "refund" else PaymentStatus.canceled
     payment.updated_at = datetime.now(timezone.utc)
     await db.commit()
@@ -2681,6 +2689,9 @@ async def record_new_swipe_progress(db, user_id, action):
     """Only for a newly inserted card, before committing the swipe."""
     user = await _lock_reward_user(db, user_id)
     now = datetime.now(timezone.utc)
+    if user.referrer_id:
+        from services.growth import activity
+        await activity(db, user_id, now)
     event = _daily_activity(db, user, 'swipe', now)
     await _advance_quest(db, user, now, 'swipes_15', 1)
     if action in (SwipeAction.like, SwipeAction.superlike):

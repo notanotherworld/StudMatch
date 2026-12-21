@@ -87,6 +87,59 @@ async def append(db, pid, snap, returned, delta):
     return delta
 
 
+async def activity(db, uid, when):
+    """Record only accepted actions; keep at most three distinct Moscow dates."""
+    from database.models import GrowthDay
+    from database.crud import MSK_TZ
+
+    if when.utcoffset() is None:
+        raise ValueError("Timezone required")
+    link = await db.scalar(
+        select(GrowthReferral)
+        .join(User, User.id == GrowthReferral.buyer_id)
+        .where(
+            User.id == uid,
+            User.consent_given,
+            eligible(),
+            User.referrer_id == GrowthReferral.partner_id,
+            GrowthReferral.activated_at.is_(None),
+            GrowthReferral.joined <= when,
+        )
+        .with_for_update(of=GrowthReferral)
+        .execution_options(populate_existing=True)
+    )
+    if link is None:
+        return
+    days = set(
+        (await db.scalars(select(GrowthDay.day).where(GrowthDay.buyer_id == uid))).all()
+    )
+    day = when.astimezone(MSK_TZ).date().isoformat()
+    if day not in days and len(days) < 3:
+        if db.get_bind().dialect.name == "sqlite":
+            from sqlalchemy.dialects.sqlite import insert
+        else:
+            from sqlalchemy.dialects.postgresql import insert
+        await db.execute(
+            insert(GrowthDay).values(buyer_id=uid, day=day).on_conflict_do_nothing()
+        )
+        days.add(day)
+    if len(days) >= 3 and await db.scalar(
+        select(User.id)
+        .join(Profile, Profile.user_id == User.id)
+        .where(User.id == uid, User.email_verified, Profile.is_complete)
+    ):
+        link.activated_at = when.astimezone(UTC)
+        await db.flush()
+
+
+async def capture(db, payment):
+    if not payment.yookassa_payment_id or payment.yookassa_payment_id.startswith(
+        ("demo-", "demo_", "test_")
+    ):
+        return 0
+    return await settle(db, payment.id, payment.updated_at)
+
+
 async def settle(db, pid, paid):
     p = await lock_payment(db, pid)
     if not p or await db.get(GrowthEntry, (pid, 0)):
@@ -117,6 +170,11 @@ async def settle(db, pid, paid):
         .where(
             GrowthReferral.partner_id == link.partner_id,
             GrowthReferral.activated_at <= paid,
+            User.email_verified,
+            User.referrer_id == GrowthReferral.partner_id,
+            select(Profile.user_id)
+            .where(Profile.user_id == User.id, Profile.is_complete)
+            .exists(),
             eligible(),
             User.consent_given,
         )

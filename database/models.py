@@ -804,6 +804,12 @@ class GrowthReferral(Base):
     activated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
 
+class GrowthDay(Base):
+    __tablename__ = 'growth_days'
+    buyer_id: Mapped[int] = mapped_column(ForeignKey('growth_referrals.buyer_id'), primary_key=True)
+    day: Mapped[str] = mapped_column(String(10), primary_key=True)
+
+
 class GrowthEntry(Base):
     # Simulation only. A cumulative refund of zero is the original settlement.
     __tablename__ = 'growth_shadow_entries'
