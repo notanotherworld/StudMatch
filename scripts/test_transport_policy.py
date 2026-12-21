@@ -83,7 +83,7 @@ async def test_no_text_replay_after_uncertain_photo():
     bot.send_photo.side_effect = TelegramNetworkError(
         method=SendPhoto(chat_id=1, photo='photo'), message='timeout')
     with patch.object(browse, 'get_projects_feed', AsyncMock(return_value=[project])), \
-         patch.object(browse, '_build_project_caption', return_value='x'), \
+         patch.object(browse, 'project_caption', AsyncMock(return_value='x')), \
          patch.object(browse, '_get_photo_input', return_value='photo'):
         with pytest.raises(TelegramNetworkError):
             await browse.send_next_card(bot, 1, user, AsyncMock())

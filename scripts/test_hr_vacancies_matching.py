@@ -681,7 +681,8 @@ def test_t1_f1_01_alembic_034_metadata_and_ddl():
         assert tbl in src, f"Missing table {tbl} in 034 migration"
 
     all_ddl = "\n".join(MIGRATION_STATEMENTS) + "\n" + ALEMBIC_SYNC_STATEMENT
-    assert "036_campuses" in ALEMBIC_SYNC_STATEMENT
+    assert "UPDATE alembic_version SET version_num = '059_account'" in ALEMBIC_SYNC_STATEMENT
+    assert "INSERT INTO alembic_version (version_num) VALUES ('059_account')" in ALEMBIC_SYNC_STATEMENT
     assert "vacancy_id IS NULL" in all_ddl and "vacancy_id IS NOT NULL" in all_ddl
 
 
@@ -3621,7 +3622,7 @@ async def test_t2_f6_03_hide_email_respected_even_after_tg_unlock(test_env):
 
 
 @pytest.mark.asyncio
-async def test_t2_f6_04_private_photos_index_0_always_open(test_env):
+async def test_t2_f6_04_private_photos_index_0_masked_before_match(test_env):
     async with test_env.session_factory() as db:
         emp = await create_employer_entity(db)
         vac = await create_vacancy_entity(db, emp.id)
@@ -3637,7 +3638,13 @@ async def test_t2_f6_04_private_photos_index_0_always_open(test_env):
     assert feed.status_code == 200
     item = _extract_items(feed.json())[0]
     photos_json = json.dumps(item.get("photos") or [], ensure_ascii=False)
-    assert "main_photo_0" in photos_json
+    assert "main_photo_0" not in json.dumps(item, ensure_ascii=False)
+    fallback = "/static/webapp/assets/default_avatar.jpg"
+    assert item["photos"] == [fallback, fallback]
+    assert item["photos_meta"] == [
+        {"id": f"private_{idx}", "url": fallback, "is_private": True}
+        for idx in range(2)
+    ]
     assert "extra_photo_1" not in photos_json
     photos_meta = item.get("photos_meta") or []
     assert any(isinstance(pm, dict) and pm.get("is_private") is True for pm in photos_meta), f"Expected is_private=True in {photos_meta!r}"
@@ -5852,6 +5859,7 @@ function makeMockEl() {
 }
 
 const ctx = {
+  uiIcon: name => ({ outerHTML: `<svg data-icon="${name}"></svg>` }),
   state: { currentUser: { mode: 'career', rewind_count: 0 } },
   shopState: { overview: { rewind_count: 0 } },
   document: { createElement: () => makeMockEl() },

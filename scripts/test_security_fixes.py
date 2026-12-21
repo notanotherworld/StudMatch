@@ -176,6 +176,8 @@ async def test_yookassa_webhook_refund_revokes_perks():
     dummy_payment = MagicMock()
     dummy_payment.id = 1
     dummy_payment.user_id = 777
+    dummy_payment.snapshot = None
+    dummy_payment.product_code = None
     dummy_payment.product = "credits_300"
     dummy_payment.amount_rub = 249.0
     dummy_payment.status = PaymentStatus.succeeded
@@ -185,12 +187,15 @@ async def test_yookassa_webhook_refund_revokes_perks():
     mock_res.scalar_one_or_none.return_value = dummy_payment
     dummy_db.execute.return_value = mock_res
 
-    with patch("database.crud.get_user", AsyncMock(return_value=dummy_user)), \
+    catalog = [{"id": "credits_300", "bonus_type": "credits", "bonus_value": 300}]
+    with patch("bot.utils.dynamic_settings.get_payment_products_catalog", AsyncMock(return_value=catalog)), \
+         patch("database.crud.get_user", AsyncMock(return_value=dummy_user)), \
          patch("database.crud.deduct_user_credits_forced", AsyncMock(return_value=0)) as mock_deduct:
         res = await process_payment_refund(dummy_db, "yk_refund_123", reason="refund")
         assert res is not None
         assert res.status == PaymentStatus.refunded
-        mock_deduct.assert_called_once()
+        mock_deduct.assert_awaited_once()
+        assert mock_deduct.await_args.args == (dummy_db, 777, 300)
 
 
 def test_yookassa_ip_spoofing_via_x_forwarded_for_neutralized():
@@ -410,14 +415,14 @@ async def test_h3_starter_pack_repeat_purchase():
 
     mock_db = MagicMock()
     mock_db.commit = AsyncMock()
-    # 1й select: Payment, 2й select: get_user
-    mock_db.execute = AsyncMock()
+    mock_db.rollback = AsyncMock()
+    mock_user_res = MagicMock()
+    mock_user_res.scalar_one_or_none.return_value = user
     mock_pay_res = MagicMock()
     mock_pay_res.scalar_one_or_none.return_value = payment
-    mock_db.execute.return_value = mock_pay_res
+    mock_db.execute = AsyncMock(side_effect=[mock_pay_res, mock_user_res])
 
     with patch("bot.utils.dynamic_settings.get_payment_products_catalog", AsyncMock(return_value=[])), \
-         patch("database.crud.get_user", AsyncMock(return_value=user)), \
          patch("database.crud.add_user_credits", AsyncMock(return_value=200)) as mock_add_credits:
         confirmed = await confirm_payment(mock_db, "yk_starter_pack_test")
         assert confirmed is not None

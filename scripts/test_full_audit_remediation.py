@@ -141,7 +141,7 @@ async def test_db_c2_process_payment_refund_real_orm_user(db_session: AsyncSessi
         is_active=True,
         superlike_balance=5,
         credits_balance=500,
-        premium_until=now + timedelta(days=30),
+        premium_until=None,
     )
     p_sl = Payment(
         id=uuid.uuid4(),
@@ -157,7 +157,8 @@ async def test_db_c2_process_payment_refund_real_orm_user(db_session: AsyncSessi
         yookassa_payment_id="yk_prem_1",
         product=PaymentProduct.premium_1m,
         amount_rub=299.0,
-        status=PaymentStatus.succeeded,
+        status=PaymentStatus.pending,
+        snapshot=dict(kind='item', code='premium_30d', bonus_type='premium', bonus_value=30),
     )
     p_cred = Payment(
         id=uuid.uuid4(),
@@ -170,6 +171,9 @@ async def test_db_c2_process_payment_refund_real_orm_user(db_session: AsyncSessi
     db_session.add_all([user, p_sl, p_prem, p_cred])
     await db_session.commit()
 
+    await crud.confirm_payment(db_session, 'yk_prem_1')
+    await db_session.refresh(user)
+    assert user.premium_until is not None
     res1 = await crud.process_payment_refund(db_session, "yk_sl_1", reason="refund")
     assert res1 is not None and res1.status == PaymentStatus.refunded
     await db_session.refresh(user)
@@ -239,12 +243,12 @@ async def test_db_c4_fortune_wheel_gift_bear_no_duplicate_received_gift(db_sessi
     db_session.add_all([user, bear_item])
     await db_session.commit()
 
-    bear_sector = next(s for s in crud.FORTUNE_WHEEL_SECTORS if s.get("item_code") == "gift_bear")
+    bear_sector = next(s for s in crud.FORTUNE_WHEEL_SECTORS if s.get("gift_code") == "gift_bear")
     with patch("secrets.SystemRandom.choices", return_value=[bear_sector]):
         ok, msg, prize = await crud.spin_fortune_wheel(db_session, user_id=3001, use_paid=False)
 
     assert ok is True
-    assert prize is not None and prize.get("item_code") == "gift_bear"
+    assert prize is not None and prize.get("sector_code") == "gift_bear"
 
     inv_items = (await db_session.execute(select(UserInventoryItem).where(UserInventoryItem.user_id == 3001))).scalars().all()
     rec_gifts = (await db_session.execute(select(UserReceivedGift).where(UserReceivedGift.recipient_id == 3001))).scalars().all()
@@ -280,7 +284,7 @@ async def test_api_c1_webapp_get_user_gifts_no_first_name_crash(db_session: Asyn
     db_session.expunge_all()
     viewer = await crud.get_user(db_session, 4002)
     resp = await webapp.webapp_get_user_gifts(user_id=4002, student=viewer, db=db_session)
-    assert resp["status"] == "ok"
+    assert resp["status"] == "success"
     assert len(resp["gifts"]) == 1
     assert resp["gifts"][0]["sender_name"] == "Даниил"
 
@@ -289,7 +293,7 @@ async def test_api_c1_webapp_get_user_gifts_no_first_name_crash(db_session: Asyn
 # 6. API-C2: Daily quest tracking in WebApp (swipes_15, likes_5, chat_1)
 # ─────────────────────────────────────────────────────────────────────────────
 @pytest.mark.asyncio
-async def test_api_c2_webapp_daily_quest_tracking(db_session: AsyncSession):
+async def test_api_c2_webapp_daily_quest_tracking(db_session: AsyncSession, monkeypatch):
     """Свайпы, лайки и сообщения в WebApp обновляют прогресс ежедневных квестов."""
     u1 = User(id=5001, tg_username="quest_u1", is_active=True, mode=ModeEnum.dating)
     p1 = Profile(user_id=5001, name="Иван", gender="male", target_gender="female", is_complete=True, is_visible=True, avatar_file_id="ph1")
@@ -305,6 +309,8 @@ async def test_api_c2_webapp_daily_quest_tracking(db_session: AsyncSession):
         student=u1,
         db=db_session,
     )
+    u1 = await crud.get_user(db_session, 5001)
+    monkeypatch.setattr(webapp, 'notify_partner_about_message', AsyncMock())
     await webapp.webapp_send_message(
         match_id=str(match_id),
         payload=webapp.ChatSendMessageRequest(text="Привет!"),
@@ -313,7 +319,7 @@ async def test_api_c2_webapp_daily_quest_tracking(db_session: AsyncSession):
     )
 
     quests = (await db_session.execute(select(UserDailyQuest).where(UserDailyQuest.user_id == 5001))).scalars().all()
-    q_map = {q.quest_code: q.progress for q in quests}
+    q_map = {q.quest_key: q.current_progress for q in quests}
     assert q_map.get("swipes_15", 0) >= 1
     assert q_map.get("likes_5", 0) >= 1
     assert q_map.get("chat_1", 0) >= 1
@@ -390,7 +396,13 @@ async def test_privacy_enforced_across_webapp_and_employer(db_session: AsyncSess
     await db_session.commit()
 
     # 7.1 webapp_get_user_details: career_photos не должен содержать secret_2.jpg / secret_3.jpg
+    with pytest.raises(HTTPException) as locked:
+        await webapp.webapp_get_user_details(user_id=6002, student=viewer, db=db_session)
+    assert locked.value.status_code == 403
+    viewer.premium_until = datetime.now(timezone.utc) + timedelta(days=1)
+    await db_session.commit()
     details = await webapp.webapp_get_user_details(user_id=6002, student=viewer, db=db_session)
+    details = details['user']
     assert all("secret_2.jpg" not in u and "secret_3.jpg" not in u for u in details["career_photos"])
     assert details["age"] is None
     assert details["year"] is None
@@ -414,8 +426,8 @@ async def test_privacy_enforced_across_webapp_and_employer(db_session: AsyncSess
 
     # 7.5 webapp_get_hall_of_fame скрывает course при hide_course=True
     hof = await webapp.webapp_get_hall_of_fame(scope="all", student=viewer, db=db_session)
-    target_hof = [l for l in hof["leaders"] if l["user_id"] == 6002]
-    assert len(target_hof) == 1 and target_hof[0]["year"] is None
+    target_hof = [l for l in hof["leaderboard"] if l["user_id"] == 6002]
+    assert len(target_hof) == 1 and all(target_hof[0].get(key) is None for key in ('year', 'course'))
 
     # 7.6 Employer portal скрывает кандидата с allow_employer_access=False
     emp_list = await crud.get_employer_profiles(db_session, employer_id=1)
@@ -470,16 +482,17 @@ async def test_api_c4_rewind_in_projects_mode(db_session: AsyncSession):
         mode=ModeEnum.projects,
         action=SwipeAction.skip,
     )
-    db_session.add_all([founder, founder_p, student, proj, sw])
+    db_session.add_all([founder, founder_p, student, proj, sw, UserInventoryItem(user_id=7002, item_code='rewind', quantity=1)])
     await db_session.commit()
 
     resp = await webapp.webapp_economy_rewind(student=student, db=db_session)
-    assert resp["status"] == "ok"
-    assert resp["is_project"] is True
-    assert resp["reverted_project"]["id"] == str(proj.id)
-    assert resp["reverted_project"]["cover_url"] == "/static/uploads/avatars/neuro.jpg"
-    assert resp["reverted_project"]["stage"] == "MVP"
-    assert resp["reverted_project"]["demo_url"] == "https://neuro.example.com"
+    assert resp['status'] == 'success' and resp['rewind_count'] == 0
+    card = resp['reverted_profile']
+    assert card['is_project'] is True
+    assert card['id'] == str(proj.id)
+    assert card['cover_url'] == '/static/uploads/avatars/neuro.jpg'
+    assert card['stage'] == 'MVP'
+    assert card['demo_url'] == 'https://neuro.example.com'
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -522,12 +535,13 @@ async def test_bot_fixes_routing_throttling_and_health():
     # BOT-C1: Проверяем, что /health в bot/main.py не слушает публично без проверки loopback/token
     with open("bot/main.py", encoding="utf-8") as f:
         bot_main_src = f.read()
-    assert "HEALTH_CHECK_TOKEN" in bot_main_src or "127.0.0.1" in bot_main_src
+    assert '_spawn(hourly_health_monitor(primary_bot))' in bot_main_src
+    assert 'TCPSite(' not in bot_main_src and 'start_server(' not in bot_main_src
 
     # BOT-C2: MASTER_VERIFY_CODE выставляет email_verified=True (проверяем в bot/handlers/auth.py)
     with open("bot/handlers/auth.py", encoding="utf-8") as f:
         auth_src = f.read()
-    assert "email_verified=True" in auth_src
+    assert 'locked_user.email_verified = True' in auth_src
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -566,6 +580,7 @@ def test_templates_and_frontend_security_and_rendering():
         request=mock_req,
         admin=Admin(id=1, login="super", role=AdminRole.superadmin, is_active=True),
         payments=[p],
+        hr_payments_revenue=0, hr_payments=[], hr_payments_count=0,
         product_stats=[],
         products_catalog=[],
         catalog_map={"premium_1m": {"emoji": "💎", "name": "Премиум"}},
@@ -627,7 +642,8 @@ def test_templates_and_frontend_security_and_rendering():
     with open("web/static/webapp/webapp.js", encoding="utf-8") as f:
         js = f.read()
     assert re.search(r'(?<!App)showToast\s*\(', js) is None, "Undefined showToast() call left in webapp.js"
-    assert "window.replyAdminSupportTicket(" not in js, "Inline onclick XSS left in loadAdminSupportTickets"
+    assert not re.search(r'onclick\s*=\s*[^>]*replyAdminSupportTicket', js, re.I)
+    assert 'window.replyAdminSupportTicket(btn.dataset.ticketId, btn.dataset.userName)' in js
     assert "function safeUrl(" in js
     assert "function isElementVisible(" in js
 

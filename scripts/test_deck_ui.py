@@ -142,9 +142,12 @@ async def test_top_only_exposure():
         await page.evaluate("document.body.insertAdjacentHTML('beforeend', '<div id=cover style=\"position:fixed;inset:0;z-index:2147483647;background:white\"></div>')")
         await page.wait_for_timeout(1300)
         assert not views
-        await page.evaluate("document.getElementById('cover').remove()")
-        await page.wait_for_timeout(1550)
+        # Keep the observation windows, but tolerate a delayed visibility tick.
+        async with page.expect_response('**/api/webapp/card-view'):
+            await page.evaluate("document.getElementById('cover').remove()")
+            await page.wait_for_timeout(1550)
         assert views == ['1']
-        await skip(page, 1)
-        await page.wait_for_timeout(1800)
+        async with page.expect_response('**/api/webapp/card-view'):
+            await skip(page, 1)
+            await page.wait_for_timeout(1800)
         assert views == ['1', '2']

@@ -942,7 +942,12 @@ async def test_alembic_035_upgrade_and_bot_pdf_resume(v2_env, tmp_path: Path, mo
         settings.DATABASE_URL = f"sqlite+aiosqlite:///{mig_db.as_posix()}"
         cfg = Config(os.path.join(ROOT_DIR, "alembic.ini"))
         cfg.set_main_option("script_location", os.path.join(ROOT_DIR, "alembic"))
-        await asyncio.to_thread(command.upgrade, cfg, "head")
+        # The minimal 033 fixture covers HR and campuses, not later swipe migrations.
+        await asyncio.to_thread(command.upgrade, cfg, "035_hr_growth_monetization_v2")
+        with sqlite3.connect(str(mig_db)) as checkpoint:
+            assert checkpoint.execute("SELECT version_num FROM alembic_version").fetchall() == [("035_hr_growth_monetization_v2",)]
+        checkpoint.close()
+        await asyncio.to_thread(command.upgrade, cfg, "036_campuses")
     finally:
         settings.DATABASE_URL = old_db_url
         sys.path[:] = orig_sys_path

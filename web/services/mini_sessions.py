@@ -29,16 +29,32 @@ async def require_session(db, claims, *, issuing=False):
         if claims.get('managed') and not issuing:
             raise ended()
         sid = uuid.uuid4().hex
-        db.add(MiniSession(id=sid, user_id=uid, fingerprint=fingerprint,
-                           created_at=now, expires_at=int(claims['exp'])))
+        if db.get_bind().dialect.name == 'sqlite':
+            # SQLite savepoints may become the outer transaction. Finish the
+            # adoption write before either request starts its vacancy swipe.
+            from sqlalchemy.dialects.sqlite import insert
+            stmt = insert(MiniSession).values(id=sid, user_id=uid, fingerprint=fingerprint,
+                                              created_at=now, expires_at=int(claims['exp']))
+            await db.execute(stmt.on_conflict_do_nothing(index_elements=['fingerprint']))
+            await db.execute(delete(MiniSession).where(MiniSession.expires_at <= now))
+            await db.commit()
+            row = (await db.execute(query)).first()
+            if not row or row.revoked:
+                raise ended()
+            return row.id
         try:
-            await db.flush()
+            # Concurrent first requests may adopt the same grant. Roll back only
+            # the insert so the caller's authenticated User stays loaded.
+            async with db.begin_nested():
+                db.add(MiniSession(id=sid, user_id=uid, fingerprint=fingerprint,
+                                   created_at=now, expires_at=int(claims['exp'])))
+                await db.flush()
+        except IntegrityError:
+            row = (await db.execute(query)).first()
+        else:
             await db.execute(delete(MiniSession).where(MiniSession.expires_at <= now))
             await db.commit()
             return sid
-        except IntegrityError:
-            await db.rollback()
-            row = (await db.execute(query)).first()
     if not row or row.revoked:
         raise ended()
     return row.id

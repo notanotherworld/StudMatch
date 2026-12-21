@@ -378,6 +378,13 @@ async def test_old_prefetch_cannot_add_cards_after_course_change():
             assert await page.locator("#cardDeck .swipe-card").evaluate_all(
                 "cards => cards.map(c => c.dataset.userId)"
             ) == ["3"]
+            # A stale append can sit in the queue without repainting the live card.
+            async with page.expect_request(FEED) as refill:
+                await page.locator('#cardDeck [data-user-id="3"] .action-btn.dislike').click()
+            query = parse_qs(urlsplit((await refill.value).url).query)
+            assert query["exclude_ids"] == ["3"]
+            await page.locator('#cardDeck .swipe-card:last-child[data-user-id="4"]').wait_for()
+            assert calls == 4
         finally:
             release.set()
 

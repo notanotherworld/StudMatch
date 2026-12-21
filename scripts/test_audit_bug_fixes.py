@@ -16,7 +16,25 @@ import asyncio
 from datetime import datetime, timezone, timedelta
 from unittest.mock import AsyncMock, patch, MagicMock
 
-from database.session import AsyncSessionLocal
+import pytest_asyncio
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from database.models import Base
+
+AsyncSessionLocal = None
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def isolated_schema(monkeypatch):
+    engine = create_async_engine('sqlite+aiosqlite:///:memory:')
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        monkeypatch.setattr(sys.modules[__name__], 'AsyncSessionLocal',
+                            async_sessionmaker(engine, expire_on_commit=False))
+        yield
+    finally:
+        await engine.dispose()
+
 from database.models import (
     User, Profile, University, Match, Swipe, SwipeAction, ModeEnum,
     Achievement, AchievementType, VerifiedStatus, SupportTicket,

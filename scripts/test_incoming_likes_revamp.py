@@ -180,6 +180,11 @@ async def test_incoming_likes_and_unlock_flow():
         assert exc_info.value.status_code == 400
         assert "Недостаточно зачётов" in exc_info.value.detail
 
+        # Откат после отказа в списании инвалидирует объекты сессии.
+        await db.refresh(user_me)
+        await db.refresh(user_career)
+        assert user_me.credits_balance == 0
+
         # 9. Проверка исключения после свайпа SKIP:
         # Иван пропускает Алексея (skip)
         await create_swipe(db, from_id=user_me.id, to_id=user_career.id, action=SwipeAction.skip, mode=ModeEnum.career)
