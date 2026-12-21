@@ -665,6 +665,7 @@
   }
 
   function resetAllClientState() {
+    document.getElementById('inviteSheet')?.remove();
     clearPhotoRetry();
     for (const id of ['studentProofForm','diplomaForm']) document.getElementById(id)?.reset();
     for (const id of ['diplomaFilename','diplomaStatus']) document.getElementById(id)?.replaceChildren();
@@ -2415,6 +2416,63 @@
   const reviewSkippedBtn = document.getElementById("reviewSkippedBtn");
   reviewSkippedBtn.addEventListener("click", () => loadFeed(true));
   document.getElementById("projectsDeckBtn").onclick = () => setMode("projects");
+  function openInviteSheet() {
+    const owner = state.currentUser?.id;
+    if (!owner || document.getElementById('inviteSheet')) return;
+    const sheet = document.createElement('dialog');
+    sheet.id = 'inviteSheet';
+    sheet.setAttribute('aria-labelledby','inviteHeading');
+    sheet.style.cssText = 'box-sizing:border-box;width:min(92vw,390px);max-height:85dvh;margin:auto;padding:22px;border:none;border-radius:24px;background:var(--bg-card,#fff);color:var(--text-main,#201737)';
+    sheet.innerHTML = `<h2 id="inviteHeading">Пригласи друзей</h2>
+      <p>Отправь личную ссылку другу, который ещё не зарегистрировался в StudMatch.</p>
+      <input id="inviteAddress" aria-label="Личная ссылка" readonly hidden style="width:100%;box-sizing:border-box;padding:12px;border-radius:12px;font-size:16px">
+      <p role="status" aria-live="polite"></p>
+      <button id="inviteCopy" hidden>Скопировать ссылку</button>
+      <button id="inviteRetry" hidden>Повторить</button>
+      <button id="inviteClose">Закрыть</button>`;
+    const [copy,retry,close] = sheet.querySelectorAll('button');
+    for (const btn of [copy,retry,close]) btn.style.cssText = 'width:100%;min-height:46px;margin-top:8px;border-radius:14px;font:inherit;border:0;background:#6635b9;color:white';
+    close.style.background = 'transparent';
+    close.style.color = 'inherit';
+    const field = sheet.querySelector('input');
+    const status = sheet.querySelector('[role=status]');
+    close.onclick = () => sheet.close();
+    sheet.onclose = () => sheet.remove();
+    const current = () => sheet.open && sheet.isConnected && state.currentUser?.id === owner;
+    async function load() {
+      retry.hidden = true;
+      status.textContent = 'Получаем ссылку…';
+      try {
+        const res = await apiFetch('/api/webapp/invite',{method:'POST'});
+        if (!current()) return;
+        if (!res?._httpOk || !/^https:\/\/t\.me\/[a-zA-Z0-9_]+\?start=iv_[\w-]{24}$/.test(res.url)) throw new Error();
+        field.value = res.url;
+        copy.hidden = field.hidden = false;
+        status.textContent = '';
+      } catch {
+        if (!current()) return;
+        status.textContent = 'Не удалось получить ссылку. Попробуй ещё раз.';
+        retry.hidden = false;
+      }
+    }
+    copy.onclick = async () => {
+      if (!current()) return;
+      try {
+        await navigator.clipboard.writeText(field.value);
+        status.textContent = 'Ссылка скопирована';
+      } catch {
+        if (!current()) return;
+        field.focus();
+        field.select();
+        status.textContent = 'Ссылка выделена. Скопируй её вручную.';
+      }
+    };
+    retry.onclick = load;
+    document.body.append(sheet);
+    sheet.showModal();
+    load();
+  }
+
   document.getElementById('inviteDeckBtn').onclick = async function () {
     const owner = state.currentUser?.id;
     this.disabled = true;
@@ -9271,6 +9329,7 @@
             </div>
 
             <button id="btnVisibility" type="button">${uiIcon('lock').outerHTML} Видимость и пауза <span>›</span></button>
+            <button type="button" id="profileInvite" class="profile-manage-btn secondary" style="width:100%;min-height:46px;margin:8px 0" aria-haspopup="dialog">${uiIcon('loveletter').outerHTML} Пригласи друзей</button>
             <button type="button" id="academyNewsLink" hidden>Что нового в StudMatch? →</button>
             <button type="button" id="academyCard" hidden>Академия · Первые шаги →</button>
             <!-- Stats Bar -->
@@ -9955,6 +10014,7 @@
         triggerHaptic("medium");
         openProfileEditModal();
       };
+      document.getElementById('profileInvite')?.addEventListener('click', openInviteSheet);
       document.getElementById("btnMyEditTop")?.addEventListener("click", handleEdit);
       document.getElementById("btnMyPreviewTop")?.addEventListener("click", showAudiencePreview);
       document.getElementById("btnMyEditQuick")?.addEventListener("click", handleEdit);
