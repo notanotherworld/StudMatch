@@ -50,6 +50,8 @@ async def test_catalog_mobile():
                 assert await page.locator('#pxForm .px-scroll').evaluate('e => e.scrollWidth <= e.clientWidth')
                 await page.click('#pxForm [type=submit]')
                 await page.locator('#pxFilters').filter(has_text='1').wait_for()
+                # Same filters keep the previous cards visible until refresh finishes.
+                await page.wait_for_selector('#projectsFeedList[aria-busy=false] .project-catalog-card')
                 await card.wait_for()
                 assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth')
                 if os.getenv('D7_SHOTS'):

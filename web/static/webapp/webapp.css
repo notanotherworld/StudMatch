@@ -763,6 +763,16 @@ body {
 }
 
 .deck-end-actions [hidden] { display: none !important; }
+.deck-end-actions button, .ux-project-empty button { min-height:44px; white-space:normal; line-height:1.35; }
+.deck-end-actions .btn-primary { order:-1; }
+#vacancyDeckEmpty { overflow-y:auto; justify-content:safe center; padding:16px; }
+#projectsFeedList .ux-project-empty { display:grid; justify-items:center; gap:12px; padding:20px 14px; }
+#projectsFeedList .ux-project-empty button { width:min(100%,290px); margin:0; }
+#projectsFeedList .ux-project-empty img { width:42px; height:42px; }
+@media (max-height:680px) {
+  #deckEmpty .deck-empty-mascot-wrap { display:none; }
+  #vacancyDeckEmpty .deck-empty-icon { display:none; }
+}
 
 .deck-empty-mascot-wrap {
   width: 104px;

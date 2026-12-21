@@ -693,7 +693,14 @@ async def webapp_feed(
     if result and not skipped_only and mode != ModeEnum.projects:
         from database.feed_rank import record_delivery
         await record_delivery(db, student.id, mode, [item['user_id'] for item in result])
-    return {"status": "ok", "count": len(result), "profiles": result}
+    response = {"status": "ok", "count": len(result), "profiles": result}
+    if not result and mode != ModeEnum.projects:
+        response["campus_filter"] = bool(await db.scalar(
+            select(Profile.filter_university_id).where(Profile.user_id == student.id)))
+        # Skips must still satisfy current privacy, blocks and audience filters.
+        response["can_review"] = not skipped_only and bool(await get_profile_batch(
+            db, viewer_id=student.id, mode=mode, skipped_only=True))
+    return response
 
 
 # ─── API: Свайп карточки ─────────────────────────────────────

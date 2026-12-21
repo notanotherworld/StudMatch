@@ -1179,7 +1179,10 @@
     document.getElementById("rewindDeckEmptyBtn")?.addEventListener("click", () => {
       triggerRewindSwipe();
     });
-    document.getElementById("resetSwipesDeckBtn")?.addEventListener("click", resetSwipesAndReload);
+    document.getElementById('emptyCatalogBtn').onclick = () => setProjectsSubnavView('feed');
+    document.getElementById('emptyCreateBtn').onclick = () => openProjectCreateModal();
+    document.getElementById('vacNetworkBtn').onclick = () => setCareerSubnavView('networking');
+    document.getElementById('vacProfileBtn').onclick = () => openCareerEditModal();
     document.getElementById("changeFiltersDeckBtn")?.addEventListener("click", openFiltersModal);
 
     setupModalListeners();
@@ -1190,97 +1193,7 @@
 
   // ─── Верхняя лента Stories (Плавный Ambient Marquee с Sticky «Вы») ───
   let storiesDriftRaf = null;
-  const DEFAULT_STUDENT_STORIES = [
-    {
-      user_id: 999101,
-      name: "Полина",
-      avatar_url: "/static/webapp/assets/avatar_story_default.svg",
-      is_premium: true,
-      is_verified: true,
-      equipped_frame: "frame_gold",
-      university: "НИУ ВШЭ",
-    },
-    {
-      user_id: 999102,
-      name: "Артем",
-      avatar_url: "/static/webapp/assets/avatar_story_variant2.svg",
-      is_premium: false,
-      is_verified: true,
-      equipped_frame: "frame_headman",
-      university: "МГТУ им. Баумана",
-    },
-    {
-      user_id: 999103,
-      name: "София",
-      avatar_url: "/static/webapp/assets/mascot_avatar.jpg",
-      is_premium: true,
-      is_verified: false,
-      equipped_frame: "frame_fire",
-      university: "МГУ",
-    },
-    {
-      user_id: 999104,
-      name: "Даниил",
-      avatar_url: "/static/webapp/assets/default_avatar.jpg",
-      is_premium: true,
-      is_verified: true,
-      equipped_frame: "frame_neon",
-      university: "МФТИ",
-    },
-    {
-      user_id: 999105,
-      name: "Алиса",
-      avatar_url: "/static/webapp/assets/avatar_story_default.svg",
-      is_premium: false,
-      is_verified: true,
-      equipped_frame: null,
-      university: "РАНХиГС",
-    },
-    {
-      user_id: 999106,
-      name: "Марк",
-      avatar_url: "/static/webapp/assets/avatar_story_variant2.svg",
-      is_premium: true,
-      is_verified: false,
-      equipped_frame: "frame_gold",
-      university: "СПбГУ",
-    },
-    {
-      user_id: 999107,
-      name: "Виктория",
-      avatar_url: "/static/webapp/assets/mascot_avatar.jpg",
-      is_premium: true,
-      is_verified: true,
-      equipped_frame: "frame_fire",
-      university: "МГИМО",
-    },
-    {
-      user_id: 999108,
-      name: "Илья",
-      avatar_url: "/static/webapp/assets/default_avatar.jpg",
-      is_premium: false,
-      is_verified: true,
-      equipped_frame: "frame_headman",
-      university: "ИТМО",
-    },
-    {
-      user_id: 999109,
-      name: "Екатерина",
-      avatar_url: "/static/webapp/assets/avatar_story_default.svg",
-      is_premium: true,
-      is_verified: false,
-      equipped_frame: "frame_neon",
-    },
-    {
-      user_id: 999110,
-      name: "Максим",
-      avatar_url: "/static/webapp/assets/avatar_story_variant2.svg",
-      is_premium: true,
-      is_verified: true,
-      equipped_frame: "frame_gold",
-      university: "МИФИ",
-    },
-  ];
+
 
   let storiesPauseTimeout = null;
   let hasDraggedStory = false;
@@ -1470,16 +1383,7 @@
       storiesList = [...data.stories];
     }
 
-    if (storiesList.length < 10) {
-      const existingUserIds = new Set(storiesList.map((s) => s.user_id));
-      for (const def of DEFAULT_STUDENT_STORIES) {
-        if (storiesList.length >= 12) break;
-        if (!existingUserIds.has(def.user_id)) {
-          storiesList.push(def);
-          existingUserIds.add(def.user_id);
-        }
-      }
-    }
+
 
     const segmentCardsHtml = storiesList.map(renderSingleStoryCard).join("");
     const filtersButton = row.querySelector("#openFiltersBtn");
@@ -2501,6 +2405,7 @@
   };
   const viewedIds = new Set();
   let reviewingSkipped = false;
+  let skippedInPass = false;
 
   function invalidateDeck() {
     feedRequestSeq++;
@@ -2528,18 +2433,60 @@
     invalidateDeck();
     reviewingSkipped = review && state.currentUser?.mode !== "projects";
     viewedIds.clear();
+    skippedInPass = false;
     state.feed = [];
     state.currentCardIndex = 0;
     return fetchMoreCards();
   }
 
-  function showDeckEnd(projects) {
-    reviewSkippedBtn.hidden = projects || reviewingSkipped;
-    document.getElementById("projectsDeckBtn").hidden = projects;
-    document.getElementById("resetSwipesDeckBtn").hidden = !projects;
-    deckEmpty.querySelector(".deck-empty-title").textContent = projects ? "Проекты закончились"
-      : reviewingSkipped ? "Пропущенных анкет больше нет" : "Все анкеты просмотрены!";
-    deckEmpty.style.display = "flex";
+  const expandCampus = document.getElementById('expandCampusBtn');
+  expandCampus.onclick = async () => {
+    if (expandCampus.disabled) return;
+    const seq = feedRequestSeq;
+    expandCampus.disabled = true;
+    try {
+      const res = await apiFetch('/api/webapp/filters', {
+        method:'POST', body:JSON.stringify({university_id:null})
+      });
+      if (seq !== feedRequestSeq) return;
+      if (!res?._httpOk || res.status !== 'ok') throw new Error('filters');
+      await loadFeed();
+    } catch {
+      if (seq === feedRequestSeq) showAppToast('Не удалось подтвердить изменение. Проверьте фильтры.');
+    } finally { expandCampus.disabled = false; }
+  };
+
+  function showDeckEnd(projects, data) {
+    const campus = !projects && Boolean(data.campus_filter);
+    const review = !projects && !reviewingSkipped && (data.can_review ?? skippedInPass);
+    const filters = document.getElementById('changeFiltersDeckBtn');
+    const rewind = document.getElementById('rewindDeckEmptyBtn');
+    const credits = shopState.overview?.rewind_count ?? state.currentUser?.rewind_count ?? 0;
+    rewind.hidden = projects || !viewedIds.size || !skippedInPass || credits < 1;
+    document.getElementById('emptyRewindCount').textContent = credits;
+    reviewSkippedBtn.hidden = !review;
+    expandCampus.hidden = !campus;
+    filters.hidden = projects || (campus && review);
+    for (const button of [filters,reviewSkippedBtn,expandCampus,rewind]) {
+      const primary = button === (review ? reviewSkippedBtn : campus ? expandCampus : filters);
+      button.classList.toggle('btn-primary', primary);
+      button.classList.toggle('btn-secondary', !primary);
+    }
+    document.getElementById('inviteDeckBtn').hidden = projects;
+    document.getElementById('projectsDeckBtn').hidden = projects || campus;
+    document.getElementById('emptyCatalogBtn').hidden = !projects;
+    document.getElementById('emptyCreateBtn').hidden = !projects;
+    deckEmpty.querySelector('.deck-empty-title').textContent = projects ? 'Новых рекомендаций пока нет'
+      : reviewingSkipped ? 'Пропущенных анкет больше нет'
+      : campus ? 'В выбранном вузе нет новых анкет'
+      : viewedIds.size ? 'Новые анкеты закончились' : 'Пока нет подходящих анкет';
+    deckEmpty.querySelector('.deck-empty-desc').textContent = projects
+      ? 'Посмотрите команды в каталоге или соберите свою. История просмотров сохранится.'
+      : campus
+      ? 'Можно искать во всех вузах. Ваш вуз в анкете и остальные фильтры не изменятся.'
+      : review ? 'Можно ещё раз посмотреть пропущенные анкеты. История сохранится.'
+      : 'Попробуйте изменить фильтры или загляните позже.';
+    deckEmpty.style.display = 'flex';
   }
 
   async function fetchMoreCards() {
@@ -2580,7 +2527,7 @@
         // Never replace a live card mid-drag or during its exit animation.
         if (!remaining.length) renderCardStack();
       } else if (!remaining.length && index === state.currentCardIndex) {
-        showDeckEnd(projects);
+        showDeckEnd(projects, data);
       }
     } catch (err) {
       if (!current() || state.currentCardIndex < state.feed.length) return;
@@ -3043,6 +2990,7 @@
         renderCardStack();
         return;
       }
+      if (action === 'skip') skippedInPass = true;
       viewedIds.add(String(project ? profile.id : profile.user_id));
       state.currentCardIndex++;
       if (state.currentCardIndex >= 20 && !isFetchingMore) {
@@ -10921,7 +10869,9 @@
       if (!res || res.httpStatus === 429 || res._httpOk === false || res.status === "error") {
         throw new Error(res?.httpStatus === 429 ? "Слишком частые запросы, попробуйте через секунду" : (res?.detail || "Ошибка загрузки"));
       }
-      if (!res.candidates || res.candidates.length === 0) {
+      if (!Array.isArray(res.candidates)) throw new Error('candidates');
+      if (!res.candidates.length) {
+        const narrowed = Boolean(careerSearchQuery.trim() || careerActiveCategory !== 'all');
         feedContainer.innerHTML = `
           <div class="career-empty-state">
             <div class="career-empty-icon"><img class="sm-icon" src="/static/webapp/icons/search.svg" alt="" /></div>
@@ -10930,11 +10880,14 @@
               Попробуйте изменить вуз, курс или направление в фильтрах либо очистить поиск.
             </p>
             <button class="btn-primary" id="resetCareerFiltersBtn" style="background:#2563EB;margin-top:10px;width:auto;padding:10px 20px;">
-              Очистить запрос и категорию
+              ${narrowed ? 'Очистить запрос и категорию' : 'Настроить фильтры'}
             </button>
           </div>
         `;
         document.getElementById("resetCareerFiltersBtn")?.addEventListener("click", () => {
+          if (!narrowed) return openFiltersModal();
+          clearTimeout(careerSearchTimeout);
+          document.getElementById('careerSearchClearBtn').style.display = 'none';
           careerActiveCategory = "all";
           careerSearchQuery = "";
           const searchInput = document.getElementById("careerSearchInput");
@@ -11446,22 +11399,41 @@
       if (!current()) return;
       checkFeed(res, 'projects', 'Не удалось загрузить проекты');
       uxState(feedContainer, 'ready');
-      if (!res.projects || res.projects.length === 0) {
+      if (!res.projects.length) {
+        const filtered = Boolean(projectsSearchQuery.trim() || projectsActiveStage !== 'all' ||
+          projectsActiveRole !== 'all' || Object.keys(pxOptions).some(key => key !== 'sort'));
+        const skill = !pxCollection && !pxSaved && pxOptions.skill;
+        const create = !filtered && !pxCollection && !pxSaved;
+        const title = pxSaved ? 'Нет доступных закладок' : pxSingle ? 'Проект недоступен'
+          : pxCollection ? 'В подборке пока нет проектов' : filtered ? 'Нет совпадений по фильтрам' : 'Открытых наборов пока нет';
+        const hint = pxSaved || pxCollection ? 'Посмотрите другие команды в каталоге.'
+          : skill ? 'Попробуйте поиск без ограничения по навыкам. Остальные настройки сохранятся.'
+          : filtered ? 'Попробуйте другую роль, стадию или поисковый запрос.'
+          : 'Расскажите о своей идее и пригласите студентов в команду.';
         feedContainer.innerHTML = `
-          <div class="career-empty-state">
-            <div class="career-empty-icon"><img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /></div>
-            <h3 class="career-empty-title">Проекты не найдены</h3>
-            <p class="career-empty-desc">
-              Попробуйте изменить стадию, роль или сбросить поисковый фильтр.
-            </p>
-            <button class="btn-primary" id="resetProjectsFiltersBtn" style="background:#F59E0B;margin-top:10px;width:auto;padding:10px 20px;">
-              ${uiIcon("refresh").outerHTML} Показать все проекты
-            </button>
-          </div>
-        `;
-        document.getElementById("resetProjectsFiltersBtn")?.addEventListener("click", () => {
-          if(pxCollection){pxCollection=pxSingle=pxOpening='';loadProjectsFeed();return;}
-          pxOptions={};pxWrite('filters',{});pxRefresh();
+          <div class="career-empty-state ux-project-empty">
+            <img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" />
+            <h3 class="career-empty-title" role="status">${title}</h3>
+            <p class="career-empty-desc">${hint}</p>
+            ${skill ? '<button class="btn-primary" id="removeSkillBtn">Искать без навыков</button>' : ''}
+            <button class="${skill ? 'btn-secondary' : 'btn-primary'}" id="resetProjectsFiltersBtn">${create ? 'Создать проект' : pxSaved || pxCollection ? 'Открыть каталог' : 'Сбросить фильтры'}</button>
+          </div>`;
+        feedContainer.querySelector('#removeSkillBtn')?.addEventListener('click', () => {
+          delete pxOptions.skill;
+          pxWrite('filters',pxOptions);
+          pxRefresh();
+          loadProjectsFeed();
+        });
+        document.getElementById('resetProjectsFiltersBtn').addEventListener('click', () => {
+          if (create) return openProjectCreateModal();
+          if (pxSaved || pxCollection) {
+            pxCollection=pxSingle=pxOpening='';
+            return setProjectsSubnavView('feed');
+          }
+          clearTimeout(projectsSearchTimeout);
+          document.getElementById('projectsSearchClearBtn').style.display = 'none';
+          pxOptions=pxOptions.sort ? {sort:pxOptions.sort} : {};
+          pxWrite('filters',pxOptions);pxRefresh();
           projectsActiveStage = "all";
           projectsActiveRole = "all";
           projectsSearchQuery = "";
@@ -16419,7 +16391,19 @@
     deck.innerHTML = "";
     const remaining = vacancyState.feed.slice(vacancyState.currentIndex);
     if (remaining.length === 0) {
-      if (emptyEl) emptyEl.style.display = "flex";
+      if (!emptyEl) return;
+      const filtered = Object.values(vacancyState.filters).some(v => typeof v === 'string' ? v.trim() : v);
+      const incomplete = state.currentUser?.career_is_complete === false;
+      emptyEl.querySelector('h2').textContent = filtered ? 'По вашим фильтрам вакансий нет'
+        : vacancyState.currentIndex ? 'Новые вакансии закончились' : 'Пока нет подходящих вакансий';
+      emptyEl.querySelector('p').textContent = filtered ? 'Уберите ограничения, чтобы увидеть больше предложений.'
+        : incomplete ? 'Укажите навыки и карьерные цели или познакомьтесь со студентами вашей сферы.'
+        : 'Пока нет новых предложений, можно найти профессиональные контакты.';
+      document.getElementById('vacResetFiltersBtn').hidden = !filtered;
+      document.getElementById('vacProfileBtn').hidden = filtered || !incomplete;
+      const network = document.getElementById('vacNetworkBtn');
+      network.className = filtered || incomplete ? 'btn-secondary' : 'btn-primary';
+      emptyEl.style.display = 'flex';
       return;
     }
     if (emptyEl) emptyEl.style.display = "none";

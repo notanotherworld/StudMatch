@@ -118,7 +118,8 @@ async def test_tiny_pool_and_review():
         await page.locator('#inviteDeckBtn').click()
         assert await page.evaluate('links[0].includes("t.me/share/url")')
         await page.locator('#projectsDeckBtn').click()
-        await page.get_by_text('Проекты закончились', exact=True).wait_for()
+        await page.get_by_text('Новых рекомендаций пока нет', exact=True).wait_for()
+        assert await page.is_visible('#emptyCatalogBtn')
 
 
 async def test_failed_swipe_keeps_card():

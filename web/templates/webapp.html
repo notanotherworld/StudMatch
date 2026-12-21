@@ -337,12 +337,12 @@
             </div>
             <div class="deck-empty" id="vacancyDeckEmpty" style="display: none;">
               <div class="deck-empty-icon"><img class="sm-icon" src="/static/webapp/icons/career.svg" alt="" /></div>
-              <h2 class="deck-empty-title">Подходящие вакансии закончились</h2>
-              <p class="deck-empty-desc">Вы просмотрели все актуальные вакансии по текущим фильтрам. Пропущенные вакансии скрыты навсегда.</p>
-              <div style="display:flex;flex-direction:column;gap:10px;width:100%;max-width:240px;margin:0 auto;">
-                <button type="button" class="btn-primary" id="vacResetFiltersBtn" style="background:linear-gradient(135deg,#2563EB,#1D4ED8);">
-                  <img class="sm-icon" src="/static/webapp/icons/filters.svg" alt="" /> Сбросить фильтры
-                </button>
+              <h2 class="deck-empty-title" aria-live="polite">Пока нет подходящих вакансий</h2>
+              <p class="deck-empty-desc"></p>
+              <div class="deck-end-actions">
+                <button type="button" class="btn-primary" id="vacResetFiltersBtn" hidden>Сбросить фильтры</button>
+                <button type="button" class="btn-primary" id="vacProfileBtn" hidden>Заполнить карьерную анкету</button>
+                <button type="button" class="btn-secondary" id="vacNetworkBtn">Перейти в нетворкинг</button>
               </div>
             </div>
           </div>
@@ -358,16 +358,16 @@
             <div class="deck-empty-mascot-wrap">
               <img src="/static/webapp/assets/mascot_hero_3d.jpg?v=20260904_29" class="deck-empty-mascot-img" alt="StudMatch Mascots" />
             </div>
-            <h2 class="deck-empty-title" aria-live="polite">Все анкеты просмотрены!</h2>
+            <h2 class="deck-empty-title" aria-live="polite">Ищем новые анкеты</h2>
             <p class="deck-empty-desc">Загляните позже или измените фильтры.</p>
             <div class="deck-end-actions">
-              <button class="btn-primary" id="reviewSkippedBtn">Посмотреть пропущенные</button>
-              <button class="btn-primary" id="rewindDeckEmptyBtn" style="background: linear-gradient(135deg, #8B5CF6, #6366F1); display: inline-flex; align-items: center; justify-content: center; gap: 8px;">
+              <button class="btn-primary" id="expandCampusBtn" hidden>Искать во всех вузах</button>
+              <button class="btn-primary" id="reviewSkippedBtn" hidden>Посмотреть пропущенные</button>
+              <button class="btn-primary" id="rewindDeckEmptyBtn" hidden>
                 <img class="sm-icon sm-symbol" src="/static/webapp/icons/undo.svg" alt="" /> Откатить свайп («Шпора») <span class="rewind-badge-count" id="emptyRewindCount" style="margin-left: 4px; padding: 2px 7px; background: rgba(255,255,255,0.25); border-radius: 9999px; font-size: 11px; font-weight: 700;">0</span>
               </button>
-              <button class="btn-primary" id="resetSwipesDeckBtn">
-                <img class="sm-icon sm-symbol" src="/static/webapp/icons/refresh.svg" alt="" /> Начать сначала (сбросить свайпы)
-              </button>
+              <button type="button" class="btn-primary" id="emptyCatalogBtn" hidden>Открыть каталог</button>
+              <button type="button" class="btn-secondary" id="emptyCreateBtn" hidden>Создать проект</button>
               <button class="btn-secondary" id="changeFiltersDeckBtn">
                 <img class="sm-icon" src="/static/webapp/icons/filters.svg" alt="" /> Настроить фильтры
               </button>
