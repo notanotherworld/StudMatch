@@ -124,6 +124,7 @@
       const savedId = localStorage.getItem("studmatch_tg_user_id");
       if (activeId && savedId && String(activeId) !== String(savedId)) {
         console.log("[StudMatch] Active user mismatch detected on visibility change. Switching user...");
+        guide?.reset();
         academy?.reset();
         if (document.getElementById("signupDialog")?.open) closeSignup();
         authenticateUser();
@@ -725,6 +726,7 @@
 
   let sessionEnded = false;
   function endMiniSession() {
+    guide?.reset();
     academy?.reset();
     sessionEnded = true;
     resetAllClientState();
@@ -1793,6 +1795,7 @@
   function switchTab(tabName, force = false) {
     if (state.activeTab === tabName && !force) return;
     state.activeTab = tabName;
+    guide?.hint(tabName==='explore'?state.currentUser?.mode:tabName);
     triggerHaptic("light");
 
     navButtons.forEach((btn) => {
@@ -2296,6 +2299,7 @@
 
     // 1. Мгновенное визуальное переключение пилюль (Optimistic UI)
     updateModeButtons(targetMode);
+    if(syncServer)guide?.hint(targetMode);
     if (syncServer) {
       triggerHaptic("medium");
     }
@@ -3736,6 +3740,7 @@
   let currentGalleryOnDelete = null;
 
   function openFullscreenGallery(photos, initialIndex = 0, isOwnProfile = false, onDelete = null) {
+    if(isOwnProfile)guide?.hint('gallery');
     triggerHaptic("medium");
     const modal = document.getElementById("fullscreenGalleryModal");
     const mainImg = document.getElementById("fullscreenGalleryImg");
@@ -7402,6 +7407,7 @@
     olderButton.hidden=!data.has_more;
     olderButton.disabled=false;
     window.chatLayout?.(r);
+    guide?.hint('chat');
     window.chatActions?.switchRoom(r);
     window.chatMedia?.switchRoom(r);
     renderChatMessages(list);
@@ -9091,6 +9097,7 @@
             </div>
 
             <button id="btnVisibility" type="button">${uiIcon('lock').outerHTML} Видимость и пауза <span>›</span></button>
+            <button type="button" id="academyCard" hidden>Академия · Первые шаги →</button>
             <!-- Stats Bar -->
             <div class="profile-stats-row">
               <div class="profile-stat">
@@ -9797,7 +9804,8 @@
       document.getElementById("btnOpenSearchFilters")?.addEventListener("click", openFiltersModal);
       document.getElementById("btnVisibility")?.addEventListener("click", () => showVisibility());
       document.getElementById("btnOpenPrivacySettings")?.addEventListener("click", openPrivacyModal);
-      document.getElementById("btnOpenOnboarding")?.addEventListener("click", () => openOnboarding(true));
+      guide?.mount();
+      document.getElementById("btnOpenOnboarding")?.addEventListener("click", () => guide ? guide.open() : openOnboarding(true));
 
       // Notification toggle
       const notifToggle = document.getElementById("notificationToggleInput");
@@ -10662,6 +10670,20 @@
       /(?:[?&#]|^)(?:chat|startapp|tgWebAppStartParam)=/.test(location.search+location.hash)
   }) : null;
 
+  const guide=window.createAcademyCenter?.({user:()=>state.currentUser,api:apiFetch,
+    learn:()=>openOnboarding(true),toast:showAppToast,
+    balance:amount=>{state.currentUser.credits_balance=amount;updateHeaderUser();}});
+  document.addEventListener('click',event=>{
+    const trigger=event.target.closest?.('[id]');
+    const key={profileOptions:'notifications',btnMyFiltersTop:'filters',btnMyPrivacyTop:'privacy',
+      btnOpenPrivacySettings:'privacy',btnVisibility:'privacy',btnOpenSearchFilters:'filters',
+      headerStreakBtn:'streak',openRatingInfoBtn:'rating',walletOpen:'wallet',btnOpenFortuneWheel:'wheel',
+      chatSendGiftBtn:'gifts',projectAlerts:'notifications',profileVerificationBanner:'verify',
+      btnStartVerification:'verify',btnCareerSubnavVacancies:'vacancies',walletPaid:'stars',
+      btnProjectsSubnavFeed:'projects',btnCareerSubnavNetworking:'career',
+      openFiltersBtn:'filters',shopPlus:'premium',likesPremiumBanner:'premium'}[trigger?.id];
+    if(key)guide?.hint(key);
+  });
   function openOnboarding(force = false) {
     if (academy) return academy.open(force);
     if (!onboardingScreen) return;
@@ -12563,6 +12585,7 @@
   let hallOfFameData = null;
 
   function openHallOfFame() {
+    guide?.hint('rating');
     triggerHaptic("medium");
     const modal = document.getElementById("hallOfFameModal");
     if (modal) {
@@ -13274,6 +13297,7 @@
 
   function switchShopTab(tabName) {
     shopState.activeTab = tabName;
+    guide?.hint(({catalog:'store',gifts:'gifts',quests:'quests',packs:'wallet',inventory:'wallet'})[tabName]);
     const tabs = ["Catalog", "Packs", "Gifts", "Quests", "Inventory"];
     tabs.forEach((t) => {
       const btn = document.getElementById(`tabShop${t}`);

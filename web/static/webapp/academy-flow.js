@@ -28,7 +28,9 @@ window.academyFlow = function ({root,user,api,signup,explore,toast,blocked,balan
     const send=(action,goals)=>token===progress && valid(g)?advance(g,action,goals):false;
     if(model.step==='done'){
       hide();
-      toast(replay?'Повторный обзор завершён':`Первые уроки пройдены. Заработано зачётов: ${model.earned}.`);
+      toast(replay?'Повторный обзор завершён':model.completed?.length===10
+        ?'Все 10 уроков пройдены. Начислено 10 дней Premium!'
+        :`Обзор завершён. Заработано зачётов: ${model.earned}. Продолжай в профиле → Первые шаги.`);
       if(!replay)goal(model.goals?.[0]);
     }else if(model.step.startsWith('tour_')){
       root.classList.remove('active');

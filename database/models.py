@@ -1009,6 +1009,13 @@ class ShopItem(Base):
 # ─────────────────────────────────────────────────────────────
 # Внутренняя экономика: История транзакций («Зачёты» 🎓)
 # ─────────────────────────────────────────────────────────────
+class AcademyGuide(Base):
+    __tablename__ = 'academy_guide'
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('users.id', ondelete='CASCADE'), primary_key=True, autoincrement=False)
+    positions: Mapped[dict] = mapped_column(JSON, server_default='{}')
+    seen: Mapped[List[str]] = mapped_column(JSON, server_default='[]')
+
+
 class AcademyProgress(Base):
     __tablename__ = 'academy_progress'
 

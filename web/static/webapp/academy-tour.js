@@ -34,10 +34,10 @@
     dialog.setAttribute('aria-describedby', 'tour-copy tour-note');
     dialog.innerHTML = `<div class="tour-ring" aria-hidden="true"></div>
       <section class="tour-panel">
-        <div class="tour-meta"><span>Урок ${index} из 5</span><span class="tour-score"></span></div>
+        <div class="tour-meta"><span>Подсказка ${index} из 5</span><span class="tour-score"></span></div>
         <progress value="${index}" max="5" aria-label="Ход обучения"></progress>
         <h2 id="tour-heading"></h2><p id="tour-copy"></p>
-        <p id="tour-note">Только показ: без действий и списаний. За урок после регистрации — 5 зачётов.</p>
+        <p id="tour-note">Только показ: без действий и списаний. Продолжить можно в профиле → Академия.</p>
         <div class="tour-controls"><button type="button">Позже</button><button type="button" autofocus>${index === 5 ? 'Завершить' : 'Далее'}</button></div>
       </section>`;
     const find = s => dialog.querySelector(s);

@@ -88,7 +88,7 @@ async def checks(engine, data):
                 await ensure_database_schema(engine)
                 warnings.assert_not_called()
             async with session() as db:
-                assert (await db.execute(text('select version_num from alembic_version'))).scalar_one() == '063_academy'
+                assert (await db.execute(text('select version_num from alembic_version'))).scalar_one() == '064_guide'
                 if startup == 0:
                     from database.models import Profile
                     db.add_all([User(id=101, superlike_balance=3), User(id=102), User(id=103)])
@@ -168,6 +168,23 @@ async def checks(engine, data):
             progress = await db.get(AcademyProgress, 102)
             assert progress.paid == [2] and not progress.premium_granted
         print('PASS concurrent Academy award once')
+        from web.services.academy import GuideAction
+        from fastapi import HTTPException
+        guide = next(route.endpoint for route in api.router.routes if route.name == 'guide_action')
+        async with session() as db:
+            student = SimpleNamespace(id=102)
+            await guide(GuideAction(topic='privacy', step=0, answer='visibility'), student, db)
+        async def finish(db):
+            try:
+                res = await guide(GuideAction(topic='privacy', step=1, answer='block'), student, db)
+                return res['awarded']
+            except HTTPException as error:
+                assert error.status_code == 409
+                return 0
+        assert sorted(await race(finish)) == [0,5]
+        async with session() as db:
+            assert (await db.get(AcademyProgress,102)).paid == [2,10]
+        print('PASS concurrent guide completion once')
         await sessions()
     finally:
         await engine.dispose()

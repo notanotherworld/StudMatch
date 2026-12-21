@@ -30,7 +30,7 @@ async def deck(api, *, academy=False):
     errors = []
     if academy:
         user['id'] = 88
-        user['is_complete'] = False
+        user['is_complete'] = academy == 'registered'
 
     async def route(req):
         url = urlsplit(req.request.url)

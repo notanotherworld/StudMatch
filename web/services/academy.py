@@ -10,7 +10,21 @@ from database.crud import add_user_credits
 from database.models import AcademyProgress, Profile, User
 
 LESSONS = frozenset(range(1, 11))
-ENABLED = frozenset(range(1, 6))
+ENABLED = LESSONS
+SCENARIOS = {
+    'dating': (None, 'like', 'consent'), 'projects': (6, 'role', 'apply'),
+    'career': (7, 'vacancies', 'permission'), 'store': (8, 'price', 'confirm'),
+    'activity': (9, 'quests', 'streak'), 'privacy': (10, 'visibility', 'block'),
+}
+HINTS = frozenset('dating career projects likes matches chat profile verify wallet stars quests streak wheel store premium rating gifts notifications privacy filters vacancies gallery'.split())
+
+
+class GuideAction(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    hint: str | None = None
+    topic: str | None = None
+    step: int | None = None
+    answer: str | None = None
 REWARD = 5
 NEXT = {
     'welcome': ('goals', None), 'match': ('signup', 4),
@@ -79,6 +93,56 @@ async def settle(db, user, state):
 
 def install(router):
     from web.routers import webapp
+    from database.models import AcademyGuide
+
+    def guide_data(state, guide, balance, awarded=0):
+        return dict(**snapshot(state, balance, awarded), positions=guide.positions if guide else {},
+                    seen=guide.seen if guide else [], premium_granted=bool(state and state.premium_granted))
+
+    @router.get('/api/webapp/academy/guide')
+    async def guide_status(student=Depends(webapp.get_current_student), db=Depends(webapp.get_db)):
+        balance, state, guide = (await db.execute(select(User.credits_balance, AcademyProgress, AcademyGuide)
+            .outerjoin(AcademyProgress, AcademyProgress.user_id == User.id)
+            .outerjoin(AcademyGuide, AcademyGuide.user_id == User.id).where(User.id == student.id))).one()
+        return guide_data(state, guide, balance)
+
+    @router.post('/api/webapp/academy/guide')
+    async def guide_action(body: GuideAction, student=Depends(webapp.get_current_student), db=Depends(webapp.get_db)):
+        uid = student.id
+        if db.get_bind().dialect.name == 'sqlite':
+            await db.execute(update(User).where(User.id == uid).values(credits_balance=User.credits_balance))
+        user = await db.get(User, uid, with_for_update=True, populate_existing=True)
+        if not await db.scalar(select(Profile.is_complete).where(Profile.user_id == uid)):
+            raise HTTPException(403, 'Сначала заполни анкету')
+        state = await db.get(AcademyProgress, uid)
+        guide = await db.get(AcademyGuide, uid) or AcademyGuide(user_id=uid, positions={}, seen=[])
+        awarded, balance = 0, user.credits_balance
+        if body.hint is not None:
+            if body.hint not in HINTS or body.model_fields_set != {'hint'}:
+                raise HTTPException(422, 'Неизвестная подсказка')
+            guide.seen = sorted(set(guide.seen) | {body.hint})
+        else:
+            topic, step = body.topic, body.step
+            if topic not in SCENARIOS or step not in (0, 1):
+                raise HTTPException(422, 'Неизвестное задание')
+            if step != guide.positions.get(topic, 0):
+                raise HTTPException(409, 'Обнови прогресс')
+            lesson, *answers = SCENARIOS[topic]
+            if body.answer != answers[step]:
+                raise HTTPException(422, 'Попробуй ещё раз')
+            guide.positions = {**guide.positions, topic: step+1}
+            if lesson and step == 1:
+                if state is None:
+                    state = AcademyProgress(user_id=uid, step='welcome', goals=[], completed=[],
+                                             paid=[], skipped=True, premium_granted=False)
+                    db.add(state)
+                state.completed = sorted(set(state.completed) | {lesson})
+                result = await settle(db, user, state)
+                awarded, balance = result['awarded'], result['balance']
+        db.add(guide)
+        result = guide_data(state, guide, balance, awarded)
+        await db.commit()
+        return result
 
     @router.get('/api/webapp/academy')
     async def academy_status(student=Depends(webapp.get_current_student), db=Depends(webapp.get_db)):
