@@ -2505,6 +2505,31 @@
         }
         line('div',`Начислено за приглашения: ${credits} 🎓`);
         line('p','Следующая награда: 50 🎓 и 3 суперлайка, когда новый друг зарегистрируется по твоей ссылке.');
+        const badges = data.badges;
+        if (badges?.items?.length) {
+          const box = line('details','');
+          box.id = 'inviteBadges';
+          box.style.cssText = 'background:rgba(143,91,224,.11);border-radius:16px;padding:4px 12px 12px;margin:12px 0';
+          const head = document.createElement('summary');
+          head.style.cssText = 'cursor:pointer;font-weight:650;min-height:44px;padding-top:10px';
+          head.textContent = `Достижения · ${badges.items.filter(b=>b.earned).length} из ${badges.items.length}`;
+          const caption = document.createElement('div');
+          const next = badges.items.find(b=>!b.earned);
+          caption.textContent = next ? `До «${next.name}» — ${registered} из ${next.goal} регистраций. Осталось: ${badges.remaining}` : 'Все достижения открыты!';
+          const list = document.createElement('ul');
+          list.style.cssText = 'list-style:none;padding:0;margin:0';
+          for (const badge of badges.items) {
+            const item = document.createElement('li');
+            item.dataset.earned = String(badge.earned);
+            item.style.cssText = 'padding:9px 0;border-top:1px solid rgba(140,110,180,.25)';
+            item.textContent = `${badge.earned ? '✓ ' : ''}${badge.name} · ${badge.goal}`;
+            if (badge.earned) item.style.fontWeight = '700';
+            list.append(item);
+          }
+          caption.style.cssText = 'font-weight:400;font-size:14px;margin:6px 0';
+          head.append(caption);
+          box.append(head,list);
+        }
         if (history.length) {
           line('strong','Последние начисления зачётов');
           for (const row of history) line('div',`${row.date.split('-').reverse().join('.')} · +${row.amount} 🎓`);

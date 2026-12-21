@@ -32,3 +32,24 @@ def preview(
     if active_days < 3:
         return Rewards(25, 0, 25, 0)
     return Rewards(50, 0, 25, 1)
+
+
+# Proposed rewards for verified active friends, NOT for registration badges.
+_MILESTONES = (
+    (1, "superlikes", 1),
+    (3, "credits", 30),
+    (5, "premium_days", 3),
+    (10, "premium_days", 7),
+    (25, "premium_days", 14),
+    (50, "premium_days", 30),
+    (100, "premium_days", 60),
+)
+
+
+def milestones(active: int, claimed: set[int]) -> tuple[tuple[int, str, int], ...]:
+    """Preview unclaimed tiers without mutating accounts or the supplied claim set."""
+    if type(active) is not int or active < 0:
+        raise ValueError("Expected nonnegative active count")
+    return tuple(
+        row for row in _MILESTONES if row[0] <= active and row[0] not in claimed
+    )

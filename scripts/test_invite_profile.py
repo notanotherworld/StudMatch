@@ -1,5 +1,6 @@
 import pytest
 from test_deck_ui import deck
+from scripts.test_webapp_signup import mini  # noqa: F401
 
 
 @pytest.mark.asyncio
@@ -75,3 +76,34 @@ async def test_share_and_summary():
             "e=>e.value===2 && e.max===3"
         )
         assert seen == ["GET", "GET"]
+
+
+@pytest.mark.asyncio
+async def test_profile_badges(mini):
+    from database.models import User
+
+    client, sessions, _ = mini
+    async with sessions() as db:
+        (await db.get(User, 401)).consent_given = True
+        db.add_all(
+            [User(id=i, referrer_id=401, consent_given=True) for i in range(500, 503)]
+        )
+        await db.commit()
+
+    async def api(path, q, req):
+        if path == "invite/stats":
+            return (await client.get("/api/webapp/invite/stats")).json()
+        if path == "invite":
+            return {"url": "https://t.me/StudyBot?start=iv_" + "a" * 24}
+
+    async with deck(api) as p:
+        await p.set_viewport_size(dict(width=320, height=568))
+        await p.click(".nav-tab-btn[data-tab=profile]")
+        await p.click("#profileInvite")
+        await p.click("#inviteBadges summary", timeout=2000)
+        assert await p.locator("#inviteBadges li").count() == 7
+        assert await p.locator("#inviteBadges li[data-earned=true]").count() == 2
+        assert "Осталось: 2" in await p.inner_text("#inviteBadges")
+        assert await p.locator("#inviteSheet").evaluate(
+            "e=>e.scrollWidth<=e.clientWidth"
+        )

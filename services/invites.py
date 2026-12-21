@@ -60,6 +60,30 @@ async def bind(db, buyer, token):
     return result.rowcount == 1
 
 
+BADGES = (
+    (1, "Первый друг"),
+    (3, "Своя компания"),
+    (5, "Популярный студент"),
+    (10, "Душа компании"),
+    (25, "Лидер кампуса"),
+    (50, "Звезда университета"),
+    (100, "Легенда StudMatch"),
+)
+
+
+def badges(registered):
+    """Display-only registration milestones, independent of paid partner tiers."""
+    goal = next((target for target, _ in BADGES if target > registered), None)
+    return {
+        "next": goal,
+        "remaining": goal - registered if goal else 0,
+        "items": [
+            {"goal": target, "name": name, "earned": registered >= target}
+            for target, name in BADGES
+        ],
+    }
+
+
 async def summary(db, uid):
     from sqlalchemy import func
     from database.models import EconomyTransaction as Tx
@@ -87,6 +111,7 @@ async def summary(db, uid):
     return {
         "invited": invited,
         "registered": registered,
+        "badges": badges(registered),
         "credits": credits or 0,
         "history": [
             {"amount": amount, "date": stamp.date().isoformat()}

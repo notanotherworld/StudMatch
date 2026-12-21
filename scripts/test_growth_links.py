@@ -146,3 +146,28 @@ async def test_invite_summary(mini):
     assert data["invited"] == 2 and data["registered"] == 1 and data["credits"] == 50
     assert len(data["history"]) == 1 and set(data["history"][0]) == {"amount", "date"}
     assert "private" not in res.text and "referral_" not in res.text
+
+
+@pytest.mark.parametrize(
+    "count,next_goal",
+    [
+        (0, 1),
+        (1, 3),
+        (3, 5),
+        (5, 10),
+        (10, 25),
+        (25, 50),
+        (50, 100),
+        (100, None),
+        (101, None),
+    ],
+)
+async def test_badges(count, next_goal):
+    from services.invites import badges
+
+    result = badges(count)
+    assert result["next"] == next_goal
+    assert result["remaining"] == (next_goal - count if next_goal else 0)
+    assert [b["goal"] for b in result["items"] if b["earned"]] == [
+        i for i in [1, 3, 5, 10, 25, 50, 100] if i <= count
+    ]

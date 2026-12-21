@@ -30,3 +30,22 @@ def test_legacy_and_invalid():
         )
     with pytest.raises(ValueError):
         preview(profile=True, verified=True, active_days=-1)
+
+
+def test_milestone_preview():
+    from services.referral_preview import milestones
+
+    assert milestones(0, set()) == ()
+    assert milestones(5, {1, 3}) == ((5, "premium_days", 3),)
+    assert milestones(5, {1, 3, 5}) == ()
+    assert milestones(100, set()) == (
+        (1, "superlikes", 1),
+        (3, "credits", 30),
+        (5, "premium_days", 3),
+        (10, "premium_days", 7),
+        (25, "premium_days", 14),
+        (50, "premium_days", 30),
+        (100, "premium_days", 60),
+    )
+    with pytest.raises(ValueError):
+        milestones(-1, set())
