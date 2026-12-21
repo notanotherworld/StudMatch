@@ -441,11 +441,19 @@ async def send_next_card(
 ) -> None:
     """Получить и отправить следующую единичную анкету пользователя."""
     if user.mode == ModeEnum.projects:
-        projects = [restored] if restored else await get_projects_feed(db, viewer_user_id=user.id, limit=1)
+        try:
+            projects = [restored] if restored else await get_projects_feed(db, viewer_user_id=user.id, limit=1)
+        except Exception:
+            from bot.keyboards.recovery import recovery_keyboard
+            await bot.send_message(chat_id, 'Не удалось загрузить проекты. Попробуй обновить ленту.',
+                                   reply_markup=recovery_keyboard('top:swipe_next'))
+            return
         if not projects:
             from aiogram.utils.keyboard import InlineKeyboardBuilder
             b = InlineKeyboardBuilder()
             b.button(text="➕ Создать свой проект", callback_data="projects:create")
+            b.button(text="Открыть каталог", callback_data="plist:menu")
+            b.button(text="Обновить", callback_data="top:swipe_next")
             b.button(text="📂 Мои проекты", callback_data="projects:my")
             b.button(text="🏠 Главное меню", callback_data="settings:main_menu")
             b.adjust(1)
@@ -490,7 +498,13 @@ async def send_next_card(
 
     key = (user.id, user.mode)
     hints = _prepared.pop(key, [])
-    profile, reviewing = (restored, False) if restored else await _deck_candidate(db, user, hints)
+    try:
+        profile, reviewing = (restored, False) if restored else await _deck_candidate(db, user, hints)
+    except Exception:
+        from bot.keyboards.recovery import recovery_keyboard
+        await bot.send_message(chat_id, 'Не удалось загрузить анкеты. Попробуй ещё раз.',
+                               reply_markup=recovery_keyboard('top:swipe_next'))
+        return
     if hints:
         _prepared[key] = hints
         if len(_prepared) > 1024:
@@ -504,6 +518,7 @@ async def send_next_card(
             b.button(text="🔍 Вернуться в ленту", callback_data="top:swipe_next")
         else:
             b.button(text="↩️ Посмотреть пропущенные", callback_data="deck:review")
+            b.button(text="Обновить", callback_data="top:swipe_next")
         b.button(text="🤝 Пригласить друга", callback_data="settings:ref_link")
         b.button(text="💡 Смотреть проекты", callback_data="preview:projects:0")
         b.button(text="🏠 Главное меню", callback_data="settings:main_menu")
@@ -878,29 +893,36 @@ async def show_my_matches(event: Message | CallbackQuery, user: User, db: AsyncS
     try:
         from database.crud import get_user_matches
         cur_mode = user.mode if hasattr(user, "mode") and user.mode else ModeEnum.dating
-        matches = await get_user_matches(db, user.id, mode=cur_mode)
+        from bot.keyboards.recovery import recovery_keyboard
+        try:
+            matches = await get_user_matches(db, user.id, mode=cur_mode)
+        except Exception:
+            await bot.send_message(target_chat_id, 'Не удалось загрузить список диалогов. Попробуй ещё раз.',
+                                   reply_markup=recovery_keyboard('match:list'))
+            return
 
         if not matches:
             if cur_mode == ModeEnum.career:
                 empty_text = (
                     "💼 <b>У тебя пока нет деловых контактов</b>\n\n"
-                    "Смотри резюме и карьерные анкеты в разделе <b>«🔍 Смотреть анкеты»</b> — контакты появятся совсем скоро! 🔥"
+                    "Посмотри карьерные анкеты и найди людей из своей сферы."
                 )
             elif cur_mode == ModeEnum.projects:
                 empty_text = (
                     "💡 <b>У тебя пока нет проектных контактов</b>\n\n"
-                    "Смотри проекты и команды в разделе <b>«🔍 Смотреть анкеты»</b> — контакты появятся совсем скоро! 🚀"
+                    "Найди команду в каталоге или предложи свой проект."
                 )
             else:
                 empty_text = (
                     "🫂 <b>У тебя пока нет мэтчей</b>\n\n"
-                    "Продолжай смотреть анкеты в разделе <b>«🔍 Смотреть анкеты»</b> — взаимная симпатия появится совсем скоро! 🔥"
+                    "Когда вы понравитесь друг другу, здесь появится диалог."
                 )
             await bot.send_message(
                 chat_id=target_chat_id,
                 text=empty_text,
                 parse_mode="HTML",
-                reply_markup=main_menu_keyboard(),
+                reply_markup=recovery_keyboard('match:list', ('Открыть ленту','top:swipe_next'),
+                    ('Каталог проектов','plist:menu') if cur_mode == ModeEnum.projects else ('Симпатии','profile:incoming_likes')),
             )
             return
 
@@ -1220,7 +1242,20 @@ async def show_incoming_likes_entry(event: Message | CallbackQuery, user: User, 
 
     from database.crud import get_incoming_likes, get_incoming_likes_count
 
-    pending_count = await get_incoming_likes_count(db, user.id, mode=user.mode)
+    from bot.keyboards.recovery import recovery_keyboard
+    async def notice(text):
+        message = event
+        if isinstance(event, CallbackQuery):
+            await event.answer()
+            message = event.message
+        await message.answer(text, reply_markup=recovery_keyboard('profile:incoming_likes',
+            ('Открыть ленту','top:swipe_next'), ('Мэтчи','match:list')))
+    try:
+        pending_count = await get_incoming_likes_count(db, user.id, mode=user.mode)
+    except Exception:
+        return await notice('Не удалось проверить симпатии. Обнови раздел чуть позже.')
+    if not pending_count:
+        return await notice('Новых симпатий пока нет. Посмотри ленту или продолжи общение в мэтчах.')
     is_prem = user.is_premium
 
     if not is_prem:
@@ -1248,7 +1283,10 @@ async def show_incoming_likes_entry(event: Message | CallbackQuery, user: User, 
             await event.answer(text, parse_mode="HTML", reply_markup=builder.as_markup())
         return
 
-    likes = await get_incoming_likes(db, user.id, limit=1, mode=user.mode)
+    try:
+        likes = await get_incoming_likes(db, user.id, limit=1, mode=user.mode)
+    except Exception:
+        return await notice('Не удалось загрузить симпатии. Попробуй ещё раз.')
     if not likes:
         empty_text = (
             "💌 <b>Входящие симпатии</b>\n\n"

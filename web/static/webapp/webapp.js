@@ -371,7 +371,19 @@
       const button = document.createElement('button');
       button.type = 'button';
       button.textContent = 'Повторить';
-      button.onclick = () => retry();
+      button.onclick = async event => {
+        const keyboard = event.detail === 0;
+        const owner = state.currentUser?.id;
+        button.disabled = true;
+        try { await retry(); }
+        finally {
+          button.disabled = false;
+          if (keyboard && owner === state.currentUser?.id && document.activeElement === document.body &&
+              container.getClientRects().length) {
+            container.querySelector('.ux-panel button, button:not([disabled]):not([hidden])')?.focus();
+          }
+        }
+      };
       panel.append(button);
     }
     container.prepend(panel);
@@ -653,6 +665,10 @@
   }
 
   function resetAllClientState() {
+    clearPhotoRetry();
+    for (const id of ['studentProofForm','diplomaForm']) document.getElementById(id)?.reset();
+    for (const id of ['diplomaFilename','diplomaStatus']) document.getElementById(id)?.replaceChildren();
+    window.formDrafts?.reset();
     ++likesRequest;
     for (const container of uxPanels.keys()) uxState(container,'ready');
     likesState.data = null;
@@ -3953,6 +3969,7 @@
   }
 
   function closeFullscreenGallery() {
+    clearPhotoRetry();
     triggerHaptic("light");
     const modal = document.getElementById("fullscreenGalleryModal");
     if (modal) modal.classList.remove("active");
@@ -5782,7 +5799,17 @@
     const file = document.getElementById('proofFile');
     const status = document.getElementById('proofStatus');
     const send = document.getElementById('sendProof');
-    file?.addEventListener('change', () => { status.textContent = ''; });
+    const resetProof = () => {
+      delete send.dataset.uncertain;
+      status.textContent = '';
+      send.textContent = 'Отправить на проверку';
+      send.disabled = false;
+    };
+    file?.addEventListener('change',resetProof);
+    form?.addEventListener('reset',resetProof);
+    if (modal) new MutationObserver(() => {
+      if (!modal.classList.contains('active')) form?.reset();
+    }).observe(modal,{attributes:true,attributeFilter:['class']});
     form?.addEventListener('submit', async event => {
       event.preventDefault();
       if (send.disabled || !file.files.length) return;
@@ -5792,11 +5819,16 @@
       }
       const body = new FormData();
       body.append('document', file.files[0]);
+      const selected = file.files[0];
+      if (!navigator.onLine) return documentFailure(send,status,{httpStatus:0},'');
       send.disabled = file.disabled = true;
       status.textContent = 'Отправляем документ…';
       try {
         const result = await apiFetch('/api/webapp/verification', {method:'POST', body});
-        if (result?.status !== 'pending' || !result.id) throw new Error(result?.detail || 'Не удалось отправить документ.');
+        if (selected !== file.files[0]) return;
+        if (!result?._httpOk || result.status !== 'pending' || !result.id) {
+          return documentFailure(send,status,result,'Проверьте статус в профиле.');
+        }
         form.reset();
         status.textContent = '';
         modal.classList.remove('active');
@@ -5807,9 +5839,10 @@
         }
         showAppToast('Документ отправлен на проверку');
       } catch (error) {
-        status.textContent = error.message || 'Ошибка отправки. Попробуйте ещё раз.';
+        if (selected === file.files[0]) documentFailure(send,status,null,'Проверьте статус в профиле.');
       } finally {
-        send.disabled = file.disabled = false;
+        file.disabled = false;
+        send.disabled = send.dataset.uncertain === 'true';
       }
     });
     document.addEventListener('visibilitychange', () => {
@@ -5932,6 +5965,7 @@
 
     originalProfile = structuredClone(u);
     initialForm = readProfileForm(false);
+    window.formDrafts?.open('profile', modal, () => state.currentUser?.id);
     draftStatus('');
     initialForm.university_id = originalProfile.university_id ?? null;
     initialForm.interest_ids = [...(originalProfile.interest_ids || [])].sort((a, b) => a - b);
@@ -6159,6 +6193,7 @@
     }
     if (!editUniversity.validate(() => switchProfileEditTab("basic"))) return;
     if (!Object.keys(payload.expected).length) return closeProfileEditModal(true);
+    const clearDraft = window.formDrafts?.onSuccess('profile');
     const area=document.querySelector('#profileEditModal .modal-body');
     if(area.inert)return;
     area.inert=true;
@@ -6177,6 +6212,7 @@
 
       if (res && res.status === "ok") {
         triggerHaptic("success");
+        clearDraft?.();
         showAppToast("Анкета успешно сохранена! ✨");
 
         // Обновляем локальный стейт текущего пользователя
@@ -8973,6 +9009,65 @@
     }
   }
 
+  function documentFailure(button,status,result,hint) {
+    const code = result?.httpStatus;
+    const retry = code === 0 || (code >= 400 && code < 500 && ![408,409].includes(code));
+    button.dataset.uncertain = String(!retry);
+    button.textContent = retry ? 'Повторить отправку' : 'Статус неизвестен';
+    status.textContent = retry ? (code === 0 ? 'Нет сети. Файл не отправлен.' :
+      (typeof result.detail === 'string' ? result.detail : 'Документ не принят. Проверьте файл.')) :
+      'Не удалось подтвердить отправку. Не отправляйте файл повторно. ' + hint;
+  }
+  let photoEpoch = 0;
+  function clearPhotoRetry() {
+    photoEpoch++;
+    const panel = document.getElementById('galleryRecovery');
+    panel?.querySelectorAll('img').forEach(img => URL.revokeObjectURL(img.src));
+    panel?.remove();
+  }
+  window.addEventListener('pagehide',clearPhotoRetry);
+  function offerPhotoRetry(files, uncertain, input, owner, problem) {
+    const panel = document.createElement('dialog');
+    panel.id = 'galleryRecovery';
+    panel.className = 'ux-panel';
+    panel.style.cssText = 'margin:auto;width:min(92vw,400px);max-height:85dvh;overflow:auto;background:var(--bg-card,#fff);color:var(--text-main,#201737)';
+    panel.setAttribute('aria-label','Загрузка фото');
+    const label = document.createElement('p');
+    label.textContent = uncertain ? 'Ответ не получен. Проверьте галерею перед новой загрузкой. Это фото не будет отправлено повторно.' : problem;
+    panel.append(label);
+    for (const file of files) {
+      const img = document.createElement('img');
+      img.src = URL.createObjectURL(file);
+      img.width = img.height = 76;
+      img.style.objectFit = 'cover';
+      img.alt = file.name;
+      panel.append(img);
+    }
+    function action(text, fn) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = text;
+      button.onclick = () => {
+        clearPhotoRetry();
+        if (state.currentUser?.id === owner) fn();
+      };
+      panel.append(button);
+      return button;
+    }
+    const remaining = files.slice(uncertain ? 1 : 0);
+    if (remaining.length) action(uncertain ? 'Отправить только следующие фото' : 'Повторить загрузку', () => {
+      const transfer = new DataTransfer();
+      remaining.forEach(f => transfer.items.add(f));
+      input.files = transfer.files;
+      input.dispatchEvent(new Event('change'));
+    }).dataset.retry = '1';
+    if (!uncertain) action('Выбрать другое фото', () => input.click());
+    action(uncertain ? 'Проверить галерею' : 'Закрыть', () => { if (uncertain) switchTab('profile',true); });
+    panel.oncancel = clearPhotoRetry;
+    document.body.append(panel);
+    panel.showModal();
+  }
+
   // 11. Раздел «Профиль» (Reference 2)
   async function loadProfile() {
     const container = document.getElementById("profileContainer");
@@ -9719,6 +9814,10 @@
           const files = Array.from(e.target.files || []);
           e.target.value = "";
           if (!files.length || fileInput.disabled) return;
+          clearPhotoRetry();
+          const epoch = photoEpoch, owner = state.currentUser?.id;
+          const active = () => photoEpoch === epoch && owner === state.currentUser?.id;
+          let uncertain = false, remaining = [];
 
           // Поле выбора остаётся в DOM при перерисовке, поэтому берём актуальное число фото.
           const count = state.currentUser?.raw_photos?.length || 0;
@@ -9769,6 +9868,7 @@
           try {
             // Сохраняем порядок выбранных фотографий и обновляем профиль один раз.
             for (const file of files) {
+              if (!active()) break;
               if (added >= slots) {
                 problem = "В профиле максимум 6 фото";
                 break;
@@ -9783,22 +9883,26 @@
               }
               const formData = new FormData();
               formData.append("photo", file);
-              const resp = await apiFetch("/api/webapp/profile/photos", {
-                method: "POST",
-                body: formData,
-              });
-              if (resp?.status === "ok") {
+              remaining = files.slice(files.indexOf(file),files.indexOf(file)+slots-added);
+              if (!navigator.onLine) { problem = 'Нет сети. Фото не отправлено.'; break; }
+              uncertain = true;
+              const resp = await apiFetch("/api/webapp/profile/photos", {method:'POST',body:formData});
+              if (resp?._httpOk && resp.status === 'ok') {
+                remaining = [];
+                uncertain = false;
                 added++;
               } else {
                 problem = resp?.detail || "Не удалось загрузить фото";
+                uncertain = !(resp?.httpStatus >= 400 && resp.httpStatus < 500 && resp.httpStatus !== 408);
                 if (resp?.httpStatus !== 400) break;
+                remaining = [];
               }
             }
           } catch (err) {
             problem = "Ошибка соединения при загрузке фото";
           } finally {
             try {
-              await loadProfile();
+              if (active()) await loadProfile();
               const updated = state.currentUser?.photos;
               if (added && currentGalleryIsOwn && gallerySession === currentGalleryPhotos &&
                   galleryModal?.classList.contains("active") && updated?.length) {
@@ -9809,6 +9913,8 @@
               if (galleryPlus) galleryPlus.disabled = false;
             }
           }
+          if (!active()) return;
+          if (remaining.length) offerPhotoRetry(remaining,uncertain,fileInput,owner,problem);
           triggerHaptic(added === files.length ? "success" : "error");
           showAppToast(problem ? `Загружено ${added} из ${files.length}. ${problem}` : `Добавлено фото: ${added} 📸`);
         });
@@ -10615,6 +10721,7 @@
     signupUniversity.load(u);
     showSignupPhoto(signup.savedPhoto);
     signupDialog.showModal();
+    window.formDrafts?.open('signup', signup.basics, () => state.currentUser?.id);
     void news?.track('signup_start');
     signupPage(false);
     if (tg?.BackButton) {
@@ -10680,6 +10787,7 @@
       const result = await apiFetch("/api/webapp/signup", { method: "POST", body: data, skipAuthRetry: true });
       if (uid !== state.currentUser?.id || uid !== signup.userId) return;
       if (result?.httpStatus === 409) {
+        window.formDrafts?.onSuccess('signup')?.();
         closeSignup();
         switchTab("profile", true);
         showAppToast("Анкета уже заполнена. Обновляем профиль.");
@@ -10689,6 +10797,7 @@
         signupError(typeof result?.detail === "string" ? result.detail : "Не удалось подтвердить сохранение анкеты. Проверь данные и повтори.");
         return;
       }
+      window.formDrafts?.onSuccess('signup')?.();
       state.currentUser.is_complete = true;
       closeSignup();
       switchTab("profile", true);
@@ -10696,7 +10805,7 @@
       triggerHaptic("success");
       showAppToast(result.is_visible ? "Анкета сохранена и видна в поиске" : "Анкета сохранена и скрыта из поиска");
     } catch (error) {
-      if (uid === signup.userId) signupError("Не удалось подтвердить сохранение. Проверь соединение и повтори.");
+      if (uid === signup.userId) signupError('Не удалось подтвердить сохранение. Фото осталось в форме. Проверь профиль перед повтором.');
     } finally {
       signup.busy = false;
       signup.submit.disabled = signup.close.disabled = signup.back.disabled = signup.finish.disabled = false;
@@ -11266,11 +11375,13 @@
     if (portfolioInput) portfolioInput.value = u?.career_portfolio_url || "";
     syncCareerResumeUI();
     setCareerWizardStep(1);
+    window.formDrafts?.open('career', modal, () => state.currentUser?.id);
 
     modal.classList.add("active");
   }
 
   async function saveCareerProfile() {
+    const clearDraft = window.formDrafts?.onSuccess('career');
     const saveBtn = document.getElementById("careerSaveBtn");
     const goal = document.getElementById("careerInputGoal")?.value || "";
     const skills = document.getElementById("careerInputSkills")?.value || "";
@@ -11295,6 +11406,7 @@
       });
 
       if (res && res.status === "ok") {
+        clearDraft?.();
         triggerHaptic("success");
         if (state.currentUser) {
           Object.assign(state.currentUser, res.profile);
@@ -12412,6 +12524,7 @@
       if (saveBtn) setSymbolLabel(saveBtn, "Отправить на проверку");
     }
 
+    window.formDrafts?.open('project', modal, () => state.currentUser?.id, projectToEdit ? projectToEdit.id || null : 'new');
     modal.style.display = "flex";
     modal.classList.add("active");
   }
@@ -12425,6 +12538,7 @@
   }
 
   async function saveProject(draft = false) {
+    const clearDraft = window.formDrafts?.onSuccess('project');
     const draftBtn = document.getElementById('draftProjectBtn');
     if (draftBtn.disabled) return;
     const editId = document.getElementById("projectEditId")?.value;
@@ -12489,6 +12603,7 @@
 
       if (res && res.status === "ok") {
         triggerHaptic("success");
+        clearDraft?.();
         showAppToast(draft ? 'Черновик сохранён' : 'Проект отправлен на проверку');
         closeProjectCreateModal();
         if (currentProjectsView === "feed") {
@@ -12974,6 +13089,9 @@
       }
     }
     function resetDiploma() {
+      delete submit.dataset.uncertain;
+      submit.textContent = 'Отправить на проверку';
+      submit.disabled = false;
       form.reset();
       filename.textContent = status.textContent = "";
       showEditor(false);
@@ -13004,11 +13122,14 @@
         return;
       }
       filename.textContent = doc.name;
+      delete submit.dataset.uncertain;
+      submit.textContent = 'Отправить на проверку';
+      submit.disabled = false;
       showEditor(true);
     });
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      if (busy) return;
+      if (busy || submit.disabled) return;
       if (!file.files.length) {
         status.textContent = "Выберите фото или PDF.";
         return;
@@ -13018,21 +13139,25 @@
         return;
       }
       const body = new FormData(form);
+      const selected = file.files[0];
+      if (!navigator.onLine) return documentFailure(submit,status,{httpStatus:0},'');
       setBusy(true);
       status.textContent = "Загружаем документ…";
       try {
         const result = await apiFetch("/api/webapp/achievements/upload", { method: "POST", body });
+        if (selected !== file.files[0]) return;
         if (!result?._httpOk || result.status !== "pending" || !result.id) {
-          status.textContent = typeof result?.detail === "string" ? result.detail : "Не удалось отправить документ. Попробуйте ещё раз.";
+          documentFailure(submit,status,result,'Проверьте «Мои достижения» в боте.');
           return;
         }
         resetDiploma();
         status.textContent = "Диплом отправлен на проверку.";
         triggerHaptic("success");
       } catch {
-        status.textContent = "Не удалось подтвердить отправку. Проверьте «Мои достижения» в боте.";
+        if (selected === file.files[0]) documentFailure(submit,status,null,'Проверьте «Мои достижения» в боте.');
       } finally {
         setBusy(false);
+        submit.disabled = submit.dataset.uncertain === 'true';
       }
     });
 

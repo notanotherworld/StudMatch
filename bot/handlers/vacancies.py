@@ -62,6 +62,9 @@ from services.vacancy_matching import (
     serialize_hr_vacancy,
 )
 
+from sqlalchemy.exc import SQLAlchemyError
+from bot.keyboards.recovery import recovery_keyboard
+
 logger = logging.getLogger(__name__)
 router = Router()
 
@@ -461,37 +464,43 @@ async def _send_next_vacancy_card(
     db: AsyncSession,
     state: Optional[FSMContext] = None,
 ) -> None:
-    flt = await _get_student_filters(state)
-    feed = await get_vacancies_feed_for_student(
-        db,
-        user,
-        direction=flt.get("direction"),
-        work_format=flt.get("work_format"),
-        employment_type=flt.get("employment_type"),
-        only_paid=bool(flt.get("only_paid")),
-        q=flt.get("q"),
-        limit=1,
-    )
+    try:
+        flt = await _get_student_filters(state)
+        feed = await get_vacancies_feed_for_student(
+            db,
+            user,
+            direction=flt.get("direction"),
+            work_format=flt.get("work_format"),
+            employment_type=flt.get("employment_type"),
+            only_paid=bool(flt.get("only_paid")),
+            q=flt.get("q"),
+            limit=1,
+        )
+    except (OSError, SQLAlchemyError):
+        return await bot.send_message(chat_id, "Не удалось загрузить вакансии. Попробуй ещё раз через минуту.",
+                                      reply_markup=recovery_keyboard("vswipe:next"))
     items = feed.get("items") or []
     if not items:
         kb = InlineKeyboardMarkup(
             inline_keyboard=[
+                [InlineKeyboardButton(text="🔄 Обновить", callback_data="vswipe:next")],
                 [InlineKeyboardButton(text="🔍 Настроить фильтры", callback_data="vfilter:menu")],
-                [InlineKeyboardButton(text="🔄 Сбросить фильтры", callback_data="vfilter:reset")],
+                [InlineKeyboardButton(text="Сбросить фильтры", callback_data="vfilter:reset")],
                 [
                     InlineKeyboardButton(
                         text="📱 Открыть в Mini App",
                         web_app=WebAppInfo(url=f"{settings.webapp_url}?startapp=vacancies"),
                     )
                 ],
+                [InlineKeyboardButton(text="🏠 Главное меню", callback_data="settings:main_menu")],
             ]
         )
         await bot.send_message(
             chat_id=chat_id,
             text=(
-                "💼 <b>Подходящие вакансии закончились</b>\n\n"
-                "Ты просмотрел все активные предложения по текущим фильтрам. "
-                "Попробуй изменить или сбросить фильтры, либо загляни в Mini App!"
+                "💼 <b>Новых вакансий пока нет</b>\n\n"
+                "Попробуй убрать ключевое слово или выбрать любой формат работы. "
+                "Если фильтров нет, обнови ленту позже."
             ),
             parse_mode="HTML",
             reply_markup=kb,
@@ -872,6 +881,7 @@ async def cb_vacancy_swipe(
         await callback.answer(exc.message, show_alert=True)
         kb = InlineKeyboardMarkup(
             inline_keyboard=[
+                [InlineKeyboardButton(text="Открыть диалоги", callback_data="match:list")],
                 [InlineKeyboardButton(text="💎 Оформить Премиум", callback_data="buy:premium_1m")],
                 [InlineKeyboardButton(text="📱 Открыть Mini App", web_app=WebAppInfo(url=settings.webapp_url))],
             ]
