@@ -570,6 +570,13 @@ async def webapp_logout(response: Response, request: Request = None, db: AsyncSe
 
 
 # ─── API: Лента свайпов (Feed) ───────────────────────────────
+@router.get('/api/webapp/invite/stats')
+async def invite_stats(response: Response, student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from services.invites import summary
+    response.headers['Cache-Control'] = 'private, no-store'
+    return await summary(db, student.id)
+
+
 @router.post('/api/webapp/invite')
 async def personal_invite(student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
     from services.invites import issue

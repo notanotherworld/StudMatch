@@ -108,3 +108,41 @@ async def test_mirror(mini):
         )
     async with sessions() as db:
         assert (await db.get(User, 401)).referrer_id == 404
+
+
+async def test_invite_summary(mini):
+    from database.models import EconomyTransaction
+
+    client, sessions, _ = mini
+    async with sessions() as db:
+        (await db.get(User, 401)).consent_given = True
+        db.add_all(
+            [
+                User(id=402, referrer_id=401, consent_given=True),
+                User(id=403, referrer_id=401),
+                User(id=404, referrer_id=401, is_fake=True),
+            ]
+        )
+        await db.flush()
+        for uid, key in [
+            (401, "referral_402"),
+            (401, "referred_by_999"),
+            (402, "referral_990"),
+        ]:
+            db.add(
+                EconomyTransaction(
+                    user_id=uid,
+                    amount=50,
+                    balance_after=55,
+                    tx_type="referral",
+                    description="private",
+                    reference_id=key,
+                )
+            )
+        await db.commit()
+    res = await client.get("/api/webapp/invite/stats")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["invited"] == 2 and data["registered"] == 1 and data["credits"] == 50
+    assert len(data["history"]) == 1 and set(data["history"][0]) == {"amount", "date"}
+    assert "private" not in res.text and "referral_" not in res.text

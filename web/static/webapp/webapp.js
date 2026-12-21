@@ -2427,11 +2427,12 @@
       <p>Отправь личную ссылку другу, который ещё не зарегистрировался в StudMatch.</p>
       <input id="inviteAddress" aria-label="Личная ссылка" readonly hidden style="width:100%;box-sizing:border-box;padding:12px;border-radius:12px;font-size:16px">
       <p role="status" aria-live="polite"></p>
+      <button id="inviteShare" hidden>Отправить в Telegram</button>
       <button id="inviteCopy" hidden>Скопировать ссылку</button>
       <button id="inviteRetry" hidden>Повторить</button>
       <button id="inviteClose">Закрыть</button>`;
-    const [copy,retry,close] = sheet.querySelectorAll('button');
-    for (const btn of [copy,retry,close]) btn.style.cssText = 'width:100%;min-height:46px;margin-top:8px;border-radius:14px;font:inherit;border:0;background:#6635b9;color:white';
+    const [share,copy,retry,close] = sheet.querySelectorAll('button');
+    for (const btn of [share,copy,retry,close]) btn.style.cssText = 'width:100%;min-height:46px;margin-top:8px;border-radius:14px;font:inherit;border:0;background:#6635b9;color:white';
     close.style.background = 'transparent';
     close.style.color = 'inherit';
     const field = sheet.querySelector('input');
@@ -2447,7 +2448,7 @@
         if (!current()) return;
         if (!res?._httpOk || !/^https:\/\/t\.me\/[a-zA-Z0-9_]+\?start=iv_[\w-]{24}$/.test(res.url)) throw new Error();
         field.value = res.url;
-        copy.hidden = field.hidden = false;
+        share.hidden = copy.hidden = field.hidden = false;
         status.textContent = '';
       } catch {
         if (!current()) return;
@@ -2467,10 +2468,63 @@
         status.textContent = 'Ссылка выделена. Скопируй её вручную.';
       }
     };
+    share.onclick = () => {
+      if (!current()) return;
+      const query = new URLSearchParams({url:field.value,text:'Присоединяйся к StudMatch!'});
+      const link = `https://t.me/share/url?${query}`;
+      if (window.Telegram?.WebApp?.openTelegramLink) window.Telegram.WebApp.openTelegramLink(link);
+      else window.open(link, '_blank', 'noopener');
+    };
+    const stats = document.createElement('section');
+    stats.id = 'inviteStats';
+    stats.setAttribute('aria-live','polite');
+    stats.style.cssText = 'margin-top:16px;line-height:1.55;overflow-wrap:anywhere';
+    close.before(stats);
+    async function refreshStats() {
+      stats.textContent = 'Загружаем статистику…';
+      try {
+        const data = await apiFetch('/api/webapp/invite/stats');
+        if (!current()) return;
+        const {invited,registered,credits,history} = data;
+        if (!data._httpOk || ![invited,registered,credits].every(n=>Number.isSafeInteger(n)&&n>=0) || registered>invited || !Array.isArray(history)) throw new Error();
+        stats.replaceChildren();
+        const line = (tag,text) => {
+          const el = document.createElement(tag);
+          el.textContent = text;
+          stats.append(el);
+          return el;
+        };
+        line('strong','Твои приглашения');
+        line('div',`Зарегистрировались: ${registered} из ${invited}`);
+        if (invited) {
+          const bar = line('progress','');
+          bar.setAttribute('aria-label','Завершённые регистрации');
+          bar.max = invited;
+          bar.value = registered;
+          bar.style.cssText = 'width:100%;accent-color:#8246da';
+        }
+        line('div',`Начислено за приглашения: ${credits} 🎓`);
+        line('p','Следующая награда: 50 🎓 и 3 суперлайка, когда новый друг зарегистрируется по твоей ссылке.');
+        if (history.length) {
+          line('strong','Последние начисления зачётов');
+          for (const row of history) line('div',`${row.date.split('-').reverse().join('.')} · +${row.amount} 🎓`);
+        }
+      } catch {
+        if (!current()) return;
+        stats.textContent = 'Не удалось загрузить статистику.';
+        const again = retry.cloneNode(false);
+        again.id = 'statsRetry';
+        again.hidden = false;
+        again.textContent = 'Обновить статистику';
+        again.onclick = refreshStats;
+        stats.append(again);
+      }
+    }
     retry.onclick = load;
     document.body.append(sheet);
     sheet.showModal();
     load();
+    refreshStats();
   }
 
   document.getElementById('inviteDeckBtn').onclick = async function () {

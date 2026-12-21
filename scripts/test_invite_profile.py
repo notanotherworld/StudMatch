@@ -33,3 +33,45 @@ async def test_invite_profile():
         await p.keyboard.press("Escape")
         await p.wait_for_selector("#inviteSheet", state="detached")
         assert calls == ["POST", "POST"]
+
+
+@pytest.mark.asyncio
+async def test_share_and_summary():
+    from urllib.parse import parse_qs, urlsplit
+
+    url = "https://t.me/StudyBot?start=iv_" + "x" * 24
+    seen = []
+
+    async def api(path, q, req):
+        if path == "invite":
+            return {"url": url}
+        if path == "invite/stats":
+            seen.append(req.method)
+            if len(seen) == 1:
+                return {"code": 503}
+            return {
+                "invited": 3,
+                "registered": 2,
+                "credits": 100,
+                "history": [{"amount": 50, "date": "2026-01-01"}],
+            }
+
+    async with deck(api) as p:
+        await p.set_viewport_size(dict(width=320, height=568))
+        await p.evaluate(
+            "()=>{window.links=[];window.open=u=>links.push(u);if(window.Telegram?.WebApp)Telegram.WebApp.openTelegramLink=u=>links.push(u)}"
+        )
+        await p.click(".nav-tab-btn[data-tab=profile]")
+        await p.click("#profileInvite")
+        await p.click("#inviteShare", timeout=1800)
+        link = await p.evaluate("links[0]")
+        assert link.startswith("https://t.me/share/url?") and parse_qs(
+            urlsplit(link).query
+        )["url"] == [url]
+        await p.click("#statsRetry")
+        await p.wait_for_selector("#inviteStats progress")
+        assert "100" in await p.inner_text("#inviteStats")
+        assert await p.locator("#inviteStats progress").evaluate(
+            "e=>e.value===2 && e.max===3"
+        )
+        assert seen == ["GET", "GET"]

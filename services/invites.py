@@ -58,3 +58,38 @@ async def bind(db, buyer, token):
         .execution_options(synchronize_session=False)
     )
     return result.rowcount == 1
+
+
+async def summary(db, uid):
+    from sqlalchemy import func
+    from database.models import EconomyTransaction as Tx
+
+    invited, registered = (
+        await db.execute(
+            select(
+                func.count(User.id), func.count(User.id).filter(User.consent_given)
+            ).where(User.referrer_id == uid, User.id != uid, ~User.is_fake)
+        )
+    ).one()
+    rewards = (
+        Tx.user_id == uid,
+        Tx.tx_type == "referral",
+        Tx.reference_id.startswith("referral_", autoescape=True),
+        Tx.amount > 0,
+    )
+    credits = await db.scalar(select(func.sum(Tx.amount)).where(*rewards))
+    rows = await db.execute(
+        select(Tx.amount, Tx.created_at)
+        .where(*rewards)
+        .order_by(Tx.created_at.desc(), Tx.id.desc())
+        .limit(10)
+    )
+    return {
+        "invited": invited,
+        "registered": registered,
+        "credits": credits or 0,
+        "history": [
+            {"amount": amount, "date": stamp.date().isoformat()}
+            for amount, stamp in rows
+        ],
+    }
