@@ -570,6 +570,13 @@ async def webapp_logout(response: Response, request: Request = None, db: AsyncSe
 
 
 # ─── API: Лента свайпов (Feed) ───────────────────────────────
+@router.get('/api/webapp/campus/growth')
+async def campus_growth(response: Response, student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from services.campus_growth import overview
+    response.headers['Cache-Control'] = 'private, no-store'
+    return {'campus': await overview(db, student.id)}
+
+
 @router.get('/api/webapp/invite/stats')
 async def invite_stats(response: Response, student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
     from services.invites import summary

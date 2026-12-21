@@ -666,6 +666,7 @@
 
   function resetAllClientState() {
     document.getElementById('inviteSheet')?.remove();
+    document.getElementById('campusDialog')?.remove();
     clearPhotoRetry();
     for (const id of ['studentProofForm','diplomaForm']) document.getElementById(id)?.reset();
     for (const id of ['diplomaFilename','diplomaStatus']) document.getElementById(id)?.replaceChildren();
@@ -2416,6 +2417,86 @@
   const reviewSkippedBtn = document.getElementById("reviewSkippedBtn");
   reviewSkippedBtn.addEventListener("click", () => loadFeed(true));
   document.getElementById("projectsDeckBtn").onclick = () => setMode("projects");
+  function openCampus() {
+    const owner = state.currentUser?.id;
+    if (!owner || document.getElementById('campusDialog')) return;
+    const dialog = document.createElement('dialog');
+    dialog.id = 'campusDialog';
+    dialog.setAttribute('aria-labelledby','campusTitle');
+    dialog.style.cssText = 'box-sizing:border-box;width:min(92vw,400px);max-height:86dvh;margin:auto;padding:20px;overflow-wrap:anywhere;border:none;border-radius:24px;background:var(--bg-card,#fff);color:var(--text-main,#201737)';
+    dialog.innerHTML = `<h2 id="campusTitle">Мой университет</h2><section aria-live="polite"></section>
+      <button id="campusRetry" hidden>Повторить</button><button id="campusEdit" hidden>Выбрать вуз</button>
+      <button id="campusInvite" hidden>Пригласить однокурсников</button><button id="campusClose">Закрыть</button>`;
+    const [retry,edit,invite,close] = dialog.querySelectorAll('button');
+    for (const btn of [retry,edit,invite,close]) btn.style.cssText = 'width:100%;min-height:46px;padding:10px;margin-top:8px;border-radius:14px;font:inherit;border:0;background:#6635b9;color:white';
+    close.style.background = 'transparent';
+    close.style.color = 'inherit';
+    const body = dialog.querySelector('section');
+    const current = () => dialog.isConnected && dialog.open && owner === state.currentUser?.id;
+    close.onclick = () => dialog.close();
+    dialog.onclose = () => dialog.remove();
+    invite.onclick = () => { if (current()) { dialog.close(); openInviteSheet(); } };
+    edit.onclick = () => {
+      if (!current()) return;
+      dialog.close();
+      if (needsStudentSignup(state.currentUser)) openSignup();
+      else openProfileEditModal();
+    };
+    async function load() {
+      retry.hidden = true;
+      body.textContent = 'Загружаем данные вуза…';
+      try {
+        const res = await apiFetch('/api/webapp/campus/growth');
+        if (!current()) return;
+        if (!res?._httpOk || res.campus === undefined) throw new Error();
+        const c = res.campus;
+        if (!c) {
+          body.textContent = 'Укажи действующий вуз в анкете, чтобы увидеть свой кампус.';
+          edit.hidden = false;
+          return;
+        }
+        body.replaceChildren();
+        const line = (tag,text) => {
+          const el = document.createElement(tag);
+          el.textContent = text;
+          body.append(el);
+          return el;
+        };
+        line('strong',`${c.name} · ${c.city}`);
+        line('p',`Уровень ${c.level} · ${c.title}`).style.cssText = 'background:linear-gradient(110deg,#5d39bf,#943182);color:white;padding:16px;border-radius:16px;font-weight:650';
+        if (c.total === null) {
+          line('p','Пока в кампусе меньше 10 заполненных анкет, мы скрываем точные показатели.');
+        } else {
+          for (const [label,n] of [['Заполненные анкеты',c.total],['Активны за 7 дней',c.active],['Новые за 7 дней',c.new],['Проекты с открытым набором',c.projects]]) {
+            const row = line('div',label);
+            row.style.cssText = 'display:flex;justify-content:space-between;gap:12px;padding:8px 0';
+            const value = document.createElement('b');
+            value.textContent = n;
+            row.append(value);
+          }
+          if (c.next) {
+            const bar = line('progress','');
+            bar.max = c.next;
+            bar.value = c.active;
+            bar.setAttribute('aria-label','Активные студенты до следующего уровня');
+            bar.style.cssText = 'width:100%;accent-color:#8246da';
+            line('div',`До следующего уровня: ещё ${c.next-c.active} активных участников`);
+          } else line('p','Ваш кампус достиг высшего уровня!');
+        }
+        line('p','Уровень зависит от активности за последние 7 дней. Скрытый онлайн не учитывается.');
+        invite.hidden = false;
+      } catch {
+        if (!current()) return;
+        body.textContent = 'Не удалось загрузить кампус.';
+        retry.hidden = false;
+      }
+    }
+    retry.onclick = load;
+    document.body.append(dialog);
+    dialog.showModal();
+    load();
+  }
+
   function openInviteSheet() {
     const owner = state.currentUser?.id;
     if (!owner || document.getElementById('inviteSheet')) return;
@@ -9410,6 +9491,7 @@
 
             <button id="btnVisibility" type="button">${uiIcon('lock').outerHTML} Видимость и пауза <span>›</span></button>
             <button type="button" id="profileInvite" class="profile-manage-btn secondary" style="width:100%;min-height:46px;margin:8px 0" aria-haspopup="dialog">${uiIcon('loveletter').outerHTML} Пригласи друзей</button>
+            <button type="button" class="profile-manage-btn secondary" style="width:100%;min-height:46px" id="campusBtn" aria-haspopup="dialog">Мой университет</button>
             <button type="button" id="academyNewsLink" hidden>Что нового в StudMatch? →</button>
             <button type="button" id="academyCard" hidden>Академия · Первые шаги →</button>
             <!-- Stats Bar -->
@@ -10095,6 +10177,7 @@
         openProfileEditModal();
       };
       document.getElementById('profileInvite')?.addEventListener('click', openInviteSheet);
+      document.getElementById('campusBtn')?.addEventListener('click', openCampus);
       document.getElementById("btnMyEditTop")?.addEventListener("click", handleEdit);
       document.getElementById("btnMyPreviewTop")?.addEventListener("click", showAudiencePreview);
       document.getElementById("btnMyEditQuick")?.addEventListener("click", handleEdit);
