@@ -1,0 +1,66 @@
+from fastapi import Depends, HTTPException, Response
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from sqlalchemy import select
+from database.models import PartnerApplication as App, User, University, GrowthPartner
+from database.project_notices import insert
+
+
+class Submission(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    plan: str = Field(min_length=10, max_length=600)
+    accepted: StrictBool
+
+
+async def campus(db, uid, lock=False):
+    query = (
+        select(User.university_id)
+        .join(University, University.id == User.university_id)
+        .where(
+            User.id == uid,
+            User.consent_given,
+            User.is_active,
+            ~User.is_fake,
+            ~User.deactivated,
+            University.is_active,
+        )
+    )
+    return await db.scalar(query.with_for_update(of=User) if lock else query)
+
+
+def install(router, student, session):
+    path = "/api/webapp/ambassador"
+
+    @router.get(path)
+    async def partner_status(
+        response: Response, user=Depends(student), db=Depends(session)
+    ):
+        response.headers["Cache-Control"] = "private, no-store"
+        partner = await db.get(GrowthPartner, user.id)
+        if partner:
+            return {"status": "approved" if partner.enabled else "disabled"}
+        app = await db.get(App, user.id)
+        if app:
+            return {"status": app.status, "reason": app.reason}
+        return {"status": "new" if await campus(db, user.id) else "ineligible"}
+
+    @router.post(path)
+    async def apply_partner(
+        data: Submission, user=Depends(student), db=Depends(session)
+    ):
+        if not data.accepted:
+            raise HTTPException(422, "Подтверди отправку")
+        school = await campus(db, user.id, True)
+        if not school:
+            raise HTTPException(403, "Проверь данные вуза и статус аккаунта")
+        if await db.get(GrowthPartner, user.id):
+            raise HTTPException(409, "Статус изменился")
+        created = await db.scalar(
+            insert(db)(App)
+            .values(user_id=user.id, campus=school, plan=data.plan)
+            .on_conflict_do_nothing()
+            .returning(App.user_id)
+        )
+        if created is None:
+            raise HTTPException(409, "Заявка уже существует")
+        await db.commit()
+        return {"status": "pending"}

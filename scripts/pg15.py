@@ -88,7 +88,7 @@ async def checks(engine, data):
                 await ensure_database_schema(engine)
                 warnings.assert_not_called()
             async with session() as db:
-                assert (await db.execute(text('select version_num from alembic_version'))).scalar_one() == '068_growth_days'
+                assert (await db.execute(text('select version_num from alembic_version'))).scalar_one() == '069_partner_apply'
                 if startup == 0:
                     from database.models import Profile
                     db.add_all([User(id=101, superlike_balance=3), User(id=102), User(id=103)])
@@ -108,6 +108,25 @@ async def checks(engine, data):
                     return await operation(db)
 
             return await asyncio.wait_for(asyncio.gather(worker(), worker()), 20)
+
+        from web.routers.admin.partners import review
+        from database.models import PartnerApplication, University, Admin, AdminRole
+        from fastapi import HTTPException
+        async with session() as db:
+            admin = Admin(login='review_fixture', password_hash='unused', role=AdminRole.superadmin)
+            db.add_all([admin, University(id=9071, name='Campus Test', short_name='Fixture', city='Test')])
+            await db.flush()
+            db.add(User(id=9071, university_id=9071, consent_given=True))
+            await db.flush()
+            db.add(PartnerApplication(user_id=9071, campus=9071, plan='Campus activities'))
+            await db.commit()
+        async def decide(db):
+            try:
+                return (await review(9071, 'approved', '', admin, db)).status_code
+            except HTTPException as error:
+                return error.status_code
+        assert sorted(await race(decide)) == [303, 409]
+        print('PASS concurrent ambassador approval once')
 
         from services import invites
         async with session() as db:

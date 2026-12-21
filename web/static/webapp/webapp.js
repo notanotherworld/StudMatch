@@ -667,6 +667,7 @@
   function resetAllClientState() {
     document.getElementById('inviteSheet')?.remove();
     document.getElementById('campusDialog')?.remove();
+    document.getElementById('partnerDialog')?.remove();
     clearPhotoRetry();
     for (const id of ['studentProofForm','diplomaForm']) document.getElementById(id)?.reset();
     for (const id of ['diplomaFilename','diplomaStatus']) document.getElementById(id)?.replaceChildren();
@@ -9492,6 +9493,7 @@
             <button id="btnVisibility" type="button">${uiIcon('lock').outerHTML} Видимость и пауза <span>›</span></button>
             <button type="button" id="profileInvite" class="profile-manage-btn secondary" style="width:100%;min-height:46px;margin:8px 0" aria-haspopup="dialog">${uiIcon('loveletter').outerHTML} Пригласи друзей</button>
             <button type="button" class="profile-manage-btn secondary" style="width:100%;min-height:46px" id="campusBtn" aria-haspopup="dialog">Мой университет</button>
+            <button type="button" class="profile-manage-btn secondary" style="width:100%;min-height:46px" id="partnerBtn" aria-haspopup="dialog">Стать амбассадором</button>
             <button type="button" id="academyNewsLink" hidden>Что нового в StudMatch? →</button>
             <button type="button" id="academyCard" hidden>Академия · Первые шаги →</button>
             <!-- Stats Bar -->
@@ -10178,6 +10180,8 @@
       };
       document.getElementById('profileInvite')?.addEventListener('click', openInviteSheet);
       document.getElementById('campusBtn')?.addEventListener('click', openCampus);
+      const partnerBtn = document.getElementById('partnerBtn');
+      if (partnerBtn) window.bindPartner?.(partnerBtn, apiFetch, () => state.currentUser?.id, () => needsStudentSignup(state.currentUser) ? openSignup() : openProfileEditModal());
       document.getElementById("btnMyEditTop")?.addEventListener("click", handleEdit);
       document.getElementById("btnMyPreviewTop")?.addEventListener("click", showAudiencePreview);
       document.getElementById("btnMyEditQuick")?.addEventListener("click", handleEdit);

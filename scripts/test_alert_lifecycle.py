@@ -13,4 +13,4 @@ async def test_paused_alert(deck):
 
 def test_head():
     from database.migrations import ALEMBIC_SYNC_STATEMENT
-    assert '068_growth_days' in ALEMBIC_SYNC_STATEMENT
+    assert '069_partner_apply' in ALEMBIC_SYNC_STATEMENT

@@ -570,6 +570,10 @@ async def webapp_logout(response: Response, request: Request = None, db: AsyncSe
 
 
 # ─── API: Лента свайпов (Feed) ───────────────────────────────
+from web.services import partner_apply
+partner_apply.install(router, get_current_student, get_db)
+
+
 @router.get('/api/webapp/campus/growth')
 async def campus_growth(response: Response, student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
     from services.campus_growth import overview

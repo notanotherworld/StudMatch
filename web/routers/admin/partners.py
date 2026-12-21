@@ -1,0 +1,97 @@
+from datetime import datetime, timezone
+from typing import Literal
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, Query
+from fastapi.responses import RedirectResponse
+from fastapi.templating import Jinja2Templates
+from sqlalchemy import select, update
+from database.models import (
+    PartnerApplication as App,
+    University,
+    AdminAuditLog,
+    GrowthPartner,
+)
+from web.dependencies import require_superadmin, check_csrf, get_db
+from web.services.partner_apply import campus
+
+router = APIRouter()
+templates = Jinja2Templates(directory="web/templates")
+
+
+@router.get("/partners")
+async def queue(
+    request: Request,
+    page: int = Query(1, ge=1),
+    admin=Depends(require_superadmin),
+    db=Depends(get_db),
+):
+    rows = (
+        await db.execute(
+            select(App, University.name)
+            .join(University, University.id == App.campus)
+            .order_by(
+                (App.status == "pending").desc(), App.submitted.desc(), App.user_id
+            )
+            .offset((page - 1) * 30)
+            .limit(31)
+        )
+    ).all()
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partners.html",
+        context={
+            "rows": rows[:30],
+            "more": len(rows) > 30,
+            "page": page,
+            "admin": admin,
+        },
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+@router.post("/partners/{uid}", dependencies=[Depends(check_csrf)])
+async def review(
+    uid: int,
+    decision: Literal["approved", "rejected"] = Form(...),
+    reason: str = Form("", max_length=300),
+    admin=Depends(require_superadmin),
+    db=Depends(get_db),
+):
+    approved = decision == "approved"
+    if not approved and not reason.strip():
+        raise HTTPException(422, "Укажите причину отказа")
+    school = await campus(db, uid, True)
+    if approved and not school:
+        raise HTTPException(409, "Аккаунт или вуз недоступен")
+    now = datetime.now(timezone.utc)
+    guard = [App.user_id == uid, App.status == "pending"]
+    if approved:
+        guard.append(App.campus == school)
+    claimed = await db.scalar(
+        update(App)
+        .where(*guard)
+        .values(
+            status=decision,
+            reviewer=admin.id,
+            decided=now,
+            reason=None if approved else reason.strip(),
+        )
+        .returning(App.user_id)
+    )
+    if claimed is None:
+        raise HTTPException(409, "Заявка уже обработана или вуз изменился")
+    if approved:
+        if await db.get(GrowthPartner, uid):
+            await db.rollback()
+            raise HTTPException(409, "Участник уже существует")
+        db.add(GrowthPartner(user_id=uid, approved_at=now, enabled=True))
+    db.add(
+        AdminAuditLog(
+            admin_id=admin.id,
+            admin_login=admin.login,
+            action="partner_" + decision,
+            target_type="partner_application",
+            target_id=str(uid),
+        )
+    )
+    await db.commit()
+    return RedirectResponse("/admin/partners", status_code=303)

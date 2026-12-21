@@ -788,6 +788,18 @@ class InviteCode(Base):
     code: Mapped[str] = mapped_column(String(27), unique=True)
 
 
+class PartnerApplication(Base):
+    __tablename__ = 'partner_applications'
+    user_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    campus: Mapped[int] = mapped_column(ForeignKey('universities.id'))
+    plan: Mapped[str] = mapped_column(String(600))
+    status: Mapped[str] = mapped_column(String(16), default='pending', index=True)
+    submitted: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    decided: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    reviewer: Mapped[Optional[int]] = mapped_column(ForeignKey('admins.id', ondelete='SET NULL'))
+    reason: Mapped[Optional[str]] = mapped_column(String(300))
+
+
 class GrowthPartner(Base):
     __tablename__ = 'growth_partners'
     user_id: Mapped[int] = mapped_column(ForeignKey('users.id'), primary_key=True)
