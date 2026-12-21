@@ -707,7 +707,9 @@
     }
     if (typeof likesState !== "undefined" && likesState) {
       if (likesState.pendingSkips && typeof likesState.pendingSkips.forEach === "function") {
-        likesState.pendingSkips.forEach((t) => clearTimeout(t));
+        likesState.pendingSkips.forEach(item => clearTimeout(item.timer));
+        hideLikesUndoSnackbar();
+        document.getElementById('likesPremiumBanner').style.display = 'none';
         likesState.pendingSkips.clear();
       }
       if (Array.isArray(likesState.items)) likesState.items = [];
@@ -1814,7 +1816,7 @@
     } else if (tabName === "likes") {
       loadIncomingLikes();
     } else if (tabName === "profile") {
-      loadProfile();
+      return loadProfile();
     }
   }
 
@@ -6499,27 +6501,22 @@
         vacMatches.reduce((sum, m) => sum + (m.unread_count || 0), 0);
       updateNavBadges({ matches: totalUnread });
 
-      if (regMatches.length === 0 && vacMatches.length === 0) {
-        let emptyIcon = "🫂";
-        let emptyTitle = "Пока нет мэтчей";
-        let emptyText = "Продолжайте свайпать в ленте, чтобы найти пару!";
-        if (curMode === "career") {
-          emptyIcon = "💼";
-          emptyTitle = "Пока нет контактов и откликов";
-          emptyText = "Откликайтесь на вакансии или общайтесь в нетворкинге в разделе «Карьера»!";
-        } else if (curMode === "projects") {
-          emptyIcon = "💡";
-          emptyTitle = "Пока нет проектных чатов";
-          emptyText = "Ищите проекты или собирайте команду в «Проектах»!";
-        }
-
-        container.innerHTML = `
-          <div style="text-align:center;padding:40px 20px;">
-            <div style="font-size:48px;margin-bottom:12px;">${symbolHTML(emptyIcon)}</div>
-            <h3 style="font-size:18px;font-weight:800;margin-bottom:6px;">${emptyTitle}</h3>
-            <p style="font-size:13px;color:var(--text-muted);">${emptyText}</p>
-          </div>
-        `;
+      if (!regMatches.length && !vacMatches.length) {
+        const [icon, title, hint, primary, secondary] = {
+          dating: ['loveletter','Здесь появятся ваши мэтчи',
+            'Когда вы понравитесь друг другу, здесь откроется чат. Контакты Telegram останутся скрыты до взаимного согласия.',
+            'Смотреть анкеты', ['matchesLikes','Проверить симпатии',() => switchTab('likes')]],
+          career: ['career','Пока нет деловых диалогов',
+            'Здесь появятся переписки с работодателями и новые контакты из нетворкинга.',
+            'Смотреть вакансии',['matchesNetwork','Открыть нетворкинг',() => socialExplore('network')]],
+          projects: ['projects','Пока нет проектных чатов',
+            'Найдите команду в каталоге или опишите свою идею, чтобы собрать участников.',
+            'Открыть каталог',['matchesCreate','Создать проект',() => {
+              if (needsStudentSignup(state.currentUser)) return openSignup();
+              openProjectCreateModal();
+            }]]
+        }[curMode];
+        socialEmpty(container,icon,title,hint,[['matchesExplore',primary,() => socialExplore(curMode)],secondary]);
         return;
       }
 
@@ -6532,7 +6529,9 @@
           const unreadBadge = m.unread_count > 0 ? `<div class="match-unread-badge">${m.unread_count}</div>` : "";
           const onlineDot = m.is_online ? `<div class="match-online-dot"></div>` : "";
 
-          let lastMsgText = "Нажмите, чтобы начать общение";
+          let lastMsgText = curMode === 'career' ? 'Спросите, над чем сейчас работает собеседник'
+            : curMode === 'projects' ? 'Обсудите роли и первые задачи команды'
+            : 'Начните разговор с общих интересов';
           if (m.last_message && m.last_message.text) {
             const isLastMine = m.last_message.is_mine !== undefined
               ? Boolean(m.last_message.is_mine)
@@ -8572,16 +8571,15 @@
       sb.classList.add("active");
     }
 
+    const owner = state.currentUser?.id;
     const timer = setTimeout(async () => {
       likesState.pendingSkips.delete(targetId);
-      if (likesState.pendingSkips.size === 0) {
-        hideLikesUndoSnackbar();
-      }
-      await sendSwipe(targetId, "skip");
-      const visibleCards = document.querySelectorAll(".like-card:not([style*='display: none'])");
-      if (visibleCards.length === 0) {
-        renderLikesUI();
-      }
+      if (!likesState.pendingSkips.size) hideLikesUndoSnackbar();
+      if (owner !== state.currentUser?.id) return;
+      const saved = await sendSwipe(targetId, 'skip');
+      if (owner !== state.currentUser?.id || state.activeTab !== 'likes') return;
+      if (saved) await loadIncomingLikes();
+      else renderLikesUI();
     }, 4000);
 
     likesState.pendingSkips.set(targetId, { timer, cardEl, candidate });
@@ -8590,18 +8588,10 @@
 
   function undoLastSkip() {
     triggerHaptic("light");
-    for (const [targetId, item] of likesState.pendingSkips.entries()) {
-      clearTimeout(item.timer);
-      if (item.cardEl) {
-        item.cardEl.style.display = "";
-        requestAnimationFrame(() => {
-          item.cardEl.style.opacity = "1";
-          item.cardEl.style.transform = "none";
-        });
-      }
-    }
+    for (const item of likesState.pendingSkips.values()) clearTimeout(item.timer);
     likesState.pendingSkips.clear();
     hideLikesUndoSnackbar();
+    renderLikesUI();
   }
 
   async function unlockLikeWithCredits(targetId, cardEl) {
@@ -8729,6 +8719,55 @@
     });
   }
 
+  function socialEmpty(container, icon, title, hint, actions) {
+    const card = document.createElement('div');
+    card.className = 'social-empty' + (container.id === 'likesContainer' ? ' likes-empty-state' : '');
+    const heading = document.createElement('h3');
+    heading.setAttribute('role','status');
+    heading.textContent = title;
+    const detail = document.createElement('p');
+    detail.textContent = hint;
+    card.append(uiIcon(icon), heading, detail);
+    for (const [id,label,run] of actions) {
+      const btn = document.createElement('button');
+      btn.id = id;
+      btn.type = 'button';
+      btn.textContent = label;
+      btn.onclick = () => run();
+      card.append(btn);
+    }
+    container.replaceChildren(card);
+  }
+
+  async function socialProfile(preview) {
+    const owner = state.currentUser?.id;
+    const loaded = await switchTab('profile');
+    if (owner !== state.currentUser?.id || state.activeTab !== 'profile') return;
+    if (!loaded) {
+      showAppToast('Не удалось открыть анкету. Проверьте соединение и попробуйте ещё раз.');
+      switchTab('likes');
+      return;
+    }
+    if (preview) showAudiencePreview();
+    else openProfileEditModal();
+  }
+
+  function socialExplore(dest) {
+    const mode = dest === 'network' ? 'career' : dest;
+    switchTab('explore');
+    if (mode === 'career') {
+      currentCareerView = dest === 'network' ? 'networking' : 'vacancies';
+      if (dest === 'network') currentCareerNetworkingView = 'feed';
+    }
+    if (mode === 'projects') {
+      pxCollection = pxSingle = pxOpening = '';
+      currentProjectsView = 'feed';
+    }
+    if (state.currentUser?.mode !== mode) return setMode(mode);
+    if (mode === 'career') setCareerSubnavView(currentCareerView);
+    if (mode === 'projects') setProjectsSubnavView('feed');
+  }
+
   function renderLikesUI() {
     const container = document.getElementById("likesContainer");
     if (!container) return;
@@ -8754,76 +8793,26 @@
 
     list = list.filter((lk) => !likesState.pendingSkips.has(lk.user_id));
 
-    if (list.length === 0) {
-      let emptyTitle = "Новых симпатий пока нет";
-      let emptyDesc = "Проявляйте активность в ленте анкет или поднимите свой профиль в топ кампуса, чтобы вас замечали чаще!";
-      if (likesState.currentFilter === "superlikes") {
-        emptyTitle = "Суперлайков пока нет";
-        emptyDesc = "Суперлайки — это знак особого внимания. Выделяйтесь классным профилем, и вам обязательно поставят суперлайк!";
-      } else if (likesState.currentFilter === "career") {
-        emptyTitle = "В карьере пока нет откликов";
-        emptyDesc = "Заполните резюме и карьерные цели в профиле, чтобы работодатели и студенты проявляли интерес!";
-      } else if (likesState.currentFilter === "projects") {
-        emptyTitle = "В проектах пока нет откликов";
-        emptyDesc = "Создайте свой проект или укажите навыки, чтобы собирать команды единомышленников!";
-      }
-
-      container.innerHTML = `
-        <div class="likes-empty-state">
-          <div class="likes-empty-icon-wrap">${uiIcon("loveletter").outerHTML}</div>
-          <h3 class="likes-empty-title">${emptyTitle}</h3>
-          <p class="likes-empty-desc">${emptyDesc}</p>
-          <div class="likes-empty-actions-grid">
-            <div class="likes-empty-card-btn" id="likesEmptyBoostBtn">
-              <div class="likes-empty-card-left">
-                <span class="likes-empty-card-icon"><img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /></span>
-                <div>
-                  <div class="likes-empty-card-title">Поднять анкету в топ</div>
-                  <div class="likes-empty-card-sub">Покажите свой профиль сотням студентов</div>
-                </div>
-              </div>
-              <span class="likes-empty-card-chevron">›</span>
-            </div>
-
-            <div class="likes-empty-card-btn" id="likesEmptyProfileBtn">
-              <div class="likes-empty-card-left">
-                <span class="likes-empty-card-icon">${uiIcon("camera").outerHTML}</span>
-                <div>
-                  <div class="likes-empty-card-title">Улучшить профиль</div>
-                  <div class="likes-empty-card-sub">Добавьте новые фото, био и интересы</div>
-                </div>
-              </div>
-              <span class="likes-empty-card-chevron">›</span>
-            </div>
-
-            <div class="likes-empty-card-btn" id="likesEmptyExploreBtn">
-              <div class="likes-empty-card-left">
-                <span class="likes-empty-card-icon"><img class="sm-icon" src="/static/webapp/icons/search.svg" alt="" /></span>
-                <div>
-                  <div class="likes-empty-card-title">Искать анкеты в ленте</div>
-                  <div class="likes-empty-card-sub">Смотрите профили и ставьте лайки первыми</div>
-                </div>
-              </div>
-              <span class="likes-empty-card-chevron">›</span>
-            </div>
-          </div>
-        </div>
-      `;
-
-      document.getElementById("likesEmptyBoostBtn")?.addEventListener("click", () => {
-        triggerHaptic("light");
-        if (typeof openShopModal === "function") {
-          openShopModal("catalog");
-        }
-      });
-      document.getElementById("likesEmptyProfileBtn")?.addEventListener("click", () => {
-        triggerHaptic("light");
-        switchTab("profile");
-      });
-      document.getElementById("likesEmptyExploreBtn")?.addEventListener("click", () => {
-        triggerHaptic("light");
-        switchTab("explore");
-      });
+    const banner = document.getElementById('likesPremiumBanner');
+    if (banner) banner.style.display = !isPrem && list.some(lk => !lk.is_unlocked) ? 'block' : 'none';
+    if (!list.length) {
+      const filter = likesState.currentFilter;
+      const other = filter !== 'all' && likesState.data.likes.some(lk => !likesState.pendingSkips.has(lk.user_id));
+      const [title, hint, action, jump] = {
+        all: ['Пока нет новых симпатий', 'Начните с ленты. Если вы понравитесь друг другу, появится чат.', 'Перейти к знакомствам', 'dating'],
+        dating: ['В знакомствах пока тихо', 'Расскажите о своих интересах и посмотрите, кто учится рядом.', 'Смотреть анкеты', 'dating'],
+        superlikes: ['Суперлайков пока нет', 'Суперлайк — особый знак внимания. Для знакомства достаточно обычной взаимной симпатии.', 'Смотреть анкеты', 'dating'],
+        career: ['Пока нет деловых симпатий', 'Познакомьтесь со студентами из вашей сферы. Диалоги с работодателями находятся в мэтчах.', 'Открыть нетворкинг', 'network'],
+        projects: ['Пока нет проектных симпатий', 'Посмотрите, какие команды ищут участников, или предложите свой проект.', 'Открыть каталог', 'projects']
+      }[filter];
+      const actions = [['likesEmptyExploreBtn',action,() => socialExplore(jump)]];
+      if (other) actions.unshift(['socialAll','Все симпатии',() => {
+        document.querySelector('#likesFiltersBar [data-filter=all]').click();
+      }]);
+      else if (needsStudentSignup(state.currentUser)) actions.unshift(['likesEmptyProfileBtn','Создать анкету',openSignup]);
+      else actions.push(['likesEmptyProfileBtn','Редактировать анкету',() => socialProfile(false)],
+                        ['socialPreview','Как меня видят',() => socialProfile(true)]);
+      socialEmpty(container, 'loveletter', title, other ? 'В этом разделе пока пусто. В других разделах есть симпатии.' : hint, actions);
       return;
     }
 
@@ -8973,11 +8962,6 @@
 
       const superCountEl = document.getElementById("likesFilterSuperCount");
       if (superCountEl) superCountEl.textContent = data.superlikes_count || 0;
-
-      const banner = document.getElementById("likesPremiumBanner");
-      if (banner) {
-        banner.style.display = data.is_premium || !totalLikes ? "none" : "block";
-      }
 
       renderLikesUI();
     } catch (e) {
@@ -9929,6 +9913,7 @@
 
       document.getElementById('btnMiniSessions')?.addEventListener('click', loadMiniSessions);
       document.getElementById("btnLogoutProfile")?.addEventListener("click", handleLogout);
+      return true;
     } catch (e) {
       console.error("Profile load error:", e);
     }

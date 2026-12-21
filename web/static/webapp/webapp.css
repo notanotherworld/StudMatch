@@ -17336,7 +17336,17 @@ body:has(#pillDating.active) :is(#cardDeck .action-btn, #deckEmpty button):focus
 #likesContainer .likes-empty-state,#matchesContainer > div:has(> h3),#matchesContainer .match-item,#likesContainer .likes-empty-card-btn {
   background:var(--social-panel);border:1px solid var(--social-line);border-radius:20px;box-shadow:none;color:var(--social-ink)
 }
-#likesContainer .likes-empty-state {padding:20px 10px}
+#screen-likes #likesContainer .social-empty, #screen-matches #matchesContainer .social-empty {
+  display:flex; flex-direction:column; align-items:center; text-align:center; gap:10px;
+  padding:clamp(16px,5vw,24px); box-sizing:border-box; width:100%; min-width:0;
+}
+.social-empty > img {width:52px;height:52px;padding:12px;background:var(--social-soft);border-radius:22px}
+.social-empty h3 {margin:4px 0 0;font-size:20px;line-height:1.24;text-wrap:balance;color:var(--social-ink)}
+.social-empty p {margin:0 0 8px;max-width:38ch;color:var(--social-note);font-size:15px;line-height:1.5;text-wrap:pretty}
+.social-empty button {min-height:46px;width:min(100%,320px);padding:11px 12px;border:0;border-radius:15px;background:var(--social-soft);color:var(--social-key);font:inherit;font-weight:650;line-height:1.35;cursor:pointer;overflow-wrap:anywhere}
+.social-empty button:first-of-type {background:linear-gradient(110deg,#5d39bf,#943182);color:white}
+.social-empty button:nth-of-type(3) {background:transparent;text-decoration:underline;text-underline-offset:4px}
+.social-empty button:focus-visible {outline:3px solid var(--social-key);outline-offset:2px}
 #likesContainer .likes-empty-card-btn {padding:12px 9px;border-radius:15px;text-align:left}
 #likesContainer .likes-empty-card-left {gap:8px;min-width:0}
 #likesContainer .likes-empty-card-title {font-size:15px;color:var(--social-ink)}
