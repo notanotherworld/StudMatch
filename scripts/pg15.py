@@ -88,7 +88,7 @@ async def checks(engine, data):
                 await ensure_database_schema(engine)
                 warnings.assert_not_called()
             async with session() as db:
-                assert (await db.execute(text('select version_num from alembic_version'))).scalar_one() == '064_guide'
+                assert (await db.execute(text('select version_num from alembic_version'))).scalar_one() == '065_academy_events'
                 if startup == 0:
                     from database.models import Profile
                     db.add_all([User(id=101, superlike_balance=3), User(id=102), User(id=103)])
@@ -185,6 +185,14 @@ async def checks(engine, data):
         async with session() as db:
             assert (await db.get(AcademyProgress,102)).paid == [2,10]
         print('PASS concurrent guide completion once')
+        from web.routers.admin.academy import analytics
+        from datetime import datetime as event_clock, timezone as event_zone
+        observed = event_clock.now(event_zone.utc)
+        async with session() as db:
+            summary = await analytics(db, observed.date(), observed.date(), observed)
+            assert summary['total'] == 1 and summary['paid'] == 2
+            assert summary['lessons'][2] == summary['lessons'][10] == 1
+        print('PASS Academy analytics in PostgreSQL')
         await sessions()
     finally:
         await engine.dispose()

@@ -20,6 +20,7 @@
   <link rel="stylesheet" href="/static/webapp/academy-intro.css?v={{ css_version|default('20261009_stories_v3') }}" />
   <link rel="stylesheet" href="/static/webapp/academy-tour.css?v={{ css_version|default('20261009_stories_v3') }}" />
   <link rel="stylesheet" href="/static/webapp/academy-center.css?v={{ css_version|default('20261009_stories_v3') }}" />
+  <link rel="stylesheet" href="/static/webapp/academy-news.css?v={{ css_version|default('20261009_stories_v3') }}" />
 
   <script>
     window.BOT_USERNAME = "{{ bot_username }}";
@@ -3415,11 +3416,24 @@
     </div>
   </div>
 
+  <dialog id="academyNews" aria-labelledby="academyNewsTitle">
+    <button type="button" data-close aria-label="Закрыть без отметки о прочтении">×</button>
+    <h2 id="academyNewsTitle">Что нового?</h2>
+    <h3>Академия в профиле</h3>
+    <p>Открой «Первые шаги», чтобы пройти обзор или выбрать практическое задание. За каждый из 10 уроков начисляем 5 зачётов один раз. За все вместе — ещё 10 дней Premium.</p>
+    <h3>Безопасная практика</h3>
+    <p>Попробуй свайп, разберись с откликами и собери команду на учебных примерах. Никто не получит настоящий лайк или заявку.</p>
+    <h3>Подсказки под рукой</h3>
+    <p>В справочнике ищи темы по словам, например «голос» или «фильтры». В боте открыть Академию можно командой /guide.</p>
+    <p role="status" id="academyNewsStatus"></p>
+    <button type="button" id="academyNewsRead">Прочитано</button>
+  </dialog>
   <!-- App Script -->
   <script src="/static/webapp/academy-intro.js?v={{ js_version|default('20261009_stories_v3') }}"></script>
   <script src="/static/webapp/academy-tour.js?v={{ js_version|default('20261009_stories_v3') }}"></script>
   <script src="/static/webapp/academy-flow.js?v={{ js_version|default('20261009_stories_v3') }}"></script>
   <script src="/static/webapp/academy-center.js?v={{ js_version|default('20261009_stories_v3') }}"></script>
+  <script src="/static/webapp/academy-news.js?v={{ js_version|default('20261009_stories_v3') }}"></script>
   <script src="/static/webapp/webapp.js?v={{ js_version|default('20261009_stories_v3') }}"></script>
   <script src="/static/webapp/chat-layout.js?v={{ js_version|default('20261009_stories_v3') }}"></script>
   <script src="/static/webapp/chat-actions.js?v={{ js_version|default('20261009_stories_v3') }}"></script>

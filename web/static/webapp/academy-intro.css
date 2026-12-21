@@ -74,5 +74,6 @@ html.app-amoled #onboardingScreen:has(> .ai-panel) { background: black; }
   .ai-card .ai-mascot { width:21vh; }
 }
 @media (prefers-reduced-motion:reduce) {
-  .ai-panel * { animation:none !important; transition:none !important; }
+  #onboardingScreen:has(> .ai-panel), .ai-panel * { animation:none !important; transition:none !important; }
+  .ai-panel .ai-card, .ai-panel button:active { transform:none !important; }
 }

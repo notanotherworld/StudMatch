@@ -1,0 +1,11 @@
+#academyNewsLink[hidden]{display:none!important}
+#academyNewsLink,#academyNews button{border:0;border-radius:16px;min-height:44px;font:inherit;font-weight:650;padding:11px 16px;cursor:pointer;background:#5937ae;color:white}
+#academyNewsLink{width:100%;margin-top:12px;background:linear-gradient(120deg,#5536ad,#942e79)}
+.nav-tab-btn.academy-unread{position:relative}
+.nav-tab-btn.academy-unread::after{content:"";position:absolute;top:5px;right:20%;width:9px;height:9px;border-radius:50%;background:#fd559a;box-shadow:0 0 0 2px var(--bg-card);pointer-events:none}
+#academyNews{margin:auto;box-sizing:border-box;width:min(92vw,440px);padding:20px;max-height:85dvh;overflow:auto;overscroll-behavior:contain;color:var(--text-main);background:var(--bg-card);border:1px solid var(--border-light);border-radius:24px;line-height:1.45;overflow-wrap:anywhere;text-align:left}
+#academyNews::backdrop{background:#16112abb}
+#academyNews h2{font-size:23px;margin:6px 0 16px}#academyNews h3{font-size:16px;margin:12px 0 3px}#academyNews p{margin:0 0 14px;font-size:15px}
+#academyNews [data-close]{float:right;color:inherit;background:transparent;width:44px;padding:0;font-size:24px}
+#academyNewsRead{width:100%}#academyNewsStatus:empty{display:none}
+#academyNews button:focus-visible,#academyNewsLink:focus-visible{outline:3px solid #987aff;outline-offset:2px}

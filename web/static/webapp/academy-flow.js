@@ -1,5 +1,5 @@
 'use strict';
-window.academyFlow = function ({root,user,api,signup,explore,toast,blocked,balance,goal}) {
+window.academyFlow = function ({root,user,api,signup,explore,toast,blocked,balance,goal,welcome}) {
   const path='/api/webapp/academy';
   const steps=['welcome','goals','swipe','match','signup','tour_modes','tour_card','tour_actions','tour_filters','tour_nav','done'];
   let generation=0, owner=null, progress=null, busy=false, replay=false, pendingSignup=false;
@@ -37,6 +37,7 @@ window.academyFlow = function ({root,user,api,signup,explore,toast,blocked,balan
       explore();window.academyTour.render(model,send);
     }else{
       root.classList.add('active');window.academyIntro.render(root,model,send);
+      if(model.step==='welcome'&&!replay)void welcome?.();
     }
   }
   function sync(){

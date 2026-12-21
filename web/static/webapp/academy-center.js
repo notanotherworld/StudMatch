@@ -47,7 +47,7 @@ const notes={
 const titles=['Выбор целей','Создание анкеты','Свайпы и лайки','Мэтчи и общение','Поиск и фильтры',...Object.values(paths).slice(1).map(p=>p[0])];
 const node=(parent,tag,text,cls)=>{const el=document.createElement(tag);if(cls)el.className=cls;if(text)el.textContent=text;parent.append(el);return el;};
 function button(parent,text,fn,cls){const b=node(parent,'button',text,cls);b.type='button';b.onclick=fn;return b;}
-window.createAcademyCenter=({user,api,learn,balance,toast})=>{
+window.createAcademyCenter=({user,api,learn,balance,toast,onNews})=>{
  const url='/api/webapp/academy/guide';
  let data,owner,dialog,body,revision=0,serial=0,hintId=0,timer;
  const live=()=>owner && user()?.id===owner && user()?.is_complete;
@@ -70,13 +70,19 @@ window.createAcademyCenter=({user,api,learn,balance,toast})=>{
  function mount(){const card=document.getElementById('academyCard');if(!card)return;
    card.hidden=!identify();card.onclick=open;if(live())request().catch(()=>{});
  }
- function page(title){body.replaceChildren();node(body,'h2',title);body.scrollTop=0;}
+ function page(title){
+   body.replaceChildren();
+   const heading=node(body,'h2',title);
+   heading.tabIndex=-1;body.scrollTop=0;
+   if(dialog.open)heading.focus({preventScroll:true});
+ }
  function main(){
    page('Первые шаги');const n=data.completed.length;
    node(body,'p',`${n} из 10 уроков · ${data.earned} из 50 зачётов`,'ac-score');
    node(body,'p',data.premium_granted?'10 дней Premium начислены. Повторное прохождение не меняет баланс.':'За каждый урок — 5 зачётов один раз. После всех десяти добавим 10 дней Premium.');
    const start=()=>{dialog.close();learn();};
    button(body,data.step==='done'?'Повторить обзор':data.step==='welcome'?'Начать обзор':'Продолжить обзор',start,'ac-primary');
+   if(typeof onNews==='function')button(body,'Что нового?',()=>{dialog.close();onNews();});
    node(body,'h3','Практика по направлениям');
    const sorted=Object.keys(paths).sort((a,b)=>Number(data.goals.includes(b))-Number(data.goals.includes(a)));
    for(const topic of sorted.filter(k=>['dating','projects','career'].includes(k))){
@@ -138,6 +144,7 @@ window.createAcademyCenter=({user,api,learn,balance,toast})=>{
    const dlg=dialog=node(document.body,'dialog');dlg.id='guideCenter';dlg.setAttribute('aria-label','Академия StudMatch');
    const top=node(dlg,'header');const home=button(top,'Академия',()=>data&&main());button(top,'Справочник',help);
    button(top,'×',()=>dlg.close()).setAttribute('aria-label','Закрыть');
+   dlg.onkeydown=e=>e.stopPropagation();
    body=node(dlg,'section');dlg.onclose=()=>dlg.remove();dlg.showModal();page('Загружаем уроки…');
    try{const res=await request();if(res&&dlg===dialog&&dlg.open){data=res;main();}}
    catch{if(dlg===dialog){page('Не удалось загрузить прогресс');button(body,'Повторить',open);home.onclick=open;}}
@@ -149,14 +156,19 @@ window.createAcademyCenter=({user,api,learn,balance,toast})=>{
    timer=setTimeout(async()=>{
      try{
        const result=data||await request();
-       if(!live()||id!==hintId||!result||result.seen.includes(key)||document.querySelector('dialog[open],#onboardingScreen.active,#spendConfirmModal.active,#maintenanceModal.active')||document.hidden)return;
+       if(!live()||id!==hintId||!result||result.seen.includes(key)||document.querySelector('dialog[open],#onboardingScreen.active,#spendConfirmModal.active,#maintenanceModal.active,.modal-overlay.active,.bottom-sheet-overlay.active')||document.hidden)return;
        const box=node(document.body,'aside');box.id='academyHint';box.setAttribute('aria-live','polite');
        node(box,'strong',notes[key][0]);node(box,'span',notes[key][1]);
        const dismiss=button(box,'Понятно',async()=>{
          dismiss.disabled=true;
          try{await request({hint:key});box.remove();}catch{dismiss.disabled=false;toast('Не удалось сохранить отметку');}
        });
-       setTimeout(()=>box.remove(),9500);
+       const expire=()=>{
+         if(!box.isConnected)return;
+         if(box.matches(':focus-within,:hover'))timer=setTimeout(expire,9500);
+         else box.remove();
+       };
+       timer=setTimeout(expire,9500);
      }catch{/* hints never block navigation */}
    },450);
  }

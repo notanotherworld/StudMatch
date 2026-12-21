@@ -155,6 +155,22 @@
       const delta = state.awarded > 0 ? ` (+${state.awarded})` : '';
       add(body, 'div', 'ai-total', `Зачёты за уроки: ${state.earned}${delta}`);
     }
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-modal', 'true');
+    panel.onkeydown = event => {
+      event.stopPropagation();
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        if (!event.repeat) submit('skip');
+      }
+      if (event.key !== 'Tab') return;
+      const controls = panel.querySelectorAll('button:enabled');
+      const first = controls[0], last = controls[controls.length - 1];
+      if (event.target === (event.shiftKey ? first : last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+    };
     root.replaceChildren(panel);
     root.scrollTop = 0;
     panel.querySelector('h2').focus({ preventScroll: true });

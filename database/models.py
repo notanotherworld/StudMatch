@@ -1009,6 +1009,20 @@ class ShopItem(Base):
 # ─────────────────────────────────────────────────────────────
 # Внутренняя экономика: История транзакций («Зачёты» 🎓)
 # ─────────────────────────────────────────────────────────────
+class AcademyEvent(Base):
+    __tablename__ = 'academy_events'
+    __table_args__ = (UniqueConstraint('user_id', 'event_key', name='uq_academy_event'),
+                      Index('ix_academy_kind_time', 'kind', 'created_at'),
+                      Index('ix_academy_user_time', 'user_id', 'created_at'))
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('users.id', ondelete='CASCADE'))
+    event_key: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    step: Mapped[str] = mapped_column(String(32), default='')
+    channel: Mapped[str] = mapped_column(String(12), default='mini')
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class AcademyGuide(Base):
     __tablename__ = 'academy_guide'
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('users.id', ondelete='CASCADE'), primary_key=True, autoincrement=False)

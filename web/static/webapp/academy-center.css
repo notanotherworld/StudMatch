@@ -7,8 +7,11 @@
 #guideCenter section{padding:18px;overflow:auto;overscroll-behavior:contain;min-height:0;line-height:1.45;display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
 #guideCenter h2,#guideCenter h3,#guideCenter p{color:inherit;margin:0}#guideCenter h2{font-size:23px}#guideCenter h3{font-size:17px;margin-top:8px}#guideCenter p{font-size:15px}
 #guideCenter button,#guideCenter input,#academyHint button{box-sizing:border-box;font:inherit;color:inherit;border:0;border-radius:14px;min-height:44px;padding:10px 12px;background:var(--wash);cursor:pointer;line-height:1.35}
-#guideCenter button:focus-visible,#academyCard:focus-visible,#guideCenter summary:focus-visible{outline:3px solid #a68aff;outline-offset:1px}
+#guideCenter :is(button,input,summary,h2):focus-visible,#academyCard:focus-visible,#academyHint button:focus {
+  outline:3px solid var(--text-main);outline-offset:1px;
+}
 #guideCenter header button{font-size:14px;font-weight:600;background:none;padding:6px;flex:1}#guideCenter header button:last-child{flex:0 0 44px;font-size:23px}
 #guideCenter .ac-row{text-align:left}#guideCenter .ac-primary,#academyHint button{background:var(--ac);color:white;font-weight:600}#guideCenter .ac-score{background:linear-gradient(118deg,#5236ab,#99347b);padding:16px;border-radius:16px;color:white;font-weight:700}
 #guideCenter .ac-done{background:#13b98924}#guideCenter button:disabled{opacity:.65}#guideCenter summary{cursor:pointer;padding:12px 0;font-weight:600}#guideCenter details{border-bottom:1px solid var(--border-light);padding-bottom:6px}#guideCenter input{width:100%;cursor:text}#guideCenter input::placeholder{color:inherit;opacity:.8}
-#academyHint{position:fixed;z-index:200001;top:calc(env(safe-area-inset-top,0px) + 10px);left:50%;transform:translateX(-50%);width:min(94vw,440px);padding:12px;border-radius:18px;box-shadow:0 8px 32px #17003733;display:grid;gap:4px 10px;grid-template-columns:1fr auto;align-items:center;font-size:13px;pointer-events:none}#academyHint button{grid-area:1/2/3/3;pointer-events:auto}#academyHint span{grid-column:1;line-height:1.35}
+#academyHint{position:fixed;z-index:200001;top:calc(max(env(safe-area-inset-top,0px),var(--safe-top,0px)) + 10px);left:50%;transform:translateX(-50%);width:min(94vw,440px);padding:12px;border-radius:18px;box-shadow:0 8px 32px #17003733;display:grid;gap:4px 10px;grid-template-columns:1fr auto;align-items:center;font-size:13px;pointer-events:none}#academyHint button{grid-area:1/2/3/3;pointer-events:auto}#academyHint span{grid-column:1;line-height:1.35}
+body:has(dialog[open],#onboardingScreen.active,#spendConfirmModal.active,#maintenanceModal.active,.modal-overlay.active,.bottom-sheet-overlay.active) #academyHint { display:none; }

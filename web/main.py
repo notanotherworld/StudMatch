@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 from urllib.parse import urlparse
 
 from web.routers import landing, webapp, vacancies_api
+from web.routers.admin import academy as admin_academy
 from web.routers.admin import (
     auth as admin_auth, dashboard, users, documents, ratings,
     payments as admin_payments, tariffs as admin_tariffs, employers, vacancies as admin_vacancies, universities,
@@ -303,6 +304,7 @@ app.include_router(vacancies_api.router, tags=["Vacancies API"])
 
 app.include_router(admin_auth.router, prefix="/admin", tags=["Admin Auth"])
 app.include_router(dashboard.router, prefix="/admin", tags=["Dashboard"])
+app.include_router(admin_academy.router, prefix="/admin", tags=["Academy"])
 app.include_router(fake_users.router, prefix="/admin", tags=["Fake Users"])
 app.include_router(users.router, prefix="/admin", tags=["Users"])
 app.include_router(documents.router, prefix="/admin", tags=["Documents"])

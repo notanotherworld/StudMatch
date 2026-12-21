@@ -74,6 +74,8 @@ async def start_career_profile_creation(event, state: FSMContext, user: User, db
     if not user.profile or not user.profile.name:
         await state.update_data(career_after=True)
         await start_profile_creation(message, state)
+        from bot.handlers.academy import visit
+        await visit(db, user, 'signup_start')
         return
 
     await state.set_state(CareerProfileState.waiting_career_skills)
@@ -673,6 +675,8 @@ async def _save_media_and_complete(
 
 async def _show_new_profile_menu(message, user, db, notice):
     from bot.handlers.start import show_sections, _is_user_hr
+    from bot.handlers.academy import visit
+    await visit(db, user, 'signup_complete')
     verify_tip = ""
     from bot.config import settings
     if not user.email_verified and getattr(settings, "EMAIL_VERIFICATION_ENABLED", False):
@@ -1128,6 +1132,8 @@ async def start_project_profile_creation(callback: CallbackQuery, state: FSMCont
     if not user.profile or not user.profile.name:
         await state.update_data(project_after=True)
         await start_profile_creation(callback.message, state)
+        from bot.handlers.academy import visit
+        await visit(db, user, 'signup_start')
         return
 
     await state.set_state(ProjectProfileState.waiting_project_role)

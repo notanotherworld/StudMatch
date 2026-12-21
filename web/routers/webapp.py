@@ -2606,6 +2606,8 @@ async def webapp_signup(
                 owner.referral_rewarded = True
                 await add_superlikes(db, owner.referrer_id, 3, auto_commit=False)
                 await reward_referral(db, owner.referrer_id, uid, auto_commit=False)
+            from services.academy_core import milestones, RELEASE
+            await milestones(db, uid, 'mini', ('signup_complete',''), ('new', RELEASE))
             await db.commit()
         except Exception:
             await db.rollback()

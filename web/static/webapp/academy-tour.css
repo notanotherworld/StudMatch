@@ -40,7 +40,7 @@ html.app-amoled[data-theme=dark] .academy-tour .tour-panel { background: #000; }
   color: inherit; font: inherit; font-weight: 650; touch-action: manipulation;
 }
 .academy-tour button:last-child { background: #5d38cf; color: white; }
-.academy-tour button:focus-visible { outline: 2px solid var(--text-main, #18181b); outline-offset: 3px; }
+.academy-tour .tour-panel:focus, .academy-tour button:focus-visible { outline: 2px solid var(--text-main, #18181b); outline-offset: 3px; }
 @media (max-height: 500px) {
   .academy-tour .tour-panel { max-width: 580px; padding: 12px; }
   .academy-tour progress { margin: 4px 0; }

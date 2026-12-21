@@ -19,7 +19,10 @@ from database.crud import set_user_consent, get_user, add_superlikes
 from database.models import User
 from web.utils.legal import get_legal_urls
 
+from bot.handlers import academy
+
 router = Router()
+router.include_router(academy.router)
 
 _LEGAL_URLS = get_legal_urls()
 
@@ -128,6 +131,9 @@ from aiogram.filters import CommandObject, CommandStart
 
 @router.message(CommandStart())
 async def cmd_start(message: Message, command: CommandObject, state: FSMContext, user: User, db: AsyncSession):
+    await academy.visit(db, user, 'launch')
+    if command.args == "guide" and user.consent_given:
+        return await academy.open_guide(message, user, db)
     if (not command.args or command.args == "signup") and await _resume_signup(message, state, user, db):
         return
     await state.clear()
@@ -174,6 +180,7 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext,
                 )
                 from bot.handlers.profile import start_profile_creation
                 await start_profile_creation(message, state)
+                await academy.visit(db, user, 'signup_start')
                 return
 
             from bot.handlers.rating import send_achievement_start
@@ -226,6 +233,7 @@ async def consent_accepted(callback: CallbackQuery, state: FSMContext, user: Use
     else:
         claimed_referrer_id = None
     await db.commit()
+    await academy.visit(db, user, 'launch')
     if claimed_referrer_id:
         try:
             await callback.bot.send_message(
@@ -322,6 +330,7 @@ async def _after_consent(message: Message, state: FSMContext, user: User, db: As
             return
         from bot.handlers.profile import start_profile_creation
         await start_profile_creation(message, state, sender=sender)
+        await academy.visit(db, user, 'signup_start')
     else:
         name = html.escape(user.profile.name or "Студент")
         await show_sections(message, f"👋 С возвращением, <b>{name}</b>!", is_hr=is_hr)
@@ -383,6 +392,7 @@ async def cmd_menu(message: Message, user: User, state: FSMContext = None, db: A
     elif state and user.consent_given:
         from bot.handlers.profile import start_profile_creation
         await start_profile_creation(message, state, sender=message.from_user)
+        await academy.visit(db, user, 'signup_start')
     else:
         await message.answer("Чтобы создать анкету, нажми /start.")
 

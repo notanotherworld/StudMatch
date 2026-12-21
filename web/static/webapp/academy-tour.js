@@ -72,6 +72,12 @@
     };
     window.addEventListener('keydown', keyboard, true);
     dialog.showModal();
+    // On short screens focusing the last action scrolls past the explanation.
+    if (panel.scrollHeight > panel.clientHeight) {
+      panel.tabIndex = 0;
+      panel.focus({preventScroll: true});
+      panel.scrollTop = 0;
+    }
     function position() {
       const bounds = dialog.getBoundingClientRect();
       const r = anchor?.getBoundingClientRect();

@@ -124,7 +124,7 @@
       const savedId = localStorage.getItem("studmatch_tg_user_id");
       if (activeId && savedId && String(activeId) !== String(savedId)) {
         console.log("[StudMatch] Active user mismatch detected on visibility change. Switching user...");
-        guide?.reset();
+        news?.reset(); guide?.reset();
         academy?.reset();
         if (document.getElementById("signupDialog")?.open) closeSignup();
         authenticateUser();
@@ -726,7 +726,7 @@
 
   let sessionEnded = false;
   function endMiniSession() {
-    guide?.reset();
+    news?.reset(); guide?.reset();
     academy?.reset();
     sessionEnded = true;
     resetAllClientState();
@@ -9097,6 +9097,7 @@
             </div>
 
             <button id="btnVisibility" type="button">${uiIcon('lock').outerHTML} Видимость и пауза <span>›</span></button>
+            <button type="button" id="academyNewsLink" hidden>Что нового в StudMatch? →</button>
             <button type="button" id="academyCard" hidden>Академия · Первые шаги →</button>
             <!-- Stats Bar -->
             <div class="profile-stats-row">
@@ -9804,7 +9805,7 @@
       document.getElementById("btnOpenSearchFilters")?.addEventListener("click", openFiltersModal);
       document.getElementById("btnVisibility")?.addEventListener("click", () => showVisibility());
       document.getElementById("btnOpenPrivacySettings")?.addEventListener("click", openPrivacyModal);
-      guide?.mount();
+      guide?.mount();news?.paint();
       document.getElementById("btnOpenOnboarding")?.addEventListener("click", () => guide ? guide.open() : openOnboarding(true));
 
       // Notification toggle
@@ -10543,6 +10544,7 @@
     signupUniversity.load(u);
     showSignupPhoto(signup.savedPhoto);
     signupDialog.showModal();
+    void news?.track('signup_start');
     signupPage(false);
     if (tg?.BackButton) {
       tg.BackButton.show();
@@ -10660,6 +10662,7 @@
 
   const academy = window.academyFlow && window.academyIntro && window.academyTour ? window.academyFlow({
     root:onboardingScreen, user:()=>state.currentUser, api:apiFetch, signup:openSignup,
+    welcome:()=>news?.track('welcome'),
     explore:()=>switchTab('explore'), toast:showAppToast,
     balance:value=>{state.currentUser.credits_balance=value;updateHeaderUser();},
     goal:mode=>{
@@ -10670,7 +10673,8 @@
       /(?:[?&#]|^)(?:chat|startapp|tgWebAppStartParam)=/.test(location.search+location.hash)
   }) : null;
 
-  const guide=window.createAcademyCenter?.({user:()=>state.currentUser,api:apiFetch,
+  const news=window.createAcademyNews?.({user:()=>state.currentUser,api:apiFetch});
+  const guide=window.createAcademyCenter?.({user:()=>state.currentUser,api:apiFetch,onNews:news?.open,
     learn:()=>openOnboarding(true),toast:showAppToast,
     balance:amount=>{state.currentUser.credits_balance=amount;updateHeaderUser();}});
   document.addEventListener('click',event=>{
@@ -10685,6 +10689,7 @@
     if(key)guide?.hint(key);
   });
   function openOnboarding(force = false) {
+    if(!force)void news?.track('launch');
     if (academy) return academy.open(force);
     if (!onboardingScreen) return;
     if (!force && localStorage.getItem("studmatch_onboarded") === "1") {

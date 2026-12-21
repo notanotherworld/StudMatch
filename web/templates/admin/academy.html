@@ -1,0 +1,51 @@
+{% extends 'admin/base.html' %}
+{% block title %}Академия · Аналитика StudMatch{% endblock %}
+{% block extra_head %}
+<style>
+.aa-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,315px),1fr));gap:16px;margin-block:18px}
+.aa-grid section,.aa-filter{border:1px solid #87829b55;border-radius:18px;background:#867aff09;padding:18px;min-width:0}
+.aa-grid h2{font-size:18px;margin:0 0 16px}.aa-grid p,.aa-info{font-size:14px;line-height:1.55;margin:10px 0}
+.aa-filter,.aa-item{display:flex;align-items:end;flex-wrap:wrap;gap:12px}.aa-filter input,.aa-filter button{min-height:44px;font:inherit;border:1px solid #9384cb88;padding:8px 12px;border-radius:10px;color:inherit;background:transparent}.aa-filter button{background:#5a3bc5;color:white;cursor:pointer}.aa-filter label{display:grid;gap:5px}
+.aa-item{justify-content:space-between;font-size:14px;margin-top:12px}.aa-item b{font-variant-numeric:tabular-nums}.aa-grid progress{width:100%;height:8px;accent-color:#8863e9}.aa-grid strong{font-size:25px}
+</style>
+{% endblock %}
+{% macro metric(label,n,den) %}
+<div class="aa-item"><span>{{ label }}</span><b>{{ n }} / {{ den }} · {% if den %}{{ (100*n/den)|round(1) }}%{% else %}—{% endif %}</b></div>
+{% if den %}<progress aria-label="{{ label }}" value="{{ n }}" max="{{ den }}"></progress>{% endif %}
+{% endmacro %}
+{% block content %}
+<h1>Академия StudMatch</h1>
+<p class="aa-info">Период первого зарегистрированного запуска в боте или Mini App, UTC. Учитываются последующие действия до текущего момента. Историю до начала сбора не восстанавливаем.</p>
+<form class="aa-filter" method="get">
+  <label>С даты <input type="date" name="start" required value="{{ start }}" max="{{ today }}"></label>
+  <label>По дату <input type="date" name="end" required value="{{ end }}" max="{{ today }}"></label>
+  <button type="submit">Показать</button><a href="/admin/academy">Сбросить</a>
+</form>
+{% set n=report.total %}
+{% if not n %}<p class="aa-info">Нет запусков за выбранный период.</p>{% else %}
+<div class="aa-grid">
+  <section><h2>Воронка регистрации</h2><strong>{{ n }}</strong> пользователей
+    {% for k,label in stages.items() %}{{ metric(label,report.counts[k],n) }}{% endfor %}
+    <p>Доля от всех пользователей периода. Можно сразу перейти к анкете или вернуться к урокам позже.</p>
+  </section>
+  <section><h2>Цели и награды</h2>
+    {% for k,label in goal_labels.items() %}{{ metric(label,report.goals[k],n) }}{% endfor %}
+    <p>Можно выбрать несколько целей.</p>
+    {{ metric('Получили зачёты',report.rewarded,n) }}{{ metric('Получили Premium',report.premium,n) }}
+    <p>Начислено зачётов: <b>{{ report.paid * 5 }}</b>. Награды показаны за всё время для выбранной группы.</p>
+    <p>Среднее время от запуска до завершения с перерывами: {% if report.seconds is not none %}<b>{{ report.seconds }} с</b>{% else %}пока нет завершений{% endif %}.</p>
+  </section>
+  <section><h2>Зачтённые уроки</h2>
+    {% for name in ['Цели','Анкета','Свайпы','Мэтчи','Фильтры','Проекты','Карьера','Магазин','Активность','Безопасность'] %}{{ metric(loop.index|string ~ '. ' ~ name,report.lessons[loop.index],n) }}{% endfor %}
+  </section>
+  <section><h2>Действия после запуска</h2>
+    {% for k,label in outcome_labels.items() %}{{ metric(label,report.outcomes[k],n) }}{% endfor %}
+    <p>Учитываются сохранившиеся записи, а не количество нажатий. Учебные свайпы не входят в реальные.</p>
+  </section>
+  <section><h2>Возвращаемость</h2>
+    {% for day,pair in report.retention.items() %}{{ metric('D' ~ day,pair[0],pair[1]) }}{% endfor %}
+    <p>Отмеченная активность именно в указанный день. В расчёт входят только полностью прошедшие дни UTC. Прочерк — недостаточно наблюдений.</p>
+  </section>
+</div>
+{% endif %}
+{% endblock %}

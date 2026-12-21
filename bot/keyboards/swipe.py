@@ -109,6 +109,7 @@ def swipe_card_keyboard(profile_user_id: int, superlikes_count: int = 0) -> Inli
     builder.button(text="🔄 Шпора", callback_data="swipe:rewind")
     builder.button(text="🚨 Пожаловаться", callback_data=f"report:{profile_user_id}")
     builder.adjust(2, 2, 2)
+    builder.button(text="💡 Как это работает?", callback_data="acad:tip:dating")
     return builder.as_markup()
 
 
@@ -130,6 +131,7 @@ def incoming_like_keyboard(
         builder.adjust(2, 1, 1)
     else:
         builder.adjust(2, 1)
+    builder.button(text="💡 Как это работает?", callback_data="acad:tip:likes")
     return builder.as_markup()
 
 
@@ -149,6 +151,7 @@ def match_keyboard(tg_username: str = "", match_id: Optional[Any] = None) -> Inl
 
     builder.button(text="🔥 Искать дальше", callback_data="top:swipe_next")
     builder.adjust(1)
+    builder.button(text="💡 Как это работает?", callback_data="acad:tip:matches")
     return builder.as_markup()
 
 
@@ -299,6 +302,7 @@ def career_swipe_card_keyboard(
         builder.adjust(1, 2, 2, 2)
     else:
         builder.adjust(2, 2, 2)
+    builder.button(text="💡 Как это работает?", callback_data="acad:tip:career")
     return builder.as_markup()
 
 
@@ -370,6 +374,7 @@ def my_profile_keyboard(user: User, current_view: str = "current") -> InlineKeyb
     # 9. Пригласить друзей
     builder.button(text="🪢 Пригласить друзей (+3 ⭐️)", callback_data="settings:ref_link")
 
+    builder.button(text="🎓 Академия", callback_data="acad:home")
     adj = [3]
     if is_projects:
         adj.append(3)
@@ -470,6 +475,7 @@ def privacy_settings_keyboard(privacy: Any = None) -> InlineKeyboardMarkup:
 
     builder.button(text="🔙 Назад в настройки", callback_data="settings:back_to_settings")
     builder.adjust(1)
+    builder.button(text="💡 Как это работает?", callback_data="acad:tip:privacy")
     return builder.as_markup()
 
 
@@ -525,6 +531,7 @@ def search_filters_keyboard(*, age: str, university: str, years: str, major: str
     builder.button(text="🔄 Сбросить все фильтры", callback_data="filter:reset")
     builder.button(text="🔙 Назад в настройки", callback_data="settings:back_to_settings")
     builder.adjust(1)
+    builder.button(text="💡 Как это работает?", callback_data="acad:tip:filters")
     return builder.as_markup()
 
 
@@ -604,6 +611,7 @@ def feature_keyboard() -> InlineKeyboardMarkup:
     builder.button(text="🎁 Награды", callback_data="quests:onboarding")
     builder.button(text="🏷 Интересы", callback_data="settings:edit_interests")
     builder.button(text="🔐 Приватность", callback_data="settings:privacy")
+    builder.button(text="🎓 Академия", callback_data="acad:home")
     builder.adjust(1, 2)
     return builder.as_markup()
 
@@ -656,6 +664,7 @@ def project_swipe_card_keyboard(project_id) -> InlineKeyboardMarkup:
     builder.button(text="Подборки", callback_data="plist:menu")
     builder.button(text="Пожаловаться на проект", callback_data=f"preport:ask:{p_id_str}")
     builder.adjust(2, 2, 2, 1)
+    builder.button(text="💡 Как это работает?", callback_data="acad:tip:projects")
     return builder.as_markup()
 
 
@@ -735,6 +744,7 @@ def vacancy_swipe_keyboard(vacancy_id: Any) -> InlineKeyboardMarkup:
         web_app=WebAppInfo(url=f"{settings.webapp_url}?startapp=vacancy_{v_str}"),
     )
     builder.adjust(2, 2, 2)
+    builder.button(text="💡 Как это работает?", callback_data="acad:tip:vacancies")
     return builder.as_markup()
 
 

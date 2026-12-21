@@ -309,3 +309,5 @@ async def process_code(message: Message, state: FSMContext, user: User, db: Asyn
         )
         from bot.handlers.profile import start_profile_creation
         await start_profile_creation(message, state)
+        from bot.handlers.academy import visit
+        await visit(db, user, 'signup_start')
