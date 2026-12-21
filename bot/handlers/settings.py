@@ -26,7 +26,7 @@ from database.crud import (
     set_user_mode, get_or_create_user_privacy, update_user_privacy,
     toggle_photo_privacy, is_user_online_visible_to, get_user_online_status_text_for,
 )
-from database.campuses import clean_major, encode_years, selected_years, validate_university
+from database.campuses import age_bounds, clean_major, encode_years, selected_years, validate_university
 from database.models import User, ModeEnum, Profile, InterestTag, Swipe, UserPrivacy, University
 from bot.utils.dynamic_settings import get_dynamic_pricing
 
@@ -592,7 +592,8 @@ async def _render_search_filters(message: Message, user: User, db: AsyncSession,
     if not p:
         await message.answer("Сначала заполни анкету через /start.")
         return
-    age = f"{p.filter_min_age or 17}–{p.filter_max_age or 30} лет"
+    low, high = age_bounds(p)
+    age = f"{low}–{high} лет"
     years = ", ".join(map(str, selected_years(p))) or "Любые"
     major = p.filter_major if p.filter_major and p.filter_major != "all" else "Любое"
     university = "Любой"
@@ -652,8 +653,8 @@ async def filter_set_age_callback(callback: CallbackQuery, user: User, state: FS
         return
 
     parts = val.split(":")
-    if len(parts) != 2 or not all(n.isdecimal() for n in parts) or not 16 <= int(parts[0]) <= int(parts[1]) <= 60:
-        await callback.answer("Выбери диапазон от 16 до 60 лет.", show_alert=True)
+    if len(parts) != 2 or not all(n.isdecimal() for n in parts) or not 18 <= int(parts[0]) <= int(parts[1]) <= 60:
+        await callback.answer("Выбери диапазон от 18 до 60 лет.", show_alert=True)
         return
     await callback.answer()
     await _save_filters(callback.message, user, state, db, filter_min_age=int(parts[0]), filter_max_age=int(parts[1]))
@@ -672,11 +673,8 @@ async def process_custom_age_range(message: Message, state: FSMContext, user: Us
         return
 
     min_a, max_a = int(match.group(1)), int(match.group(2))
-    if min_a > max_a:
-        min_a, max_a = max_a, min_a
-
-    if min_a < 16 or max_a > 60:
-        await message.answer("⚠️ Возраст должен быть в пределах от 16 до 60 лет. Попробуй ещё раз:")
+    if not 18 <= min_a <= max_a <= 60:
+        await message.answer("⚠️ Укажи возраст от 18 до 60 лет, сначала меньший, затем больший:")
         return
 
     await _save_filters(message, user, state, db, edit=False, filter_min_age=min_a, filter_max_age=max_a)
@@ -768,9 +766,9 @@ async def filter_clear_major(callback: CallbackQuery, user: User, state: FSMCont
 @router.callback_query(F.data == "filter:reset", StateFilter(None, FilterState))
 async def filter_reset_callback(callback: CallbackQuery, user: User, state: FSMContext, db: AsyncSession):
     await callback.answer("Фильтры сброшены")
-    await _save_filters(callback.message, user, state, db, filter_min_age=17, filter_max_age=30,
+    await _save_filters(callback.message, user, state, db, filter_min_age=18, filter_max_age=60,
                         filter_min_year=1, filter_max_year=6, filter_years=None,
-                        filter_university_id=None, filter_major=None)
+                        filter_university_id=None, filter_major=None, target_gender="all")
 
 
 async def send_buy_menu(target: Message | CallbackQuery, user: User):

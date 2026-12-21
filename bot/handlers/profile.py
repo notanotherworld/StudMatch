@@ -1522,7 +1522,7 @@ async def _render_my_projects(message: Message, user: User, db: AsyncSession):
     builder.button(text="Организации", callback_data="org:home")
     builder.button(text="Репутация и достижения", callback_data="pr:home")
     builder.button(text="Подборки проектов", callback_data="plist:menu")
-    builder.button(text="Уведомления проектов", callback_data="pa:home")
+    builder.button(text="Уведомления проектов", callback_data="palert:home")
     builder.button(text="Поиск участников · Видимость и предложения", callback_data="sc:home")
     builder.button(text="Мои команды", callback_data="tm:list")
     builder.button(text="➕ Создать ещё проект", callback_data="projects:create")

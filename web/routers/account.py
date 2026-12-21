@@ -53,12 +53,18 @@ def routes(authenticate, session):
 
     @router.post('/deactivate')
     async def deactivate(user=Depends(owner), db=Depends(session)):
+        from database.alert_center import discard_pending
         user.deactivated = True
+        await discard_pending(db, user.id)
         await db.commit()
         return await snapshot(db, user)
 
     @router.post('/reactivate')
     async def reactivate(user=Depends(owner), db=Depends(session)):
+        if user.deactivated:
+            # Accounts paused before queue cleanup was introduced.
+            from database.alert_center import discard_pending
+            await discard_pending(db, user.id)
         user.deactivated = False
         await db.commit()
         return await snapshot(db, user)

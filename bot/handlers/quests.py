@@ -1,7 +1,6 @@
 """
 Обработчик ежедневных стриков («Стипендия»), заданий и онбординг-ачивок.
 """
-from datetime import datetime, timezone
 import logging
 from aiogram import Router, F
 from aiogram.filters import Command
@@ -24,10 +23,8 @@ from database.crud import (
     claim_daily_streak,
     get_or_create_daily_quests,
     claim_daily_quest,
-    STREAK_REWARDS_MAP,
+    STREAK_REWARDS_MAP, stipend_day,
     DEFAULT_DAILY_QUESTS_CONFIG,
-    MSK_TZ,
-    _to_utc_aware,
 )
 from database.models import User, Profile
 
@@ -81,20 +78,8 @@ async def cb_quests_main(callback: CallbackQuery, user: User, db: AsyncSession):
 async def _render_quests_main(user: User, db: AsyncSession):
     u = await get_user(db, user.id) or user
     bal = u.credits_balance or 0
-    streak = u.streak_days or 0
-
-    now_msk = datetime.now(timezone.utc).astimezone(MSK_TZ)
-    today = now_msk.date()
-
-    can_claim_streak = True
-    last_streak_utc = _to_utc_aware(u.last_streak_date)
-    if last_streak_utc and last_streak_utc.astimezone(MSK_TZ).date() == today:
-        can_claim_streak = False
-
-    # Расчет награды за сегодня
-    next_streak = streak + 1 if can_claim_streak else streak
-    cycle_day = ((next_streak - 1) % 7) + 1 if next_streak > 0 else 1
-    today_reward = STREAK_REWARDS_MAP.get(cycle_day, 10)
+    day = stipend_day(u)
+    streak, can_claim_streak, today_reward = day.streak, day.can_claim, day.reward
 
     # Получаем дейлики
     quests = await get_or_create_daily_quests(db, u.id)

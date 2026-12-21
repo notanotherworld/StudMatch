@@ -217,19 +217,37 @@ async def test_people_filters_are_exact_and_independent_of_verified_campus(chat)
         assert await get_next_profile(db, 202, exclude_ids=[301, 302]) is None
 
 
+async def test_age_filter_rejects_bad_input(chat):
+    send, sessions = chat
+    await send(click="filter_set_age:18:24")
+    await send(click="filter_set_age:17:20")
+    await send(click="filter_set_age:custom")
+    for value in ("26-20", "17-24", "18-61"):
+        await send(text=value)
+        async with sessions() as db:
+            profile = (await get_user(db, 202)).profile
+            assert (profile.filter_min_age, profile.filter_max_age) == (18, 24)
+    await send(text="59–60")
+    async with sessions() as db:
+        profile = (await get_user(db, 202)).profile
+        assert (profile.filter_min_age, profile.filter_max_age) == (59, 60)
+
+
 async def test_reset_filters_clears_exact_and_legacy_values(chat):
     send, sessions = chat
     async with sessions() as db:
         p = (await get_user(db, 202)).profile
         p.filter_university_id, p.filter_major, p.filter_years = 21, "Физика", "2,4"
         p.filter_min_year, p.filter_max_year = 3, 5
+        p.target_gender = "male"
         p.filter_min_age, p.filter_max_age = 20, 24
         await db.commit()
     await send(click="filter:reset")
     async with sessions() as db:
         p = (await get_user(db, 202)).profile
         assert p.filter_university_id is None and p.filter_major is None and p.filter_years is None
-        assert (p.filter_min_year, p.filter_max_year, p.filter_min_age, p.filter_max_age) == (1, 6, 17, 30)
+        assert (p.filter_min_year, p.filter_max_year, p.filter_min_age, p.filter_max_age) == (1, 6, 18, 60)
+        assert p.target_gender == "all"
 
 
 async def test_filter_back_abandons_drafts_and_any_clears_each_value(chat):

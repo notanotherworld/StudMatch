@@ -194,7 +194,7 @@ async def test_04_daily_quests_lifecycle():
         assert reward == 6
 
         bal = await get_user_credits_balance(db, user.id)
-        assert bal == 6
+        assert bal == 6 + 4  # quest + daily stipend
 
         # Повторный клейм невозможен
         ok_again, _, _ = await claim_daily_quest(db, user.id, "swipes_15")
@@ -248,6 +248,9 @@ async def test_06_rewind_swipe():
     async with AsyncSessionLocal() as db:
         user = await get_or_create_user(db, user_id=50505, tg_username="test_rewinder")
         target = await get_or_create_user(db, user_id=50506, tg_username="target_user")
+        from database.models import Profile
+        db.add(Profile(user_id=target.id, name='Test', is_visible=True, is_complete=True, avatar_file_id='photo'))
+        await db.commit()
 
         # Свайпаем пользователя со скипом
         await create_swipe(db, from_id=user.id, to_id=target.id, action=SwipeAction.skip)
@@ -784,7 +787,7 @@ async def test_13_premium_x3_quest_rewards():
         )
         assert claim_resp["status"] == "success"
         assert claim_resp["reward_credits"] == 18
-        assert claim_resp["new_balance"] == 18
+        assert claim_resp["new_balance"] == 18 + 4
 
         # 5. Проверяем постоянные задания (ачивки): должны быть x3
         user.profile = Profile(user_id=user.id, name="Тестер", goal="Тест профиля для ачивки", is_complete=True)
@@ -803,7 +806,7 @@ async def test_13_premium_x3_quest_rewards():
         )
         assert claim_perm_resp["status"] == "success"
         assert claim_perm_resp["reward_credits"] == 60
-        assert claim_perm_resp["new_balance"] == 78  # 18 + 60
+        assert claim_perm_resp["new_balance"] == 18 + 4 + 60
 
         # 6. Проверяем overview API
         ov = await webapp_economy_overview(student=user, db=db)

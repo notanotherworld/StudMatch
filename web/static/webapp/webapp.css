@@ -17376,7 +17376,7 @@ body:has(#pillDating.active) :is(#cardDeck .action-btn, #deckEmpty button):focus
 #careerVacanciesView .vacancy-quota-pill.exhausted {color:#991b1b;background:#fee2e2 !important}
 #careerVacanciesView .vacancy-filter-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
 #careerVacanciesView :is(.vacancy-filter-grid select,.vac-paid-checkbox,.vacancy-filter-actions button) {min-width:0;min-height:44px;font-size:14px}
-#careerVacanciesView .vacancy-filter-grid select {width:100%;background:var(--job-soft);color:var(--job-ink);border-color:var(--job-line)}
+#careerVacanciesView .vacancy-filter-grid select {width:100%;background-color:var(--job-soft);color:var(--job-ink);border-color:var(--job-line)}
 #careerVacanciesView .vac-paid-checkbox {color:var(--job-ink);grid-column:1/-1}
 #careerVacanciesView .vacancy-filter-grid select:nth-child(3) {grid-column:1/-1}
 #careerVacanciesView :is(.vacancy-deck-container,.vacancy-card-stack) {min-height:400px}

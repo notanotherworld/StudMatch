@@ -142,6 +142,7 @@ async def main() -> None:
     dp.include_router(rating.router)
     dp.include_router(payments.router)
     dp.include_router(reports_handler.router)
+    dp.include_router(browse.obsolete_router)  # Keep last: unmatched callbacks only.
 
     from aiogram.types import ErrorEvent
     from aiogram.exceptions import TelegramNetworkError, TelegramForbiddenError, TelegramBadRequest

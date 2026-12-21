@@ -46,6 +46,9 @@ async def _new(db, p, uid, role, message, now, status='pending', match_id=None, 
 
 
 async def _lock(db, pid):
+    if db.bind.dialect.name == 'sqlite':
+        # Acquire a writer lock before checking history; SQLite ignores FOR UPDATE.
+        await db.execute(update(Project).where(False).values(id=Project.id))
     p = await db.scalar(select(Project).where(Project.id == pid).with_for_update().execution_options(populate_existing=True))
     if not p:
         raise ApplicationError('Проект не найден')
@@ -122,6 +125,7 @@ async def submit(db, user_id, project_id, *, role=None, message=None, share_care
                          .values(rating_score=func.coalesce(Profile.rating_score, 0) + 1))
     now = datetime.now(timezone.utc)
     s = await _swipe(db, p.id, user_id, p.user_id)
+    new_swipe = s is None
     if not s:
         s = Swipe(from_user_id=user_id, to_user_id=p.user_id, to_project_id=p.id, mode=ModeEnum.projects)
         db.add(s)
@@ -131,6 +135,10 @@ async def submit(db, user_id, project_id, *, role=None, message=None, share_care
     from .project_notices import application
     await application(db, a, p, user_id)
     result = _data(a, p, True)
+    result['new_swipe'] = new_swipe
+    if new_swipe:
+        from .crud import record_new_swipe_progress
+        await record_new_swipe_progress(db, user_id, s.action)
     await db.commit()
     return result
 

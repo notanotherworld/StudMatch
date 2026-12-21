@@ -72,6 +72,15 @@ async def configure(db, uid, **patch):
         raise ValueError("Проверьте время")
     if not opts["favorites"]:
         opts.pop("ids", None)
+    if any(opts.get(k) != pref.options.get(k, DEFAULT.get(k))
+           for k in ("recommend", "weekly", "favorites", "ids", "mode")):
+        pref.checked = None
+        for item in await db.scalars(select(N).where(N.user_id == uid, N.handled.is_(False))):
+            option = item.payload.get("option")
+            if option and (not opts.get(option) or (
+                option == "favorites" and str(item.project_id) not in opts.get("ids", [])
+            )):
+                item.handled = True
     pref.options = opts
     pref.next_due = None
     if opts["mode"] == "off":
@@ -80,9 +89,24 @@ async def configure(db, uid, **patch):
     return opts
 
 
+def recipient():
+    return User.is_active.is_(True) & User.deactivated.is_(False) & User.is_fake.is_not(True)
+
+
+async def eligible(db, uid):
+    return await db.scalar(select(User.id).where(User.id == uid, recipient()).with_for_update(read=True))
+
+
 async def enqueue(db, uid, event, kind, pid=None, **data):
-    pref = await db.get(S, uid, populate_existing=True)
-    if pref and pref.options.get("mode") == "off":
+    if not await eligible(db, uid):
+        return
+    # Do not refresh the entire preference object: collection may have a dirty
+    # checked timestamp in a session configured with autoflush=False.
+    opts = await db.scalar(select(S.options).where(S.user_id == uid)) or {}
+    option = data.get("option")
+    if opts.get("mode") == "off" or (option and not opts.get(option)):
+        return
+    if option == "favorites" and str(pid) not in opts.get("ids", []):
         return
     await db.execute(
         insert(db)(N)
@@ -265,21 +289,23 @@ async def render(db, uid, items, opts, stamp):
 
 
 async def flush(db, uid, send=None):
+    active = await eligible(db, uid)
     pref = await locked(db, uid)
     stamp = now()
     opts = {**DEFAULT, **pref.options}
+    # Expired events must not pull a fresh digest into an earlier slot.
+    await db.execute(update(N).where(
+        N.user_id == uid, N.handled.is_(False), N.created <= stamp - timedelta(days=8)
+    ).values(handled=True).execution_options(synchronize_session="fetch"))
     created = await db.scalar(
         select(func.min(N.created)).where(N.user_id == uid, N.handled.is_(False))
     )
     if not created:
+        pref.next_due = None
         await db.commit()
         return
     target = due(opts, pref.last_sent, stamp, created)
-    if not await db.scalar(
-        select(User.id).where(
-            User.id == uid, User.is_active.is_(True), User.is_fake.is_not(True)
-        )
-    ):
+    if not active:
         target = None
     if target is None:
         await db.execute(delete(N).where(N.user_id == uid, N.handled.is_(False)))
@@ -298,15 +324,12 @@ async def flush(db, uid, send=None):
             .with_for_update()
         )
     )
+    claimed = set(await db.scalars(update(N).where(
+        N.user_id == uid, N.handled.is_(False), N.event.in_([x.event for x in rows])
+    ).values(handled=True).returning(N.event)))
     text, markup = await render(
-        db,
-        uid,
-        [x for x in rows if utc(x.created) > stamp - timedelta(days=8)],
-        opts,
-        stamp,
+        db, uid, [x for x in rows if x.event in claimed], opts, stamp
     )
-    for row in rows:
-        row.handled = True
     pref.next_due = None
     if text:
         pref.last_sent = stamp
@@ -350,11 +373,12 @@ async def team_update(db, p, action):
 
 async def collect(db, uid):
     from . import crud, scouting, founder_stats, project_lifecycle as life
-    from .project_availability import moscow_today
-    from datetime import date
 
     stamp = now()
-    today = date.fromisoformat(moscow_today())
+    if not await eligible(db, uid):
+        await db.commit()
+        return
+    today = stamp.astimezone(MSK).date()
     pref = await locked(db, uid)
     opts = {**DEFAULT, **pref.options}
     if opts["mode"] == "off" or (
@@ -447,6 +471,8 @@ async def pending(db):
     return list(
         await db.scalars(
             select(N.user_id)
+            .join(User, User.id == N.user_id)
+            .where(recipient())
             .outerjoin(S, S.user_id == N.user_id)
             .where(N.handled.is_(False), or_(S.next_due.is_(None), S.next_due <= now()))
             .group_by(N.user_id)
@@ -465,8 +491,7 @@ async def subscribers(db):
             select(S.user_id)
             .join(User, User.id == S.user_id)
             .where(
-                User.is_active.is_(True),
-                User.is_fake.is_not(True),
+                recipient(),
                 S.options["mode"].as_string() != "off",
                 or_(
                     *(

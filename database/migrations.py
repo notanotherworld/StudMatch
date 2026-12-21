@@ -81,8 +81,10 @@ MIGRATION_STATEMENTS = [
     """,
     # 021_profile_age_and_feed_filters
     "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS age INT;",
-    "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS filter_min_age INT DEFAULT 17;",
-    "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS filter_max_age INT DEFAULT 30;",
+    "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS filter_min_age INT DEFAULT 18;",
+    "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS filter_max_age INT DEFAULT 60;",
+    "ALTER TABLE profiles ALTER COLUMN filter_min_age SET DEFAULT 18;",
+    "ALTER TABLE profiles ALTER COLUMN filter_max_age SET DEFAULT 60;",
     "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS filter_min_year INT DEFAULT 1;",
     "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS filter_max_year INT DEFAULT 6;",
     "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS filter_major VARCHAR(200);",

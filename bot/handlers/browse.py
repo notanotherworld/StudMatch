@@ -29,9 +29,9 @@ from bot.keyboards.swipe import (
 )
 from bot.states.fsm import LetterState
 from database import visibility
-from database.account import contact_allowed
+from database.account import contact_allowed, profile_allowed
 from database.crud import (
-    get_next_profile, create_swipe, get_user, deduct_superlike,
+    get_next_profile, create_swipe, get_user, SwipeEffects, InsufficientSuperlikes,
     get_match_between_users, transfer_superlike_rating,
     get_projects_feed, get_project, founder_swipe_candidate,
 )
@@ -41,6 +41,12 @@ import logging
 
 logger = logging.getLogger(__name__)
 router = Router()
+obsolete_router = Router()
+
+
+@obsolete_router.callback_query()
+async def obsolete_button(callback: CallbackQuery):
+    await callback.answer('Кнопка устарела. Откройте /menu заново.')
 
 DEFAULT_FALLBACK_AVATAR_PATH = "web/static/webapp/assets/default_avatar.jpg"
 
@@ -431,10 +437,11 @@ async def send_next_card(
     chat_id: int,
     user: User,
     db: AsyncSession,
+    *, restored=None,
 ) -> None:
     """Получить и отправить следующую единичную анкету пользователя."""
     if user.mode == ModeEnum.projects:
-        projects = await get_projects_feed(db, viewer_user_id=user.id, limit=1)
+        projects = [restored] if restored else await get_projects_feed(db, viewer_user_id=user.id, limit=1)
         if not projects:
             from aiogram.utils.keyboard import InlineKeyboardBuilder
             b = InlineKeyboardBuilder()
@@ -483,7 +490,7 @@ async def send_next_card(
 
     key = (user.id, user.mode)
     hints = _prepared.pop(key, [])
-    profile, reviewing = await _deck_candidate(db, user, hints)
+    profile, reviewing = (restored, False) if restored else await _deck_candidate(db, user, hints)
     if hints:
         _prepared[key] = hints
         if len(_prepared) > 1024:
@@ -987,7 +994,7 @@ async def show_my_matches(event: Message | CallbackQuery, user: User, db: AsyncS
         )
 
 
-@router.callback_query(F.data == "match:noop")
+@router.callback_query(F.data.in_({"match:noop", "top:noop", "noop"}))
 async def match_noop_callback(callback: CallbackQuery):
     await callback.answer()
 
@@ -1531,7 +1538,7 @@ async def process_incoming_like(callback: CallbackQuery, user: User, db: AsyncSe
         await callback.message.answer("Анкета больше не найдена.")
         return
 
-    if not await contact_allowed(db, user.id, target_id) or not await visibility.allowed(db, target_id, like_mode):
+    if not await profile_allowed(db, user.id, target_id, like_mode):
         await callback.message.answer("Анкета скрыта.")
         return
     is_match = await create_swipe(db, from_id=user.id, to_id=target_id, action=SwipeAction.like, mode=like_mode)
@@ -1592,6 +1599,9 @@ async def process_incoming_skip(callback: CallbackQuery, user: User, db: AsyncSe
             like_mode = user.mode
 
     await _ack(callback)
+    if not await profile_allowed(db, user.id, target_id, like_mode):
+        await callback.message.answer("Анкета скрыта.")
+        return
     await create_swipe(db, from_id=user.id, to_id=target_id, action=SwipeAction.skip, mode=like_mode)
 
     try:
@@ -1606,34 +1616,50 @@ async def process_incoming_skip(callback: CallbackQuery, user: User, db: AsyncSe
 
 
 # ─── Обработка отката свайпа («Шпора») ─────────────────────────
+async def _quick_shop(message, db, kind):
+    from database.crud import get_shop_catalog
+    builder = InlineKeyboardBuilder()
+    for item in await get_shop_catalog(db, only_active=True):
+        quote = f"shop:buy:{item.code}:{item.price_credits}"
+        if (item.bonus_type == kind and item.price_credits > 0
+                and ':' not in item.code and len(quote.encode()) <= 64):
+            builder.button(text=f"{item.icon} {item.title} — {item.price_credits} 🎓",
+                           callback_data=f"shop:item:{item.code}")
+    builder.button(text="🏪 В магазин", callback_data="shop:main")
+    builder.adjust(1)
+    title = 'Закончились шпоры' if kind == 'rewind' else 'Закончились суперлайки'
+    await message.answer(f'{title}. Покупка — только после подтверждения цены.',
+                         reply_markup=builder.as_markup())
+
+
 @router.callback_query(F.data == "swipe:rewind")
 async def handle_swipe_rewind(callback: CallbackQuery, user: User, db: AsyncSession):
     """Откат последнего свайпа (Шпора 🔄)."""
     from database.crud import rewind_last_swipe
-    success, msg, reverted_id = await rewind_last_swipe(db, user.id)
+    result = await rewind_last_swipe(db, user.id, mode=user.mode, commit=False)
+    success, msg, reverted_id = result
     if not success:
-        builder = InlineKeyboardBuilder()
-        builder.button(text="🎓 Купить «Шпору» (10 🎓)", callback_data="shop:buy:rewind")
-        builder.button(text="🏪 В магазин", callback_data="shop:main")
-        builder.adjust(1)
-        await callback.answer("У тебя нет «Шпоры» для отката свайпа.", show_alert=True)
-        await callback.message.answer(
-            "🔄 <b>Откат свайпа («Шпора»)</b>\n\n"
-            "«Шпора» позволяет вернуть случайно пропущенную или дизлайкнутую анкету назад в просмотр.\n\n"
-            "У тебя нет «Шпор» в инвентаре. Ты можешь приобрести её прямо сейчас за <b>10 🎓</b>:",
-            parse_mode="HTML",
-            reply_markup=builder.as_markup(),
-        )
+        if getattr(result, 'missing_item', False):
+            await callback.answer()
+            return await _quick_shop(callback.message, db, 'rewind')
+        await callback.answer(msg, show_alert=True)
         return
 
-    await callback.answer("🔄 Свайп отменён!")
-    await callback.message.answer(msg, parse_mode="HTML")
-    try:
-        await callback.message.delete()
-    except Exception:
-        pass
-    # Показываем анкету снова
-    await send_next_card(callback.bot, callback.message.chat.id, user, db)
+    if result.project_id:
+        restored = await get_project(db, uuid.UUID(result.project_id))
+    else:
+        target = await get_user(db, reverted_id)
+        restored = target.profile if target else None
+        if restored:
+            restored.user = target
+    if not restored:
+        await db.rollback()
+        await callback.answer('Карточка недоступна. Шпора не списана.', show_alert=True)
+        return
+    await db.commit()
+    await callback.answer('🔄 Свайп отменён!')
+    await send_next_card(callback.bot, callback.message.chat.id, user, db, restored=restored)
+    await _clear_card(callback.message)
 
 
 # ─── Отправка письма с анкеты (ДОЛЖНО БЫТЬ ДО swipe:*) ────────────
@@ -1732,7 +1758,7 @@ async def swipe_callback(callback: CallbackQuery, user: User, db: AsyncSession):
 
 
 async def _save_and_advance(callback, user, db, action_str, target_id):
-    if not await contact_allowed(db, user.id, target_id) or not await visibility.allowed(db, target_id, user.mode):
+    if not await profile_allowed(db, user.id, target_id, user.mode):
         await callback.message.answer("Анкета скрыта. Обновите ленту.")
         return
     # Проверяем существующий свайп ДО списания суперлайка и трекинга дейликов (BOT-H13)
@@ -1763,37 +1789,20 @@ async def _save_and_advance(callback, user, db, action_str, target_id):
     if action_str == "superlike":
         sl_balance = getattr(user, "superlike_balance", 0) or 0
         if sl_balance <= 0:
-            builder = InlineKeyboardBuilder()
-            builder.button(text="⭐️ 1 суперлайк — 15 🎓", callback_data="shop:buy:superlike_1")
-            builder.button(text="⭐️ 5 суперлайков — 65 🎓", callback_data="shop:buy:superlike_5")
-            builder.button(text="🏪 В магазин", callback_data="shop:main")
-            builder.adjust(1)
-            await callback.message.answer(
-                "⭐ <b>Закончились суперлайки?</b>\n\n"
-                "Ты можешь мгновенно приобрести суперлайк за накопленные 🎓 «Зачёты» или оформить Премиум в Магазине:",
-                parse_mode="HTML",
-                reply_markup=builder.as_markup(),
-            )
-            return
-        ok = await deduct_superlike(db, user.id)
-        if not ok:
-            await callback.message.answer("Нет суперлайков!")
-            return
+            return await _quick_shop(callback.message, db, 'superlike')
         action = SwipeAction.superlike
     elif action_str == "like":
         action = SwipeAction.like
     else:
         action = SwipeAction.skip
 
-    # Трекинг дейликов только для нового свайпа (защита от фарма)
-    if existing_swipe is None:
-        from database.crud import track_daily_quest_event
-        await track_daily_quest_event(db, user.id, "swipes_15")
-        if action in (SwipeAction.like, SwipeAction.superlike):
-            await track_daily_quest_event(db, user.id, "likes_5")
-
-    is_match = await create_swipe(db, from_id=user.id, to_id=target_id, action=action, mode=user.mode)
-
+    effects = SwipeEffects()
+    try:
+        is_match = await create_swipe(db, from_id=user.id, to_id=target_id, action=action,
+                                      mode=user.mode, effects=effects, charge=True, protect_positive=True)
+    except InsufficientSuperlikes:
+        await callback.message.answer("Нет суперлайков!")
+        return
     if is_match:
         target = await get_user(db, target_id)
         target_name = target.profile.name if target and target.profile else "Студент"
@@ -1820,7 +1829,7 @@ async def _save_and_advance(callback, user, db, action_str, target_id):
                 default_bot=callback.bot,
                 reply_markup=match_keyboard(match_id=match_id),
             )
-    elif action in (SwipeAction.like, SwipeAction.superlike):
+    elif effects.changed and action in (SwipeAction.like, SwipeAction.superlike):
         spawn(_deliver_like, callback.bot, user.id, target_id, user.mode, action)
 
     # Prepare the next eligible card while Telegram removes the previous one.
@@ -1869,11 +1878,7 @@ async def pswipe_like_callback(callback: CallbackQuery, user: User, db: AsyncSes
         await send_next_card(callback.bot, callback.message.chat.id, user, db)
         return
 
-    if existing_proj_swipe is None:
-        from database.crud import track_daily_quest_event
-        await track_daily_quest_event(db, user.id, "swipes_15")
-        await track_daily_quest_event(db, user.id, "likes_5")
-
+    effects = SwipeEffects()
     await create_swipe(
         db,
         from_id=user.id,
@@ -1881,6 +1886,7 @@ async def pswipe_like_callback(callback: CallbackQuery, user: User, db: AsyncSes
         action=SwipeAction.like,
         mode=ModeEnum.projects,
         to_project_id=project.id,
+        effects=effects,
     )
 
     await callback.answer("🚀 Отклик отправлен фаундеру!", show_alert=True)
@@ -1916,9 +1922,7 @@ async def pswipe_skip_callback(callback: CallbackQuery, user: User, db: AsyncSes
         )
         if existing_proj_swipe and existing_proj_swipe.action in (SwipeAction.like, SwipeAction.superlike):
             return await callback.answer('Для отзыва заявки откройте /applications', show_alert=True)
-        if existing_proj_swipe is None:
-            from database.crud import track_daily_quest_event
-            await track_daily_quest_event(db, user.id, "swipes_15")
+        effects = SwipeEffects()
         await create_swipe(
             db,
             from_id=user.id,
@@ -1926,6 +1930,7 @@ async def pswipe_skip_callback(callback: CallbackQuery, user: User, db: AsyncSes
             action=SwipeAction.skip,
             mode=ModeEnum.projects,
             to_project_id=project.id,
+            effects=effects,
         )
 
     await callback.answer("⏭ Пропущено")
@@ -1979,24 +1984,17 @@ async def pswipe_superlike_callback(callback: CallbackQuery, user: User, db: Asy
         await callback.answer("У тебя закончились суперлайки ⭐️", show_alert=True)
         return
 
-    ok = await deduct_superlike(db, user.id)
-    if not ok:
-        await callback.message.answer("Нет суперлайков!")
+    from database.applications import ApplicationError
+    effects = SwipeEffects()
+    try:
+        await create_swipe(db, from_id=user.id, to_id=project.user_id,
+                           action=SwipeAction.superlike, mode=ModeEnum.projects,
+                           to_project_id=project.id, effects=effects)
+    except ApplicationError as exc:
+        await callback.answer(str(exc), show_alert=True)
         return
-
-    if existing_proj_swipe is None:
-        from database.crud import track_daily_quest_event
-        await track_daily_quest_event(db, user.id, "swipes_15")
-        await track_daily_quest_event(db, user.id, "likes_5")
-
-    await create_swipe(
-        db,
-        from_id=user.id,
-        to_id=project.user_id,
-        action=SwipeAction.superlike,
-        mode=ModeEnum.projects,
-        to_project_id=project.id,
-    )
+    if not effects.changed:
+        return await callback.answer("Ты уже откликнулся(ась) на этот проект.")
 
     await callback.answer("⭐️ Супер-отклик отправлен фаундеру!", show_alert=True)
 
@@ -2167,7 +2165,7 @@ async def send_letter(message: Message, state: FSMContext, user: User, db: Async
     if not text:
         text = "👋 Привет!"
     target = await get_user(db, target_id)
-    if not target or not target.is_active:
+    if not target or not target.is_active or not target.profile or not target.profile.is_visible:
         await message.answer("Пользователь не найден.")
         return
 
@@ -2207,9 +2205,13 @@ async def send_letter(message: Message, state: FSMContext, user: User, db: Async
         await send_next_card(message.bot, message.chat.id, user, db)
         return
 
+    effects = SwipeEffects()
     is_match = await create_swipe(
-        db, from_id=user.id, to_id=target_id, action=SwipeAction.like, mode=user.mode, comment=text
+        db, from_id=user.id, to_id=target_id, action=SwipeAction.like, mode=user.mode, comment=text,
+        effects=effects, protect_positive=True,
     )
+    if not effects.changed:
+        return await send_next_card(message.bot, message.chat.id, user, db)
 
     if is_match:
         m = await get_match_between_users(db, user.id, target_id, mode=user.mode)

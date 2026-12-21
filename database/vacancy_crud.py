@@ -17,6 +17,7 @@ from sqlalchemy.orm import selectinload
 from database import visibility
 from database.crud import _today_start_msk_utc, _to_utc_aware
 from database.models import (
+    AccountBlock,
     Employer,
     EmployerInviteToken,
     EmployerProfileAccess,
@@ -634,6 +635,24 @@ async def list_active_vacancies_for_student_feed(
     return vacancies, incoming_map
 
 
+def candidate_access(vacancy_id):
+    # The vacancy deck and its likes are shared by all active recruiters.
+    blocked = (
+        select(EmployerRecruiter.id)
+        .join(Vacancy, Vacancy.employer_id == EmployerRecruiter.employer_id)
+        .join(AccountBlock, or_(
+            and_(AccountBlock.owner_id == User.id, AccountBlock.target_id == EmployerRecruiter.tg_user_id),
+            and_(AccountBlock.target_id == User.id, AccountBlock.owner_id == EmployerRecruiter.tg_user_id),
+        ))
+        .where(Vacancy.id == vacancy_id, EmployerRecruiter.is_active.is_(True))
+        .correlate(User).exists()
+    )
+    return and_(User.is_active.is_(True), User.deactivated.is_(False), ~blocked,
+                Profile.is_visible.is_(True), visibility.permitted('employers'),
+                Profile.career_is_complete.is_(True),
+                or_(UserPrivacy.allow_employer_access.is_(None), UserPrivacy.allow_employer_access.is_(True)))
+
+
 async def list_candidates_for_vacancy_feed(
     db: AsyncSession,
     vacancy_id: uuid.UUID,
@@ -672,11 +691,7 @@ async def list_candidates_for_vacancy_feed(
         )
     )
     conditions = [
-        User.is_active == True,
-        Profile.is_visible == True,
-        visibility.permitted('employers'),
-        Profile.career_is_complete == True,
-        or_(UserPrivacy.allow_employer_access.is_(None), UserPrivacy.allow_employer_access == True),
+        candidate_access(vacancy_id),
         ~already_swiped,
         ~own_recruiter_exists,
     ]

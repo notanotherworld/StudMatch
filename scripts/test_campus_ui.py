@@ -1,5 +1,6 @@
 """Выбор вуза и поиск по учёбе в Mini App. Все запросы перехватываются локально."""
 import os
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -9,6 +10,7 @@ from jinja2 import Environment, FileSystemLoader
 
 
 pytestmark = pytest.mark.asyncio
+FEED = re.compile(r"/api/webapp/feed(?:\?.*)?$")
 
 CAMPUS = {"id": 37, "name": "Тестовый технический университет", "short_name": "ТТУ",
           "city": "Томск", "aliases": ["тех"]}
@@ -221,6 +223,14 @@ async def test_filters_keep_nonconsecutive_years_across_reload_and_reset():
         save = page.locator("#saveFiltersBtn")
         await open_filters.click()
         await modal.wait_for()
+        low, high = page.locator("#filterMinAge"), page.locator("#filterMaxAge")
+        for a, b in [("28", "27"), ("17", "27"), ("18", "61"), ("18.5", "27"), ("", "27")]:
+            await low.fill(a)
+            await high.fill(b)
+            await save.click()
+            assert await modal.is_visible() and not posts
+        await low.fill("19")
+        await high.fill("27")
         assert await field.is_visible() and not await field.input_value()
         assert await selected_years(page) == [0]
         assert await page.locator("#coursePills button").count() == 7
@@ -229,7 +239,7 @@ async def test_filters_keep_nonconsecutive_years_across_reload_and_reset():
         await page.locator('#coursePills [data-year="4"]').click()
         await page.locator('#coursePills [data-year="2"]').click()
         assert await selected_years(page) == [2, 4]
-        async with page.expect_request("**/api/webapp/feed"):
+        async with page.expect_request(FEED):
             await save.click()
         await modal.wait_for(state="hidden")
         assert posts == [{"university_id": 37, "major": "стомат", "years": [2, 4], "min_year": 2,
@@ -243,11 +253,11 @@ async def test_filters_keep_nonconsecutive_years_across_reload_and_reset():
         await field.fill("Другой вуз")
         await save.click()
         assert await field.get_attribute("aria-invalid") == "true" and len(posts) == 1
-        async with page.expect_request("**/api/webapp/feed"):
+        async with page.expect_request(FEED):
             await page.locator("#resetFiltersBtn").click()
         await modal.wait_for(state="hidden")
         assert posts[-1] == {"university_id": None, "major": "all", "years": [], "min_year": 1,
-                             "max_year": 6, "min_age": 16, "max_age": 35, "gender": "all"}
+                             "max_year": 6, "min_age": 18, "max_age": 60, "gender": "all"}
         await open_filters.click()
         await modal.wait_for()
         assert await selected_years(page) == [0]
@@ -347,7 +357,7 @@ async def test_old_prefetch_cannot_add_cards_after_course_change():
             profile = {"user_id": uid, "name": "Тест", "age": 21, "year": uid, "photos": []}
             await route.fulfill(json={"status": "ok", "profiles": [profile]})
 
-        await page.route("**/api/webapp/feed", feed)
+        await page.route(FEED, feed)
         await page.locator('.nav-tab-btn[data-tab="explore"]').click()
         await page.locator("#openFiltersBtn").click()
         await page.locator('#coursePills [data-year="1"]').click()
@@ -361,7 +371,7 @@ async def test_old_prefetch_cannot_add_cards_after_course_change():
             await page.locator("#saveFiltersBtn").click()
             await page.locator('#cardDeck [data-user-id="3"]').wait_for()
             assert posts[-1]["years"] == [3]
-            async with page.expect_response("**/api/webapp/feed") as late:
+            async with page.expect_response(FEED) as late:
                 release.set()
             await (await late.value).finished()
             await page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
@@ -384,13 +394,13 @@ async def test_fast_course_change_never_keeps_stale_card_after_rate_limit():
             profile = {"user_id": calls, "year": calls, "name": "Тест", "photos": []}
             await route.fulfill(json={"status": "ok", "profiles": [profile]})
 
-        await page.route("**/api/webapp/feed", feed)
+        await page.route(FEED, feed)
         await page.locator('.nav-tab-btn[data-tab="explore"]').click()
         for year in (1, 3):
             await page.locator("#openFiltersBtn").click()
             await page.locator('#coursePills [data-year="0"]').click()
             await page.locator(f'#coursePills [data-year="{year}"]').click()
-            async with page.expect_response("**/api/webapp/feed"):
+            async with page.expect_response(FEED):
                 await page.locator("#saveFiltersBtn").click()
             if year == 3:
                 assert not await page.locator('#cardDeck [data-user-id="1"]').count()

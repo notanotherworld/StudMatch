@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.config import settings
 from bot.utils import dynamic_settings
-from database import visibility
+from database.vacancy_crud import candidate_access
 from database.crud import (
     _to_utc_aware,
     get_or_create_profile,
@@ -1466,7 +1466,7 @@ async def perform_vacancy_swipe(
         raise ForbiddenError("Вакансия принадлежит другой компании")
 
     candidate_user = await get_user(db, candidate_user_id)
-    if not candidate_user or not candidate_user.is_active:
+    if not candidate_user or not candidate_user.is_active or candidate_user.deactivated:
         raise NotFoundError("Соискатель не найден или неактивен")
 
     own_recruiter = await get_recruiter_link(db, vacancy.employer_id, candidate_user_id)
@@ -1476,11 +1476,12 @@ async def perform_vacancy_swipe(
         raise ForbiddenError("Нельзя откликаться на вакансию компании, в которой вы привязаны как HR-рекрутер")
 
     if actor_side == "hr":
-        prof = candidate_user.profile
-        priv = candidate_user.privacy
-        if not prof or not prof.is_visible or not prof.career_is_complete:
-            raise ForbiddenError("Карьерная анкета кандидата скрыта или не заполнена")
-        if not await visibility.allowed(db, candidate_user_id, 'employers') or (priv and priv.allow_employer_access is False):
+        if not await db.scalar(
+            select(User.id)
+            .join(Profile, Profile.user_id == User.id)
+            .outerjoin(UserPrivacy, UserPrivacy.user_id == User.id)
+            .where(User.id == candidate_user_id, candidate_access(vacancy_id))
+        ):
             raise ForbiddenError("Кандидат запретил доступ работодателям")
 
     opposite_side = "candidate" if actor_side == "hr" else "hr"

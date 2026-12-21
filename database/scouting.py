@@ -6,6 +6,7 @@ import secrets
 from sqlalchemy import select, func, or_, and_, update
 from . import applications as apps, project_lifecycle as life, project_rank as rank
 from database import visibility
+from .account import available_to, contact_allowed, profile_allowed
 from .models import (
     ScoutConsent as C,
     ScoutInvite as I,
@@ -88,6 +89,9 @@ def eligible(p):
         .where(
             C.token.is_not(None),
             uid != owner,
+            available_to(owner),
+            select(User.id).where(User.id == owner, User.deactivated.is_(False))
+            .correlate(None).exists(),
             User.is_active.is_(True),
             User.is_fake.is_not(True),
             Profile.is_visible.is_(True),
@@ -269,7 +273,7 @@ async def send(db, uid, pid, key, role, action):
 async def inbox(db, uid):
     enabled = bool(await db.scalar(select(C.token).where(C.user_id == uid)))
     items = []
-    if enabled:
+    if enabled and await profile_allowed(db, uid, uid, 'projects'):
         fresh, _ = life.activity(await life.policy(db))
         for i, p in await db.execute(
             select(I, Project)
@@ -277,6 +281,8 @@ async def inbox(db, uid):
             .join(User, User.id == Project.user_id)
             .where(
                 I.candidate == uid,
+                I.owner == Project.user_id,
+                available_to(uid),
                 User.is_active.is_(True),
                 fresh,
                 I.status == "pending",
@@ -318,6 +324,9 @@ async def answer(db, uid, ident, action):
     i = await db.get(I, ident, populate_existing=True, with_for_update=True)
     stamp = now()
     if i.status != "pending" or life.utc(i.created_at) < stamp - TTL:
+        raise ValueError("Приглашение уже недоступно")
+    if (not await contact_allowed(db, uid, i.owner)
+            or not await profile_allowed(db, i.owner, uid, 'projects')):
         raise ValueError("Приглашение уже недоступно")
     if action == "join":
         await check(db, p, i.owner)

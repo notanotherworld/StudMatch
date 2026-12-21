@@ -531,10 +531,10 @@ def search_filters_keyboard(*, age: str, university: str, years: str, major: str
 def filter_age_keyboard() -> InlineKeyboardMarkup:
     """Выбор диапазона возраста для фильтра поиска."""
     builder = InlineKeyboardBuilder()
-    builder.button(text="👶 17–20 лет (Младшие курсы)", callback_data="filter_set_age:17:20")
+    builder.button(text="👶 18–20 лет (Младшие курсы)", callback_data="filter_set_age:18:20")
     builder.button(text="🧑‍🎓 18–24 лет (Бакалавриат)", callback_data="filter_set_age:18:24")
     builder.button(text="🎓 20–28 лет (Старшие и Магистры)", callback_data="filter_set_age:20:28")
-    builder.button(text="✨ Любой возраст (16–35)", callback_data="filter_set_age:16:35")
+    builder.button(text="✨ Любой возраст (18–60)", callback_data="filter_set_age:18:60")
     builder.button(text="✍️ Ввести свой диапазон", callback_data="filter_set_age:custom")
     builder.button(text="🔙 Назад к фильтрам", callback_data="settings:filters")
     builder.adjust(1)

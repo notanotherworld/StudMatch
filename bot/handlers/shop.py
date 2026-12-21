@@ -97,7 +97,10 @@ async def cb_shop_category(callback: CallbackQuery, user: User, db: AsyncSession
 @router.callback_query(F.data.startswith("shop:item:"))
 async def cb_shop_item_detail(callback: CallbackQuery, user: User, db: AsyncSession):
     """Детальная карточка товара."""
-    item_code = callback.data.split(":")[2]
+    return await _show_item(callback, user, db, callback.data.split(":")[2])
+
+
+async def _show_item(callback, user, db, item_code, refresh=False):
     item = await get_shop_item(db, item_code)
     if not item or not item.is_active:
         await callback.answer("Товар не найден или отключён.", show_alert=True)
@@ -120,6 +123,9 @@ async def cb_shop_item_detail(callback: CallbackQuery, user: User, db: AsyncSess
     text += f"\n\nТвой баланс: <b>{format_credits(bal)}</b>"
 
     keyboard = shop_item_detail_keyboard(item, bal)
+    if refresh:
+        await callback.answer('Проверьте актуальную цену перед покупкой.')
+        return await callback.message.answer(text, parse_mode="HTML", reply_markup=keyboard)
     await callback.message.edit_text(text, parse_mode="HTML", reply_markup=keyboard)
     await callback.answer()
 
@@ -128,13 +134,18 @@ async def cb_shop_item_detail(callback: CallbackQuery, user: User, db: AsyncSess
 async def cb_shop_buy_credits(callback: CallbackQuery, user: User, db: AsyncSession):
     """Покупка за внутренние «Зачёты» 🎓."""
     parts = callback.data.split(':')
-    if len(parts) != 4 or not parts[3].isdigit():
+    if len(parts) == 3 and parts[2]:
+        return await _show_item(callback, user, db, parts[2], refresh=True)
+    if len(parts) != 4 or not parts[3].isdecimal():
         return await callback.answer('Обновите карточку товара для подтверждения цены.', show_alert=True)
     item_code = parts[2]
     success, msg = await buy_shop_item_with_credits(db, user.id, item_code,
         expected_price=int(parts[3]), request_id=_shop_request(callback))
 
     if not success:
+        item = await get_shop_item(db, item_code)
+        if item and item.is_active and item.price_credits != int(parts[3]):
+            return await _show_item(callback, user, db, item_code, refresh=True)
         await callback.answer(msg, show_alert=True)
         return
 

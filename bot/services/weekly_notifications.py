@@ -14,6 +14,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from database.session import AsyncSessionLocal
+from database.alert_center import claim_job, reminder_allowed
+from database.project_notices import recipient
 from database.models import User, Profile
 from bot.config import settings
 
@@ -40,9 +42,11 @@ def get_challenge_keyboard():
 async def run_weekly_rank_notifications(bot: Bot) -> dict:
     """Неделя A: Рассылка Топ-12 (Яндекс)."""
     from database.visibility import permitted
+    if not await claim_job(AsyncSessionLocal, 'weekly_rank'):
+        return {"sent": 0, "failed": 0}
     async with AsyncSessionLocal() as db:
         result = await db.execute(
-            select(Profile)
+            select(Profile).join(Profile.user).where(recipient())
             .options(selectinload(Profile.user))
             .where(Profile.is_complete == True, Profile.is_visible == True, permitted('dating', Profile.user_id))
             .order_by(Profile.rating_score.desc())
@@ -67,6 +71,8 @@ async def run_weekly_rank_notifications(bot: Bot) -> dict:
 
         await yield_to_users()
         user_id = profile.user_id
+        if not await reminder_allowed(AsyncSessionLocal, user_id):
+            continue
         src_bot_id = getattr(profile.user, "source_bot_id", None)
         score = profile.rating_score or 0.0
 
@@ -114,8 +120,10 @@ async def run_weekly_rank_notifications(bot: Bot) -> dict:
 
 async def run_weekly_challenge_notifications(bot: Bot) -> dict:
     """Неделя B: 📢 Карьерный челлендж недели."""
+    if not await claim_job(AsyncSessionLocal, 'weekly_challenge'):
+        return {"sent": 0, "failed": 0}
     async with AsyncSessionLocal() as db:
-        conditions = [User.is_active == True]
+        conditions = [recipient()]
         if getattr(settings, "EMAIL_VERIFICATION_ENABLED", False):
             conditions.append(User.email_verified == True)
         result = await db.execute(select(User.id, User.source_bot_id).where(*conditions))
@@ -137,6 +145,8 @@ async def run_weekly_challenge_notifications(bot: Bot) -> dict:
 
     for uid, src_bot_id in recipients:
         await yield_to_users()
+        if not await reminder_allowed(AsyncSessionLocal, uid):
+            continue
         try:
             ok_res = await send_message_to_user(
                 uid,

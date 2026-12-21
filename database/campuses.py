@@ -107,6 +107,17 @@ def parse_years(value: str | None) -> list[int]:
     return sorted({int(n) for n in (value or "").split(",") if n in ("1", "2", "3", "4", "5", "6")})
 
 
+def age_bounds(profile: Profile | None) -> tuple[int, int]:
+    """Interpret obsolete default pairs on read; never rewrite saved preferences."""
+    if not profile:
+        return 18, 60
+    low, high = profile.filter_min_age, profile.filter_max_age
+    if (low, high) in {(17, 30), (16, 35)}:
+        return 18, 60
+    low, high = max(18, low or 18), min(60, high or 60)
+    return (low, high) if low <= high else (18, 60)
+
+
 def selected_years(profile: Profile | None) -> list[int]:
     if not profile:
         return []

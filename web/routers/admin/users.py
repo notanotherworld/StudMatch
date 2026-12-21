@@ -15,6 +15,7 @@ from sqlalchemy.orm import selectinload
 from web.dependencies import get_db, get_current_admin, require_superadmin, check_csrf
 from web.utils.audit import log_admin_action
 from web.utils.csv_export import sanitize_csv_row
+from database.campuses import age_bounds
 from database.models import User, Profile, Swipe, Match, SwipeAction, ModeEnum, Report
 
 logger = logging.getLogger(__name__)
@@ -360,8 +361,7 @@ async def user_detail(
         # Поисковые фильтры (возраст, курс, факультет)
         search_filters = []
         if viewer_profile:
-            min_a = viewer_profile.filter_min_age
-            max_a = viewer_profile.filter_max_age
+            min_a, max_a = age_bounds(viewer_profile)
             if min_a and max_a:
                 search_filters.append(
                     or_(
@@ -1089,8 +1089,10 @@ async def reset_user_filters_admin(
     result = await db.execute(select(Profile).where(Profile.user_id == user_id))
     profile = result.scalar_one_or_none()
     if profile:
-        profile.filter_min_age = 16
-        profile.filter_max_age = 35
+        profile.filter_min_age = 18
+        profile.filter_max_age = 60
+        profile.filter_years = None
+        profile.filter_university_id = None
         profile.filter_min_year = 1
         profile.filter_max_year = 6
         profile.filter_major = None

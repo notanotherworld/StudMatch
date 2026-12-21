@@ -2904,6 +2904,10 @@
   }
 
   async function finishSwipe(card, profile, action, exitX, exitY, comment = null) {
+    if (isRewinding) {
+      renderCardStack();
+      return;
+    }
     state.isSwiping = true;
     const seq = feedRequestSeq;
     const mode = state.currentUser?.mode;
@@ -3047,7 +3051,9 @@
   }
 
   async function executeRewindCall() {
-    if (isRewinding) return;
+    if (isRewinding || state.isSwiping) return;
+    const mode = state.currentUser?.mode;
+    const seq = feedRequestSeq;
     isRewinding = true;
     triggerHaptic("medium");
 
@@ -3057,8 +3063,7 @@
       });
 
       if (res && (res.status === "success" || res.ok)) {
-        triggerHaptic("success");
-        showAppToast(res.message || "🔄 Свайп отменён! Анкета возвращена.");
+
 
         if (res.rewind_count !== undefined) {
           if (shopState?.overview) shopState.overview.rewind_count = res.rewind_count;
@@ -3066,25 +3071,20 @@
           updateRewindBadges(res.rewind_count);
         }
 
-        const emptyEl = document.getElementById("deckEmpty");
-        if (emptyEl) emptyEl.style.display = "none";
-
-        if (res.reverted_profile) {
-          if (state.currentCardIndex > 0) {
-            state.currentCardIndex--;
-            state.feed[state.currentCardIndex] = res.reverted_profile;
-          } else {
-            state.feed.unshift(res.reverted_profile);
-            state.currentCardIndex = 0;
-          }
-          renderCardStack();
-        } else if (state.currentCardIndex > 0) {
-          state.currentCardIndex--;
-          renderCardStack();
-        } else {
-          // If no cards in current stack, reload feed
-          await loadFeed();
+        const card = res.reverted_profile;
+        const projects = mode === "projects";
+        const key = item => String(projects ? item.id : item.user_id);
+        if (seq !== feedRequestSeq || mode !== state.currentUser?.mode ||
+            !card || Boolean(card.is_project) !== projects || !(projects ? card.id : card.user_id)) {
+          showAppToast("Не удалось показать карточку. Обновите ленту.");
+          return;
         }
+        viewedIds.delete(key(card));
+        state.feed = [card, ...state.feed.slice(state.currentCardIndex).filter(item => key(item) !== key(card))];
+        state.currentCardIndex = 0;
+        renderCardStack();
+        triggerHaptic("success");
+        showAppToast(res.message || "🔄 Свайп отменён!");
       } else {
         triggerHaptic("error");
         showAppToast(res?.message || res?.detail || "Не удалось откатить свайп");
@@ -5066,8 +5066,8 @@
   }
 
   function fillFilters(data) {
-    document.getElementById("filterMinAge").value = data.min_age || 16;
-    document.getElementById("filterMaxAge").value = data.max_age || 35;
+    document.getElementById("filterMinAge").value = data.min_age || 18;
+    document.getElementById("filterMaxAge").value = data.max_age || 60;
     document.getElementById("filterMajor").value = data.major === "all" ? "" : (data.major || "");
     filterUniversity.load(data);
     // Старые фильтры содержат только границы диапазона. Явный [] означает все курсы.
@@ -5101,9 +5101,15 @@
     const saveBtn = document.getElementById("saveFiltersBtn");
     const resetBtn = document.getElementById("resetFiltersBtn");
     const years = reset ? [] : selectedYears;
+    const minAge = reset ? 18 : document.getElementById("filterMinAge").valueAsNumber;
+    const maxAge = reset ? 60 : document.getElementById("filterMaxAge").valueAsNumber;
+    if (!Number.isInteger(minAge) || !Number.isInteger(maxAge) || minAge < 18 || maxAge > 60 || minAge > maxAge) {
+      showAppToast("Проверьте диапазон возраста: от 18 до 60 лет, минимум не больше максимума.");
+      return;
+    }
     const payload = {
-      min_age: reset ? 16 : parseInt(document.getElementById("filterMinAge").value || "16", 10),
-      max_age: reset ? 35 : parseInt(document.getElementById("filterMaxAge").value || "35", 10),
+      min_age: minAge,
+      max_age: maxAge,
       gender: reset ? "all" : document.querySelector("#genderFilterPills .gender-pill.active")?.dataset.gender || "all",
       university_id: reset ? null : filterUniversity.id,
       major: reset ? "all" : document.getElementById("filterMajor").value.trim() || "all",

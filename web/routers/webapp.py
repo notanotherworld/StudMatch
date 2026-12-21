@@ -39,7 +39,7 @@ from database.models import StudentProof
 from database.session import AsyncSessionLocal
 from database.campuses import (
     aliases_for, clean_major, education_filters, encode_years, search_universities,
-    selected_years, university_locked, validate_university,
+    age_bounds, selected_years, university_locked, validate_university,
 )
 from web.dependencies import get_db, SECRET, ALGORITHM
 import jwt
@@ -51,7 +51,7 @@ from database.crud import (
     get_user, get_profile, get_or_create_profile, get_profile_batch, create_swipe,
     get_user_matches, get_incoming_likes, get_incoming_likes_count,
     get_unlocked_like_target_ids, spend_user_credits,
-    deduct_superlike, get_match_by_id, get_chat_messages, create_chat_message,
+    SwipeEffects, InsufficientSuperlikes, get_match_by_id, get_chat_messages, create_chat_message,
     mark_chat_messages_as_read, get_unread_messages_count, get_last_chat_message,
     approve_match_telegram, delete_match_by_id, get_match_between_users,
     transfer_superlike_rating, update_user_last_active,
@@ -59,7 +59,7 @@ from database.crud import (
     is_user_online_visible_to, get_user_online_status_text_for,
     create_project, get_project, get_user_projects, update_project, delete_project,
     get_projects_feed, get_project_candidates,
-    record_user_daily_activity, get_streak_hub_data, repair_broken_streak,
+    get_streak_hub_data, repair_broken_streak,
     buy_streak_freeze, claim_streak_milestone, track_daily_quest_event,
 )
 from services.vacancy_matching import get_hr_profiles_for_user
@@ -182,7 +182,7 @@ def create_student_token(user_id: int, tg_username: Optional[str] = None, *, man
     return jwt.encode(payload, SECRET, algorithm=ALGORITHM)
 
 
-from database.account import available_to, contact_allowed
+from database.account import available_to, contact_allowed, profile_allowed
 from . import account
 
 
@@ -736,7 +736,7 @@ async def webapp_swipe(
     if payload.target_id == student_id:
         raise HTTPException(status_code=400, detail="Нельзя свайпать самого себя")
 
-    if not await contact_allowed(db, student.id, payload.target_id) or not await visibility.allowed(db, payload.target_id, user_mode):
+    if not await profile_allowed(db, student.id, payload.target_id, user_mode):
         raise HTTPException(status_code=404, detail="Анкета скрыта")
 
     # Проверяем существующий свайп ДО списания суперлайка и трекинга дейликов (API-H8, API-C2)
@@ -755,15 +755,6 @@ async def webapp_swipe(
     if existing_swipe and action == SwipeAction.superlike and existing_swipe.action == SwipeAction.superlike:
         raise HTTPException(status_code=400, detail="Ты уже отправил(а) суперлайк этому пользователю")
 
-    # Проверка баланса суперлайков
-    if action == SwipeAction.superlike:
-        if current_superlike_balance <= 0:
-            raise HTTPException(status_code=400, detail="Недостаточно суперлайков на балансе")
-        deducted = await deduct_superlike(db, student_id)
-        if not deducted:
-            raise HTTPException(status_code=400, detail="Недостаточно суперлайков")
-        current_superlike_balance = max(0, current_superlike_balance - 1)
-
     swipe_comment = payload.comment
     if swipe_comment and swipe_comment.strip():
         target_privacy = await get_or_create_user_privacy(db, payload.target_id)
@@ -771,23 +762,18 @@ async def webapp_swipe(
         if msg_perm == "nobody" or (msg_perm == "verified_only" and not getattr(student, "email_verified", False)):
             swipe_comment = None
 
-    is_match = await create_swipe(
-        db,
-        from_id=student_id,
-        to_id=payload.target_id,
-        action=action,
-        mode=user_mode,
-        comment=swipe_comment,
-    )
-
-    # API-C2: Трекинг ежедневных заданий в WebApp (только для новых свайпов)
-    if existing_swipe is None:
-        try:
-            await track_daily_quest_event(db, student_id, "swipes_15")
-            if action in (SwipeAction.like, SwipeAction.superlike):
-                await track_daily_quest_event(db, student_id, "likes_5")
-        except Exception as qe:
-            logger.debug(f"Failed to track daily swipe quest: {qe}")
+    effects = SwipeEffects()
+    try:
+        is_match = await create_swipe(
+            db, from_id=student_id, to_id=payload.target_id, action=action,
+            mode=user_mode, comment=swipe_comment, effects=effects, charge=True,
+        )
+    except InsufficientSuperlikes:
+        raise HTTPException(400, 'Недостаточно суперлайков') from None
+    if action == SwipeAction.superlike and not effects.changed:
+        raise HTTPException(400, 'Ты уже отправил(а) суперлайк этому пользователю')
+    if action == SwipeAction.superlike or (effects.streak_event and effects.streak_event['newly_ignited']):
+        current_superlike_balance = await db.scalar(select(User.superlike_balance).where(User.id == student_id))
 
     match_data = None
     if is_match:
@@ -838,8 +824,10 @@ async def webapp_swipe(
             except Exception as e:
                 logger.warning(f"Failed to notify match partner via bot: {e}")
 
-    # Регистрируем активность для стрика (5 свайпов продлевают стрик)
-    streak_event = await record_user_daily_activity(db, student_id, action_type="swipe")
+    streak_event = effects.streak_event
+    if streak_event is None:
+        from database.crud import swipe_activity_snapshot
+        streak_event = await swipe_activity_snapshot(db, student_id)
 
     return {
         "status": "ok",
@@ -3648,8 +3636,9 @@ async def webapp_projects_swipe(
     if action == SwipeAction.skip:
         if existing_proj_swipe in (SwipeAction.like, SwipeAction.superlike):
             return {'status': 'ok', 'action': existing_proj_swipe.value, 'already_applied': True}
+        effects = SwipeEffects()
         await create_swipe(db, from_id=student.id, to_id=project.user_id, action=action,
-                           mode=ModeEnum.projects, to_project_id=p_uuid)
+                           mode=ModeEnum.projects, to_project_id=p_uuid, effects=effects)
     else:
         try:
             application = await applications.submit(
@@ -3661,13 +3650,7 @@ async def webapp_projects_swipe(
         if not application.get('changed'):
             return {'status': 'ok', 'application': application, 'action': action.value, 'already_applied': True}
 
-    if existing_proj_swipe is None:
-        try:
-            await track_daily_quest_event(db, student.id, "swipes_15")
-            if action in (SwipeAction.like, SwipeAction.superlike):
-                await track_daily_quest_event(db, student.id, "likes_5")
-        except Exception as qe:
-            logger.debug(f"Failed to track project swipe daily quest: {qe}")
+        application.pop('new_swipe', None)
 
     if action in (SwipeAction.like, SwipeAction.superlike):
         background_tasks.add_task(_notify_project_founder, project.user_id)
@@ -4087,14 +4070,20 @@ async def webapp_update_project_profile(
 
 # ─── API: Поисковые фильтры (Возраст, Курс, Факультет, Пол) ───
 class WebAppFiltersRequest(BaseModel):
-    min_age: int = 16
-    max_age: int = 35
+    min_age: StrictInt = Field(18, ge=18, le=60)
+    max_age: StrictInt = Field(60, ge=18, le=60)
     min_year: int = Field(1, ge=1, le=6)
     max_year: int = Field(6, ge=1, le=6)
     university_id: Optional[StrictInt] = None
     years: Optional[List[StrictInt]] = Field(None, max_length=6)
     major: Optional[str] = Field("all", max_length=200)
     gender: Optional[str] = "all"
+
+    @model_validator(mode="after")
+    def validate_age_range(self):
+        if self.min_age > self.max_age:
+            raise ValueError("Проверь диапазон возраста.")
+        return self
 
 
 @router.get("/api/webapp/filters")
@@ -4103,11 +4092,12 @@ async def webapp_get_filters(
 ):
     """Текущая аудитория поиска, не место учёбы владельца."""
     p = student.profile
+    low, high = age_bounds(p)
     school = await db.get(University, p.filter_university_id) if p and p.filter_university_id else None
     return {
         "status": "ok",
-        "min_age": p.filter_min_age if (p and p.filter_min_age) else 16,
-        "max_age": p.filter_max_age if (p and p.filter_max_age) else 35,
+        "min_age": low,
+        "max_age": high,
         "min_year": p.filter_min_year if (p and p.filter_min_year) else 1,
         "max_year": p.filter_max_year if (p and p.filter_max_year) else 6,
         "years": selected_years(p),
@@ -4128,25 +4118,32 @@ async def webapp_save_filters(
     if not p:
         raise HTTPException(409, "Сначала заполни анкету.")
     fields = payload.model_fields_set
+    changes = {}
+    if fields.intersection({"min_age", "max_age"}):
+        low, high = age_bounds(p)
+        low = payload.min_age if "min_age" in fields else low
+        high = payload.max_age if "max_age" in fields else high
+        if low > high:
+            raise HTTPException(422, "Проверь диапазон возраста.")
+        changes.update(filter_min_age=low, filter_max_age=high)
     if "university_id" in fields:
         await _checked_school(db, payload.university_id)
-        p.filter_university_id = payload.university_id
+        changes["filter_university_id"] = payload.university_id
     if "years" in fields:
         years = payload.years or []
         try:
-            p.filter_years = encode_years(years)
+            changes["filter_years"] = encode_years(years)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
-        p.filter_min_year, p.filter_max_year = min(years, default=1), max(years, default=6)
+        changes.update(filter_min_year=min(years, default=1), filter_max_year=max(years, default=6))
     elif fields.intersection({"min_year", "max_year"}):
-        # Клиенты со старой формой передают только диапазон.
-        if payload.min_year > payload.max_year:
+        low = payload.min_year if "min_year" in fields else (p.filter_min_year or 1)
+        high = payload.max_year if "max_year" in fields else (p.filter_max_year or 6)
+        if low > high:
             raise HTTPException(422, "Проверь диапазон курсов.")
-        p.filter_years = None
-        p.filter_min_year, p.filter_max_year = payload.min_year, payload.max_year
-    if fields.intersection({"min_age", "max_age"}):
-        p.filter_min_age = max(16, min(50, payload.min_age))
-        p.filter_max_age = max(p.filter_min_age, min(50, payload.max_age))
+        changes.update(filter_years=None, filter_min_year=low, filter_max_year=high)
+    for key, value in changes.items():
+        setattr(p, key, value)
     if "major" in fields:
         major = clean_major(payload.major or "")
         p.filter_major = None if major in ("all", "") else major
@@ -5521,7 +5518,7 @@ async def webapp_economy_overview(
         get_or_create_daily_quests,
         get_user_inventory,
         DEFAULT_DAILY_QUESTS_CONFIG,
-        STREAK_REWARDS_MAP,
+        STREAK_REWARDS_MAP, stipend_day,
         check_user_can_buy_starter_pack,
     )
     from bot.services.economy_service import get_frame_title
@@ -5529,21 +5526,12 @@ async def webapp_economy_overview(
     from database.crud import MSK_TZ, _to_utc_aware
 
     user = await get_user(db, student.id) or student
-    streak = user.streak_days or 0
-
-    now = datetime.now(timezone.utc)
+    day = stipend_day(user)
+    streak, can_claim_streak = day.streak, day.can_claim
+    now = day.now
     local_now = now.astimezone(MSK_TZ)
     reset = local_now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
-    can_claim_streak = True
-    if user.last_streak_date and _to_utc_aware(user.last_streak_date).astimezone(MSK_TZ).date() == local_now.date():
-        can_claim_streak = False
-
-    gap = (local_now.date() - _to_utc_aware(user.last_streak_date).astimezone(MSK_TZ).date()).days if user.last_streak_date else None
-    if can_claim_streak and not (gap == 1 or (gap == 2 and user.streak_freeze_count)):
-        streak = 0
-    next_streak = streak + 1 if can_claim_streak else streak
-    cycle_day = ((next_streak - 1) % 7) + 1 if next_streak > 0 else 1
-    today_reward = STREAK_REWARDS_MAP.get(cycle_day, 10)
+    cycle_day, today_reward = day.cycle_day, day.reward
 
     is_premium = bool(user.is_premium)
     quest_multiplier = 3 if is_premium else 1
@@ -6334,7 +6322,7 @@ async def webapp_economy_rewind(
     from bot.services.economy_service import get_frame_title
 
     user_mode = student.mode or ModeEnum.dating
-    res = await rewind_last_swipe(db, student.id, mode=user_mode)
+    res = await rewind_last_swipe(db, student.id, mode=user_mode, commit=False)
     success, msg, reverted_id = res[0], res[1], res[2]
     reverted_project_id = getattr(res, "project_id", None)
 
@@ -6403,7 +6391,7 @@ async def webapp_economy_rewind(
 
             cand_privacy = u.privacy if (u and "privacy" in u.__dict__) else None
             if not cand_privacy and u:
-                cand_privacy = await get_or_create_user_privacy(db, u.id)
+                cand_privacy = await db.scalar(select(UserPrivacy).where(UserPrivacy.user_id == u.id))
 
             hide_age = getattr(cand_privacy, "hide_age", False) if cand_privacy else False
             hide_course = getattr(cand_privacy, "hide_course", False) if cand_privacy else False
@@ -6462,6 +6450,11 @@ async def webapp_economy_rewind(
                 "career_work_format": p.career_work_format if user_mode == ModeEnum.career else None,
             }
 
+    if not reverted_profile:
+        await db.rollback()
+        message = 'Карточка недоступна. Шпора не списана.'
+        return {"status": "error", "ok": False, "message": message, "detail": message}
+
     # Подсчитываем оставшиеся шпоры
     inv_res = await db.execute(
         select(UserInventoryItem.quantity).where(
@@ -6469,6 +6462,7 @@ async def webapp_economy_rewind(
         )
     )
     rem = inv_res.scalar_one_or_none() or 0
+    await db.commit()
 
     return {
         "status": "success",

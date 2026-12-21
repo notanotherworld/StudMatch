@@ -21,6 +21,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from database.session import AsyncSessionLocal
+from database.alert_center import claim_job, reminder_allowed
+from database.project_notices import recipient
 from database.models import User, Profile, BroadcastLog, ModeEnum
 from database.crud import MSK_TZ, process_daily_streak_expiration
 from bot.config import settings
@@ -33,8 +35,7 @@ def build_recipients_query(filters: dict):
     Строит SQLAlchemy-запрос для выборки ID пользователей по критериям таргетинга.
     """
     query = select(User.id).join(User.profile, isouter=True).where(
-        User.is_active == True,
-        User.is_fake == False,
+        recipient(),
     )
 
     # 1. Верификация
@@ -174,6 +175,8 @@ async def execute_broadcast_delivery(bot: Bot, broadcast_id: uuid.UUID) -> dict:
     try:
         for uid, src_bot_id in recipients:
             await yield_to_users()
+            if not await reminder_allowed(AsyncSessionLocal, uid):
+                continue
             try:
                 ok_res = None
                 if photo_input:
@@ -304,16 +307,14 @@ async def streak_reminders_loop(bot: Bot) -> None:
                     await _mark_daily_job_run('project_freshness',today_str)
 
             # 1. 18:00 МСК - Мягкое напоминание (сессия БД закрывается ДО отправки в Telegram)
-            if now_msk.hour == 18 and not await _has_daily_job_run("streak_1800", today_str):
-                await _mark_daily_job_run("streak_1800", today_str)
+            if now_msk.hour == 18 and await claim_job(AsyncSessionLocal, "streak_1800", today_str):
                 logger.info("🔥 Запуск рассылки 18:00 МСК для сохранения стриков...")
                 from bot.utils.multi_bot import send_message_to_user
                 recipients_1800 = []
                 async with AsyncSessionLocal() as db:
                     res = await db.execute(
                         select(User.id, User.source_bot_id, User.streak_days, User.last_streak_date, User.last_activity_date, User.today_swipes_count).where(
-                            User.is_active == True,
-                            User.is_fake == False,
+                            recipient(),
                             User.streak_days >= 2,
                         )
                     )
@@ -335,6 +336,8 @@ async def streak_reminders_loop(bot: Bot) -> None:
 
                 for uid, src_bot_id, s_days, needed in recipients_1800:
                     await yield_to_users()
+                    if not await reminder_allowed(AsyncSessionLocal, uid):
+                        continue
                     kb = InlineKeyboardMarkup(inline_keyboard=[[
                         InlineKeyboardButton(text="🔥 Зажечь огонёк (лента)", web_app=WebAppInfo(url=settings.webapp_url))
                     ]])
@@ -356,16 +359,14 @@ async def streak_reminders_loop(bot: Bot) -> None:
                         logger.debug(f"Не удалось отправить 18:00 напоминание стрика {uid}: {e}")
 
             # 2. 22:30 МСК - Срочное напоминание за 1.5 часа
-            if now_msk.hour == 22 and now_msk.minute >= 30 and not await _has_daily_job_run("streak_2230", today_str):
-                await _mark_daily_job_run("streak_2230", today_str)
+            if now_msk.hour == 22 and now_msk.minute >= 30 and await claim_job(AsyncSessionLocal, "streak_2230", today_str):
                 logger.info("⚡️ Запуск срочной рассылки 22:30 МСК для спасения стриков...")
                 from bot.utils.multi_bot import send_message_to_user
                 recipients_2230 = []
                 async with AsyncSessionLocal() as db:
                     res = await db.execute(
                         select(User.id, User.source_bot_id, User.streak_days, User.last_streak_date, User.last_activity_date, User.today_swipes_count).where(
-                            User.is_active == True,
-                            User.is_fake == False,
+                            recipient(),
                             User.streak_days >= 2,
                         )
                     )
@@ -387,6 +388,8 @@ async def streak_reminders_loop(bot: Bot) -> None:
 
                 for uid, src_bot_id, s_days, needed in recipients_2230:
                     await yield_to_users()
+                    if not await reminder_allowed(AsyncSessionLocal, uid):
+                        continue
                     kb = InlineKeyboardMarkup(inline_keyboard=[[
                         InlineKeyboardButton(text="⚡️ Спасти стрик прямо сейчас", web_app=WebAppInfo(url=settings.webapp_url))
                     ]])
@@ -408,8 +411,7 @@ async def streak_reminders_loop(bot: Bot) -> None:
                         logger.debug(f"Не удалось отправить 22:30 напоминание стрика {uid}: {e}")
 
             # 3. 00:05 МСК - Автоматическая обработка сгорания и заморозок (защищена от повтора после рестарта!)
-            if now_msk.hour == 0 and now_msk.minute >= 5 and not await _has_daily_job_run("streak_0005", today_str):
-                await _mark_daily_job_run("streak_0005", today_str)
+            if now_msk.hour == 0 and now_msk.minute >= 5 and await claim_job(AsyncSessionLocal, "streak_0005", today_str):
                 logger.info("🌙 Обработка сгорания и заморозки стриков в 00:05 МСК...")
                 from bot.utils.multi_bot import send_message_to_user
                 async with AsyncSessionLocal() as db:
@@ -418,6 +420,8 @@ async def streak_reminders_loop(bot: Bot) -> None:
                 # Уведомляем тех, кого спасла заморозка
                 for uid, streak in res_dict.get("frozen", []):
                     await yield_to_users()
+                    if not await reminder_allowed(AsyncSessionLocal, uid):
+                        continue
                     kb = InlineKeyboardMarkup(inline_keyboard=[[
                         InlineKeyboardButton(text="🔥 Открыть StudMatch", web_app=WebAppInfo(url=settings.webapp_url))
                     ]])
@@ -435,6 +439,8 @@ async def streak_reminders_loop(bot: Bot) -> None:
                 # Уведомляем тех, у кого серия прервалась, но доступна отработка 48ч
                 for uid, streak in res_dict.get("broken", []):
                     await yield_to_users()
+                    if not await reminder_allowed(AsyncSessionLocal, uid):
+                        continue
                     kb = InlineKeyboardMarkup(inline_keyboard=[[
                         InlineKeyboardButton(text="🩹 Отработать пропуск (25 🎓)", web_app=WebAppInfo(url=settings.webapp_url))
                     ]])

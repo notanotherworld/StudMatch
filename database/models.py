@@ -370,8 +370,8 @@ class Profile(Base):
     target_gender: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)  # "female" / "male" / "all"
 
     # Фильтры поиска для ленты свайпов
-    filter_min_age: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, default=17)
-    filter_max_age: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, default=30)
+    filter_min_age: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, default=18)
+    filter_max_age: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, default=60)
     filter_min_year: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, default=1)
     filter_max_year: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, default=6)
     filter_major: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)

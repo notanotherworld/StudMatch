@@ -45,6 +45,7 @@ async def test_swipe_does_not_wait_for_delivery_or_cleanup(monkeypatch, matched)
     db = AsyncMock()
     db.scalar.return_value = None
     monkeypatch.setattr(b, 'contact_allowed', AsyncMock(return_value=True))
+    monkeypatch.setattr(b, 'profile_allowed', AsyncMock(return_value=True))
     monkeypatch.setattr(b.visibility, 'allowed', AsyncMock(return_value=True))
     ready = asyncio.Event()
     slow = asyncio.Event()
@@ -57,6 +58,7 @@ async def test_swipe_does_not_wait_for_delivery_or_cleanup(monkeypatch, matched)
         ready.set()
     async def save(*args, **kwargs):
         assert cb.answer.await_count == 1
+        kwargs['effects'].changed = True
         return matched
     cb.message.delete.side_effect = slow.wait
     monkeypatch.setattr(crud, 'track_daily_quest_event', AsyncMock())
@@ -134,15 +136,15 @@ async def test_double_click_while_first_is_saving(monkeypatch):
     db = AsyncMock()
     db.scalar.return_value = None
     monkeypatch.setattr(b, 'contact_allowed', AsyncMock(return_value=True))
+    monkeypatch.setattr(b, 'profile_allowed', AsyncMock(return_value=True))
     monkeypatch.setattr(b.visibility, 'allowed', AsyncMock(return_value=True))
     entered, finish = asyncio.Event(), asyncio.Event()
     async def save(*args, **kwargs):
         entered.set()
         await finish.wait()
         return False
-    spend = AsyncMock(return_value=True)
-    monkeypatch.setattr(b, 'deduct_superlike', spend)
-    monkeypatch.setattr(b, 'create_swipe', save)
+    paid_save = AsyncMock(side_effect=save)
+    monkeypatch.setattr(b, 'create_swipe', paid_save)
     monkeypatch.setattr(b, '_deliver_like', AsyncMock())
     monkeypatch.setattr(b, 'send_next_card', AsyncMock())
     monkeypatch.setattr(crud, 'track_daily_quest_event', AsyncMock())
@@ -153,4 +155,5 @@ async def test_double_click_while_first_is_saving(monkeypatch):
     finally:
         finish.set()
         await first
-    spend.assert_awaited_once()
+    paid_save.assert_awaited_once()
+    assert paid_save.await_args.kwargs['charge']

@@ -123,7 +123,7 @@ async def note(message, state):
     await editor(message, data)
 
 
-@router.callback_query(F.data.startswith('pa:'))
+@router.callback_query(F.data.regexp(r'^pa:[0-9a-f]{12}:(?:r[0-9]{1,2}|career|portfolio|message|send|cancel)$'))
 async def change(callback, state, db, user):
     from database import applications as apps
     _, key, action = callback.data.split(':')
@@ -146,10 +146,7 @@ async def change(callback, state, db, user):
         await state.clear()
         await callback.answer('Отклик отправлен' if row['changed'] else 'Заявка уже есть')
         await callback.message.answer('Статус заявки: /applications')
-        if row['changed']:
-            from database.crud import track_daily_quest_event
-            await track_daily_quest_event(db, user.id, 'swipes_15')
-            await track_daily_quest_event(db, user.id, 'likes_5')
+
         from bot.handlers.browse import send_next_card
         await send_next_card(callback.bot, callback.message.chat.id, user, db)
         return await notify(db, row, user.id)
@@ -523,27 +520,33 @@ async def alert_menu(message, db, user):
     opts = await n.settings(db,user.id)
     kb = InlineKeyboardBuilder()
     for key,label in n.MODES.items():
-        kb.button(text=('✓ ' if opts['mode']==key else '')+label,callback_data='pa:mode:'+key)
+        kb.button(text=('✓ ' if opts['mode']==key else '')+label,callback_data='palert:mode:'+key)
     for key,label in [('recommend','Подходящие проекты'),('weekly','Сводка основателя')]:
-        kb.button(text=('✓ ' if opts[key] else '○ ')+label,callback_data=f'pa:{key}:{int(not opts[key])}')
+        kb.button(text=('✓ ' if opts[key] else '○ ')+label,callback_data=f'palert:{key}:{int(not opts[key])}')
     for start,end in [(23,9),(22,8),(0,0)]:
-        kb.button(text=f'{start}:00–{end}:00' if start!=end else 'Без тишины',callback_data=f'pa:quiet:{start}:{end}')
+        kb.button(text=f'{start}:00–{end}:00' if start!=end else 'Без тишины',callback_data=f'palert:quiet:{start}:{end}')
     kb.adjust(2,2,1,1,2,1)
     quiet='нет' if opts['start']==opts['end'] else f"{opts['start']}:00–{opts['end']}:00"
     await message.answer(f"Уведомления проектов · МСК\nТихие часы: {quiet}\nПодборки в 18:00. Сводка основателя — раз в неделю. Избранное и точное время тишины настраиваются в Mini App.",reply_markup=kb.as_markup())
 
 
-@router.callback_query(F.data.startswith('pa:'))
+# Older messages used the draft prefix. Only accept known settings keys there.
+@router.callback_query(F.data.regexp(r'^(?:pa|palert):(?:home|mode|quiet|recommend|weekly)(?::|$)'))
 async def alert_change(callback, db, user):
     from database import project_notices as n
-    _,key,*args=callback.data.split(':')
-    try:
-        if key=='mode':await n.configure(db,user.id,mode=args[0])
-        elif key=='quiet':await n.configure(db,user.id,start=int(args[0]),end=int(args[1]))
-        elif key in ('recommend','weekly'):await n.configure(db,user.id,**{key:args[0]=='1'})
-    except (ValueError,IndexError):
-        await db.rollback()
-        return await callback.answer('Обновите меню')
+    _, key, *args = callback.data.split(':')
+    if key == 'home' and not args:
+        changes = {}
+    elif key == 'mode' and len(args) == 1 and args[0] in n.MODES:
+        changes = {'mode': args[0]}
+    elif key == 'quiet' and len(args) == 2 and all(v.isdecimal() and int(v) < 24 for v in args):
+        changes = {'start': int(args[0]), 'end': int(args[1])}
+    elif key in ('recommend', 'weekly') and args in (['0'], ['1']):
+        changes = {key: args[0] == '1'}
+    else:
+        return await callback.answer('Обновите меню: /projectalerts')
+    if changes:
+        await n.configure(db, user.id, **changes)
     await callback.answer()
     await alert_menu(callback.message,db,user)
 
