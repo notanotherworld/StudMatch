@@ -1,0 +1,78 @@
+#onboardingScreen:has(> .ai-panel) {
+  padding: calc(var(--safe-top, 0px) + 6px) clamp(16px,5vw,28px) calc(var(--safe-bottom, 0px) + 12px);
+  background: var(--bg-main,#f8f9fe);
+  color: var(--text-main,#18181b);
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}
+html.app-amoled #onboardingScreen:has(> .ai-panel) { background: black; }
+.ai-panel {
+  --ink: #5340b8;
+  --wash: #ede9ff;
+  --edge: #d2d3e6;
+  width: min(100%,440px);
+  margin: auto;
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+[data-theme=dark] .ai-panel { --ink:#c4baff; --wash:#302956; --edge:#494863; }
+.ai-bar { display:flex; align-items:center; justify-content:space-between; font-size:14px; }
+.ai-panel button {
+  background:none; border:0; color:inherit; font:inherit; font-weight:600;
+  cursor:pointer; padding:8px; min-height:44px; border-radius:14px;
+}
+.ai-panel button:focus-visible { outline:3px solid var(--ink); outline-offset:2px; }
+.ai-panel button:active { transform:scale(.98); }
+.ai-panel .ai-link { color:var(--ink); font-size:14px; }
+.ai-panel .ai-link:hover { text-decoration:underline; }
+.ai-track { display:flex; gap:5px; }
+.ai-track span { height:4px; background:var(--edge); flex:1; border-radius:4px; }
+.ai-track .ai-filled { background:var(--ink); }
+.ai-body, .ai-foot, .ai-list { display:grid; gap:12px; grid-template-columns:minmax(0,1fr); }
+.ai-body { margin:auto 0; padding:20px 0; animation:ai-arrive .28s ease-out; }
+.ai-foot { gap:4px; }
+.ai-title { font-size:clamp(25px,7vw,34px); line-height:1.12; letter-spacing:-.03em; margin:0; outline:none; text-wrap:balance; }
+.ai-copy, .ai-hint { font-size:16px; color:var(--text-muted,#53617a); margin:0; text-wrap:pretty; }
+.ai-total, .ai-hint { font-size:14px; color:var(--ink); }
+.ai-error { color:var(--text-danger); font-size:14px; }
+.ai-hint:empty, .ai-error:empty { display:none; }
+.ai-panel .ai-primary { background:#5842c8; color:white; padding:14px; min-height:52px; }
+.ai-primary:hover { background:#4936aa; }
+.ai-primary:disabled, .ai-panel[aria-busy=true] button { opacity:.55; cursor:default; }
+.ai-panel .ai-option {
+  display:flex; align-items:center; justify-content:space-between; gap:12px;
+  text-align:left; border:1px solid var(--edge); padding:14px; background:var(--bg-card);
+}
+.ai-list button::after { content:''; flex:none; width:22px; height:22px; border:1px solid var(--edge); border-radius:50%; text-align:center; }
+.ai-list button[aria-pressed=true]::after { content:'✓'; background:#5842c8; color:white; }
+.ai-panel .ai-option[aria-pressed=true], .ai-panel .ai-option:hover { background:var(--wash); border-color:var(--ink); }
+.ai-mascot { display:block; justify-self:center; width:min(80%,30vh,250px); aspect-ratio:1; object-fit:cover; border-radius:32%; animation:ai-pop .6s ease-out; }
+[data-step=signup] .ai-mascot { width:min(44%,20vh); }
+.ai-card {
+  justify-self:center; padding:8px 8px 14px; text-align:center; font-size:14px;
+  background:var(--bg-card); border:1px solid var(--edge); border-radius:24px;
+  box-shadow:0 10px 24px #24195218; cursor:grab; touch-action:pan-y; user-select:none;
+}
+.ai-card .ai-mascot { width:min(62vw,28vh,245px); border-radius:18px; margin:0 auto 10px; }
+.ai-card:active { cursor:grabbing; }
+.ai-pair { display:flex; align-items:center; justify-content:center; padding:8px; }
+.ai-pair > * { width:min(32vw,17vh,130px); aspect-ratio:1; border-radius:50%; border:4px solid var(--bg-main); }
+.ai-pair strong { display:grid; place-items:center; background:var(--wash); color:var(--ink); font-size:24px; margin-right:-18px; }
+.ai-demo p { width:fit-content; padding:10px 14px; border-radius:18px 18px 4px; margin:0 0 8px auto; background:#5842c8; color:white; }
+.ai-demo p + p { margin:0 auto 0 0; color:inherit; background:var(--wash); border-radius:18px 18px 18px 4px; animation:ai-arrive .3s ease-out; }
+.ai-reward { color:var(--ink); }
+@keyframes ai-arrive { from { opacity:0; transform:translateY(8px); } }
+@keyframes ai-pop { from { transform:scale(.84) rotate(-6deg); } 65% { transform:scale(1.035) rotate(2deg); } }
+@media (max-height:650px) {
+  .ai-body, .ai-list { gap:8px; }
+  .ai-body { padding:12px 0; }
+  .ai-panel .ai-option { padding:10px; }
+  .ai-copy { font-size:15px; }
+  .ai-card .ai-mascot { width:21vh; }
+}
+@media (prefers-reduced-motion:reduce) {
+  .ai-panel * { animation:none !important; transition:none !important; }
+}

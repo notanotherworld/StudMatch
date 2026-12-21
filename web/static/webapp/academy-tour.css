@@ -1,0 +1,48 @@
+dialog.academy-tour {
+  position: fixed;
+  inset: 0;
+  box-sizing: border-box;
+  width: 100%; height: 100%; height: 100dvh;
+  max-width: none; max-height: none;
+  margin: 0; border: 0;
+  padding: max(12px, var(--safe-top, 0px), calc(var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px))) 0 max(12px, var(--dock-bottom, 0px), var(--safe-bottom, 0px));
+  overflow: hidden; overscroll-behavior: contain;
+  background: transparent; color: var(--text-main, #18181b);
+  font: inherit;
+}
+.academy-tour::backdrop { background: transparent; }
+.academy-tour .tour-ring {
+  position: absolute; pointer-events: none; border-radius: 16px;
+  box-shadow: 0 0 0 2px #c5baff, 0 0 0 100vmax rgb(8 7 24 / 72%);
+}
+.academy-tour .tour-ring[hidden] { display: block; inset: 0; background: rgb(8 7 24 / 72%); border-radius: 0; }
+.academy-tour .tour-panel {
+  position: absolute; box-sizing: border-box;
+  inset-inline: max(12px, var(--safe-left, 0px), var(--safe-right, 0px));
+  margin: auto; max-width: 430px;
+  max-height: 72%; overflow: auto; overscroll-behavior: contain;
+  background: var(--bg-card, white); border-radius: 22px;
+  border: 1px solid #9487db66; padding: 18px;
+  box-shadow: 0 12px 40px rgb(0 0 0 / 28%);
+  text-align: left; overflow-wrap: anywhere;
+}
+html.app-amoled[data-theme=dark] .academy-tour .tour-panel { background: #000; }
+.academy-tour .tour-meta, .academy-tour .tour-controls { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.academy-tour .tour-meta { font-size: 13px; font-weight: 700; }
+.academy-tour progress { display: block; margin: 8px 0 12px; width: 100%; height: 6px; accent-color: #8561ee; }
+.academy-tour h2 { margin: 0; font-size: 20px; line-height: 1.2; }
+.academy-tour p { margin: 8px 0; font-size: 15px; line-height: 1.4; }
+.academy-tour #tour-note { font-size: 13px; color: var(--text-muted, #53617a); }
+.academy-tour .tour-controls { margin-top: 14px; }
+.academy-tour button {
+  flex: 1; min-height: 46px; padding: 8px; cursor: pointer;
+  border: none; border-radius: 14px; background: #9380da26;
+  color: inherit; font: inherit; font-weight: 650; touch-action: manipulation;
+}
+.academy-tour button:last-child { background: #5d38cf; color: white; }
+.academy-tour button:focus-visible { outline: 2px solid var(--text-main, #18181b); outline-offset: 3px; }
+@media (max-height: 500px) {
+  .academy-tour .tour-panel { max-width: 580px; padding: 12px; }
+  .academy-tour progress { margin: 4px 0; }
+  .academy-tour p, .academy-tour .tour-controls { margin: 5px 0 0; }
+}

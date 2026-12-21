@@ -1333,7 +1333,8 @@ async def webapp_send_message(
     }
 
 
-from web.services import chat_actions, chat_media
+from web.services import academy, chat_actions, chat_media
+academy.install(router)
 chat_actions.install(router)
 chat_media.install(router)
 

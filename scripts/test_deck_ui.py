@@ -19,7 +19,7 @@ def profile(uid):
 
 
 @asynccontextmanager
-async def deck(api):
+async def deck(api, *, academy=False):
     pw = pytest.importorskip("playwright.async_api")
     web = Path(__file__).resolve().parents[1] / "web"
     html = Environment(loader=FileSystemLoader(web / "templates")).get_template("webapp.html").render(
@@ -28,6 +28,9 @@ async def deck(api):
     user = {"id": 100001, "mode": "dating", "is_complete": True, "name": "Анна", "age": 21,
             "year": 3, "major": "Физика", "university_id": None, "university_locked": False, "rewind_count": 2}
     errors = []
+    if academy:
+        user['id'] = 88
+        user['is_complete'] = False
 
     async def route(req):
         url = urlsplit(req.request.url)
@@ -35,6 +38,8 @@ async def deck(api):
             return await req.fulfill(status=204)
         if url.path == "/app":
             return await req.fulfill(content_type="text/html", body=html)
+        if academy and url.path.startswith('/static/webapp/academy-'):
+            return await req.fulfill(path=web / 'static/webapp' / Path(url.path).name)
         if url.path.startswith("/static/webapp/icons/") and Path(url.path).suffix == ".svg":
             return await req.fulfill(path=web / "static/webapp/icons" / Path(url.path).name)
         if url.path in {"/static/webapp/webapp.js", "/static/webapp/webapp.css",
@@ -66,7 +71,8 @@ async def deck(api):
             await page.add_init_script("window.links=[]; window.open = url => window.links.push(url)")
             await page.goto("https://deck.test/app?dev=1")
             await page.locator("#smCookieBannerNecessary").evaluate("el => el.click()")
-            await page.locator("#onboardingCloseBtn").click()
+            if not academy:
+                await page.locator("#onboardingCloseBtn").click()
             yield page
             assert not errors
         finally:

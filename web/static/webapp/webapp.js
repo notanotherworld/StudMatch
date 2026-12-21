@@ -124,6 +124,7 @@
       const savedId = localStorage.getItem("studmatch_tg_user_id");
       if (activeId && savedId && String(activeId) !== String(savedId)) {
         console.log("[StudMatch] Active user mismatch detected on visibility change. Switching user...");
+        academy?.reset();
         if (document.getElementById("signupDialog")?.open) closeSignup();
         authenticateUser();
       }
@@ -724,6 +725,7 @@
 
   let sessionEnded = false;
   function endMiniSession() {
+    academy?.reset();
     sessionEnded = true;
     resetAllClientState();
     const notice = document.createElement('p');
@@ -9276,10 +9278,10 @@
               </section>
               <section class="ph-panel">
                 <h3 class="ph-group">Помощь и документы</h3>
-              <div class="profile-menu-item" id="btnOpenOnboarding">
-                <span>${uiIcon("sparkles").outerHTML} О платформе и подарке</span>
-                <span>→</span>
-              </div>
+              <button type="button" class="profile-menu-item" id="btnOpenOnboarding">
+                <span>${uiIcon("sparkles").outerHTML} Академия StudMatch · Обучение</span>
+                <span aria-hidden="true">→</span>
+              </button>
               <div class="profile-menu-item" id="btnOpenSupport">
                 <span><img class="sm-icon" src="/static/webapp/icons/chat.svg" alt="" /> Поддержка и обратная связь</span>
                 <span>→</span>
@@ -10609,6 +10611,7 @@
       state.currentUser.is_complete = true;
       closeSignup();
       switchTab("profile", true);
+      void academy?.registered();
       triggerHaptic("success");
       showAppToast(result.is_visible ? "Анкета сохранена и видна в поиске" : "Анкета сохранена и скрыта из поиска");
     } catch (error) {
@@ -10647,7 +10650,20 @@
   const defaultProfileTitle = profileTitle?.textContent;
   const defaultProfileDesc = profileDesc?.textContent;
 
+  const academy = window.academyFlow && window.academyIntro && window.academyTour ? window.academyFlow({
+    root:onboardingScreen, user:()=>state.currentUser, api:apiFetch, signup:openSignup,
+    explore:()=>switchTab('explore'), toast:showAppToast,
+    balance:value=>{state.currentUser.credits_balance=value;updateHeaderUser();},
+    goal:mode=>{
+      if(['dating','career','projects'].includes(mode) && state.currentUser?.mode!==mode) setMode(mode);
+    },
+    blocked:()=>state.activeTab!=='explore'||signupDialog.open||!!document.querySelector('dialog[open]')||
+      !!tg?.initDataUnsafe?.start_param||!!new URLSearchParams(tg?.initData||'').get('start_param')||
+      /(?:[?&#]|^)(?:chat|startapp|tgWebAppStartParam)=/.test(location.search+location.hash)
+  }) : null;
+
   function openOnboarding(force = false) {
+    if (academy) return academy.open(force);
     if (!onboardingScreen) return;
     if (!force && localStorage.getItem("studmatch_onboarded") === "1") {
       return;
@@ -10700,6 +10716,7 @@
     }
   }, { passive: true });
   onboardingScreen?.addEventListener("touchend", (e) => {
+    if (academy) return;
     if (e.changedTouches && e.changedTouches.length > 0) {
       touchEndX = e.changedTouches[0].screenX;
       const diffX = touchEndX - touchStartX;

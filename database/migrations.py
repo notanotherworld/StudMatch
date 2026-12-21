@@ -658,14 +658,14 @@ ALEMBIC_SYNC_STATEMENT = """
     BEGIN
         IF EXISTS (SELECT FROM information_schema.tables WHERE table_name = 'alembic_version') THEN
             ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(128);
-            IF NOT EXISTS (SELECT 1 FROM alembic_version WHERE version_num = '062_chat_plus') THEN
+            IF NOT EXISTS (SELECT 1 FROM alembic_version WHERE version_num = '063_academy') THEN
                 INSERT INTO first_matches (user_id, mode, matched_at) SELECT uid, kind, MIN(stamp) FROM (SELECT user1_id AS uid, CAST(mode AS VARCHAR) AS kind, created_at AS stamp FROM matches WHERE project_id IS NULL UNION ALL SELECT user2_id, CAST(mode AS VARCHAR), created_at FROM matches WHERE project_id IS NULL) AS pairs WHERE kind IN ('dating','career') GROUP BY uid, kind ON CONFLICT (user_id, mode) DO UPDATE SET matched_at = excluded.matched_at WHERE excluded.matched_at < first_matches.matched_at;
-                UPDATE alembic_version SET version_num = '062_chat_plus';
+                UPDATE alembic_version SET version_num = '063_academy';
             END IF;
         ELSE
             CREATE TABLE alembic_version (version_num VARCHAR(128) NOT NULL, CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num));
             INSERT INTO first_matches (user_id, mode, matched_at) SELECT uid, kind, MIN(stamp) FROM (SELECT user1_id AS uid, CAST(mode AS VARCHAR) AS kind, created_at AS stamp FROM matches WHERE project_id IS NULL UNION ALL SELECT user2_id, CAST(mode AS VARCHAR), created_at FROM matches WHERE project_id IS NULL) AS pairs WHERE kind IN ('dating','career') GROUP BY uid, kind ON CONFLICT (user_id, mode) DO UPDATE SET matched_at = excluded.matched_at WHERE excluded.matched_at < first_matches.matched_at;
-            INSERT INTO alembic_version (version_num) VALUES ('062_chat_plus');
+            INSERT INTO alembic_version (version_num) VALUES ('063_academy');
         END IF;
     END $$;
 """
@@ -877,7 +877,8 @@ async def ensure_database_schema(engine: AsyncEngine) -> None:
     async with engine.begin() as conn:
         await conn.run_sync(upgrade_shop)
         from database.models import WheelWin, MarketEvent, DiscoverySettings, MiniSession
-        from database.models import AlertCenter, AccountBlock
+        from database.models import AlertCenter, AccountBlock, AcademyProgress
+        await conn.run_sync(AcademyProgress.__table__.create, checkfirst=True)
         await conn.execute(text('ALTER TABLE users ADD COLUMN IF NOT EXISTS deactivated BOOLEAN NOT NULL DEFAULT FALSE'))
         for model in (MiniSession, AlertCenter, AccountBlock):
             await conn.run_sync(model.__table__.create, checkfirst=True)

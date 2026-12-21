@@ -1009,6 +1009,18 @@ class ShopItem(Base):
 # ─────────────────────────────────────────────────────────────
 # Внутренняя экономика: История транзакций («Зачёты» 🎓)
 # ─────────────────────────────────────────────────────────────
+class AcademyProgress(Base):
+    __tablename__ = 'academy_progress'
+
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('users.id', ondelete='CASCADE'), primary_key=True, autoincrement=False)
+    step: Mapped[str] = mapped_column(String(24), server_default='welcome')
+    goals: Mapped[List[str]] = mapped_column(JSON, server_default='[]')
+    completed: Mapped[List[int]] = mapped_column(JSON, server_default='[]')
+    paid: Mapped[List[int]] = mapped_column(JSON, server_default='[]')
+    skipped: Mapped[bool] = mapped_column(Boolean, server_default=text('false'))
+    premium_granted: Mapped[bool] = mapped_column(Boolean, server_default=text('false'))
+
+
 class EconomyTransaction(Base):
     __tablename__ = "economy_transactions"
     __table_args__ = (

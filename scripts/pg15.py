@@ -88,7 +88,7 @@ async def checks(engine, data):
                 await ensure_database_schema(engine)
                 warnings.assert_not_called()
             async with session() as db:
-                assert (await db.execute(text('select version_num from alembic_version'))).scalar_one() == '062_chat_plus'
+                assert (await db.execute(text('select version_num from alembic_version'))).scalar_one() == '063_academy'
                 if startup == 0:
                     from database.models import Profile
                     db.add_all([User(id=101, superlike_balance=3), User(id=102), User(id=103)])
@@ -156,6 +156,18 @@ async def checks(engine, data):
         async with session() as db:
             assert (await db.scalars(select(ChatMessage).where(ChatMessage.match_id==mid))).one().client_message_id==key
         print('PASS concurrent chat retry and single effects')
+        from web.services.academy import Action
+        from database.models import AcademyProgress
+        apply_lesson = next(route.endpoint for route in api.router.routes
+                            if route.name == 'academy_action')
+        async def lesson(db):
+            data = await apply_lesson(Action(action='signup'), SimpleNamespace(id=102), db)
+            return data['awarded']
+        assert sorted(await race(lesson)) == [0, 5]
+        async with session() as db:
+            progress = await db.get(AcademyProgress, 102)
+            assert progress.paid == [2] and not progress.premium_granted
+        print('PASS concurrent Academy award once')
         await sessions()
     finally:
         await engine.dispose()
