@@ -44,7 +44,7 @@ async def deck(api, *, academy=False):
             return await req.fulfill(path=web / "static/webapp/icons" / Path(url.path).name)
         if url.path in {"/static/webapp/webapp.js", "/static/webapp/webapp.css",
                         "/static/webapp/chat-actions.js", "/static/webapp/chat-layout.js",
-                        "/static/webapp/chat-media.js", "/static/webapp/form-drafts.js",
+                        "/static/webapp/chat-media.js", "/static/webapp/form-drafts.js", "/static/webapp/invite-cards.js",
                         "/static/webapp/assets/mascot_hero_3d.jpg"}:
             return await req.fulfill(path=web / url.path.lstrip("/"))
         if url.path == "/api/webapp/profile/mode":

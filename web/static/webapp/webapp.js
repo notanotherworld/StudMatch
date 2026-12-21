@@ -2449,6 +2449,7 @@
         if (!res?._httpOk || !/^https:\/\/t\.me\/[a-zA-Z0-9_]+\?start=iv_[\w-]{24}$/.test(res.url)) throw new Error();
         field.value = res.url;
         share.hidden = copy.hidden = field.hidden = false;
+        if (res.matrix) window.inviteCards?.(copy, res.matrix, current);
         status.textContent = '';
       } catch {
         if (!current()) return;

@@ -584,7 +584,12 @@ async def personal_invite(student: User = Depends(get_current_student), db: Asyn
     if not code:
         raise HTTPException(403, 'Сначала завершите регистрацию')
     await db.commit()
-    return {'url': f"https://t.me/{settings.BOT_USERNAME.lstrip('@')}?start={code}"}
+    from functools import partial
+    from starlette.concurrency import run_in_threadpool
+    import segno
+    url = f"https://t.me/{settings.BOT_USERNAME.lstrip('@')}?start={code}"
+    qr = await run_in_threadpool(partial(segno.make_qr, url, error='m'))
+    return {'url': url, 'matrix': [''.join(map(str, row)) for row in qr.matrix]}
 
 
 @router.get("/api/webapp/feed")
