@@ -30,6 +30,22 @@ async def campus(db, uid, lock=False):
 def install(router, student, session):
     path = "/api/webapp/ambassador"
 
+    from fastapi import Query
+    from services.partner_desk import overview
+
+    @router.get(path + "/desk")
+    async def partner_desk(
+        response: Response,
+        page: int = Query(1, ge=1, le=1000000),
+        user=Depends(student),
+        db=Depends(session),
+    ):
+        response.headers["Cache-Control"] = "private, no-store"
+        data = await overview(db, user.id, page)
+        if data is None:
+            raise HTTPException(403, "Кабинет недоступен")
+        return data
+
     @router.get(path)
     async def partner_status(
         response: Response, user=Depends(student), db=Depends(session)

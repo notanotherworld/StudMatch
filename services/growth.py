@@ -163,22 +163,7 @@ async def settle(db, pid, paid):
     )
     if not approved:
         return 0
-    active = await db.scalar(
-        select(func.count())
-        .select_from(GrowthReferral)
-        .join(User, User.id == GrowthReferral.buyer_id)
-        .where(
-            GrowthReferral.partner_id == link.partner_id,
-            GrowthReferral.activated_at <= paid,
-            User.email_verified,
-            User.referrer_id == GrowthReferral.partner_id,
-            select(Profile.user_id)
-            .where(Profile.user_id == User.id, Profile.is_complete)
-            .exists(),
-            eligible(),
-            User.consent_given,
-        )
-    )
+    active = await active_count(db, link.partner_id, paid)
     preview = Preview()
     delta = preview.record(
         p,
@@ -208,4 +193,23 @@ async def reverse(db, pid, cumulative):
         return 0
     return await append(
         db, pid, snap, cumulative, snap.net(cumulative) - snap.net(last.refunded)
+    )
+
+
+async def active_count(db, partner_id, paid):
+    return await db.scalar(
+        select(func.count())
+        .select_from(GrowthReferral)
+        .join(User, User.id == GrowthReferral.buyer_id)
+        .where(
+            GrowthReferral.partner_id == partner_id,
+            GrowthReferral.activated_at <= paid,
+            User.email_verified,
+            User.referrer_id == GrowthReferral.partner_id,
+            select(Profile.user_id)
+            .where(Profile.user_id == User.id, Profile.is_complete)
+            .exists(),
+            eligible(),
+            User.consent_given,
+        )
     )

@@ -1,6 +1,6 @@
 window.bindPartner = (button, api, owner, edit) => {
   const id = owner(), url = '/api/webapp/ambassador';
-  const labels = {approved:'Заявка одобрена', rejected:'Заявка отклонена', pending:'На рассмотрении', disabled:'Участие приостановлено'};
+  const labels = {approved:'Личный кабинет', rejected:'Заявка отклонена', pending:'На рассмотрении', disabled:'Участие приостановлено'};
   const alive = () => button.isConnected && id === owner();
   function notify(data) {
     if (alive() && data?._httpOk && labels[data.status]) button.textContent = `Амбассадор · ${labels[data.status]}`;
@@ -40,6 +40,12 @@ window.bindPartner = (button, api, owner, edit) => {
         notify(data);
         if (data.status==='new') {form.hidden=false;status.textContent='';}
         else if(data.status==='ineligible') {choose.hidden=false;status.textContent='Проверь вуз в анкете и статус аккаунта.';}
+        else if(data.status==='approved') {
+          modal.querySelector('h2').textContent='Кабинет амбассадора';
+          modal.querySelector('p').textContent='Только прямые приглашения. Регистрация сама по себе не приносит комиссию.';
+          status.textContent='';
+          partnerDashboard(modal,close,api,url,()=>modal.open && modal.isConnected && owner()===id);
+        }
         else if(labels[data.status]) status.textContent=[labels[data.status],data.reason].filter(Boolean).join(': ');
         else throw Error();
       } catch {
@@ -51,3 +57,84 @@ window.bindPartner = (button, api, owner, edit) => {
     document.body.append(modal); modal.showModal(); run(false);
   };
 };
+
+
+function partnerDashboard(modal, close, api, url, current) {
+  const panel = document.createElement('section');
+  panel.id = 'partnerDesk';
+  close.before(panel);
+  const notice = modal.querySelector('[role=status]');
+  const money = n => (n/100).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})+' ₽';
+  const add = (parent,tag,text) => {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    parent.append(el);
+    return el;
+  };
+  function action(parent,label,fn) {
+    const btn = add(parent,'button',label);
+    btn.style.cssText='display:block;width:100%;margin:8px 0;padding:10px;min-height:44px;background:#6032b3;color:white;border:0;border-radius:14px;font:inherit';
+    btn.onclick=fn;
+    return btn;
+  }
+  let busy=false;
+  async function load(page) {
+    if (!current() || busy) return;
+    busy=true;
+    notice.textContent='Загружаем кабинет…';
+    panel.setAttribute('aria-busy','true');
+    try {
+      const d=await api(`${url}/desk?page=${page}`);
+      if (!current()) return;
+      if (d?.httpStatus===403) {
+        panel.replaceChildren(); notice.textContent='Доступ к кабинету приостановлен.';return;
+      }
+      if (!d?._httpOk || !Array.isArray(d.history) || !Array.isArray(d.tiers)) throw Error();
+      const view=document.createDocumentFragment();
+      const hero=add(view,'div','');
+      hero.style.cssText='padding:16px;border-radius:18px;background:linear-gradient(120deg,#5428ac,#932978);color:white;line-height:1.55';
+      const level=d.tiers.findIndex(t=>t[1]===d.rate)+1;
+      add(hero,'strong',`Уровень ${level} · ${d.rate}%`).style.fontSize='22px';
+      add(hero,'div',`Зарегистрировались: ${d.registered}`);
+      add(hero,'div',`Активные студенты: ${d.active}`);
+      if (d.next) {
+        const bar=add(hero,'progress','');
+        bar.style.cssText='width:100%;accent-color:#ffc4e5';
+        bar.max=d.next;bar.value=d.active;
+        bar.setAttribute('aria-label','Активные приглашённые');
+        add(hero,'div',`До ставки ${d.tiers[level][1]}% осталось: ${d.next-d.active}`);
+      } else add(hero,'div','Максимальная ставка');
+      const info=add(view,'details','');
+      add(info,'summary','Как рассчитывается ставка?').style.cssText='padding:14px 0;cursor:pointer';
+      add(info,'p','Нужны заполненная анкета, верификация и активность в три разных дня. Новая ставка применяется только к следующим покупкам.');
+      for (const [n,p] of d.tiers) add(info,'div',`От ${n} активных · ${p}%`);
+      action(view,'Пригласить друзей',()=>{
+        if (current()) { modal.close();document.getElementById('profileInvite')?.click(); }
+      }).id='deskInvite';
+      add(view,'h3','Тестовый расчёт');
+      add(view,'p','Это симуляция, не баланс к выплате. Вывод денег отключён.');
+      for (const [title,value] of [['Начислено',d.credited],['Возвраты',d.reversed],['Итого',d.net]]) {
+        const row=add(view,'div',title);
+        row.style.cssText='display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 0';
+        add(row,'strong',money(value));
+      }
+      add(view,'h3','История операций');
+      if (!d.history.length) add(view,'p','На этой странице пока нет операций.');
+      for (const item of d.history) {
+        const row=add(view,'div','');
+        row.style.cssText='border-top:1px solid #9283ae55;padding:12px 0';
+        add(row,'strong',`${item.kind==='refund'?'Возврат':'Начисление'} · ${money(item.delta)}`);
+        add(row,'div',`${new Date(item.date).toLocaleString('ru-RU')} · ${item.percent}%`).style.fontSize='14px';
+      }
+      if (page>1) action(view,'Предыдущие операции',()=>load(page-1));
+      if (d.more) action(view,'Следующие операции',()=>load(page+1));
+      panel.replaceChildren(view);notice.textContent='';modal.scrollTop=0;
+    } catch {
+      if (!current()) return;
+      notice.textContent='Не удалось обновить кабинет.';
+      action(notice,'Повторить',()=>load(page)).id='deskRetry';
+      modal.scrollTop=0;
+    } finally { busy=false;panel.setAttribute('aria-busy','false'); }
+  }
+  load(1);
+}
