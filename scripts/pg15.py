@@ -88,7 +88,7 @@ async def checks(engine, data):
                 await ensure_database_schema(engine)
                 warnings.assert_not_called()
             async with session() as db:
-                assert (await db.execute(text('select version_num from alembic_version'))).scalar_one() == '066_growth'
+                assert (await db.execute(text('select version_num from alembic_version'))).scalar_one() == '067_invites'
                 if startup == 0:
                     from database.models import Profile
                     db.add_all([User(id=101, superlike_balance=3), User(id=102), User(id=103)])
@@ -108,6 +108,28 @@ async def checks(engine, data):
                     return await operation(db)
 
             return await asyncio.wait_for(asyncio.gather(worker(), worker()), 20)
+
+        from services import invites
+        async with session() as db:
+            db.add_all([User(id=741, consent_given=True), User(id=742, consent_given=True), User(id=743)])
+            await db.commit()
+        async def issue_link(db):
+            code = await invites.issue(db, 741)
+            await db.commit()
+            return code
+        codes = await race(issue_link)
+        assert codes[0] and codes[0] == codes[1]
+        async with session() as db:
+            codes[1] = await invites.issue(db, 742)
+            await db.commit()
+        async def compete(db):
+            won = await invites.bind(db, 743, codes.pop())
+            await db.commit()
+            return won
+        assert sorted(await race(compete)) == [False, True]
+        async with session() as db:
+            assert (await db.get(User, 743)).referrer_id in (741, 742)
+        print('PASS concurrent invitation issue and competing senders')
 
         async def swipe(db):
             effects = crud.SwipeEffects()

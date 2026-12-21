@@ -157,6 +157,8 @@ def verify_telegram_init_data(init_data: str, bot_token: str) -> Optional[Dict[s
                 identity = json.loads(user_raw)
                 if parsed_data.get('start_param','').startswith('px_'):
                     identity['_project_link'] = parsed_data['start_param']
+                elif parsed_data.get('start_param','').startswith(('iv_', 'ref_')):
+                    identity['_invite'] = parsed_data['start_param']
                 return identity
         else:
             logger.warning(
@@ -440,6 +442,11 @@ async def webapp_auth(
         raise HTTPException(status_code=403, detail="Аккаунт заблокирован администрацией.")
 
     now = datetime.now(timezone.utc)
+    if tg_user.get('_invite') and not user.consent_given:
+        from services.invites import bind
+        if await bind(db,user.id,tg_user['_invite']):
+            await db.commit()
+            await db.refresh(user, ['referrer_id'])
     if tg_user.get('_project_link') and not user.consent_given:
         from database.project_links import visit
         await visit(db, user.id, tg_user['_project_link'])
@@ -563,6 +570,16 @@ async def webapp_logout(response: Response, request: Request = None, db: AsyncSe
 
 
 # ─── API: Лента свайпов (Feed) ───────────────────────────────
+@router.post('/api/webapp/invite')
+async def personal_invite(student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from services.invites import issue
+    code = await issue(db, student.id)
+    if not code:
+        raise HTTPException(403, 'Сначала завершите регистрацию')
+    await db.commit()
+    return {'url': f"https://t.me/{settings.BOT_USERNAME.lstrip('@')}?start={code}"}
+
+
 @router.get("/api/webapp/feed")
 async def webapp_feed(
     student: User = Depends(get_current_student),

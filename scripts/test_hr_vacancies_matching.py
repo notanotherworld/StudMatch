@@ -681,8 +681,8 @@ def test_t1_f1_01_alembic_034_metadata_and_ddl():
         assert tbl in src, f"Missing table {tbl} in 034 migration"
 
     all_ddl = "\n".join(MIGRATION_STATEMENTS) + "\n" + ALEMBIC_SYNC_STATEMENT
-    assert "UPDATE alembic_version SET version_num = '066_growth'" in ALEMBIC_SYNC_STATEMENT
-    assert "INSERT INTO alembic_version (version_num) VALUES ('066_growth')" in ALEMBIC_SYNC_STATEMENT
+    assert "UPDATE alembic_version SET version_num = '067_invites'" in ALEMBIC_SYNC_STATEMENT
+    assert "INSERT INTO alembic_version (version_num) VALUES ('067_invites')" in ALEMBIC_SYNC_STATEMENT
     assert "vacancy_id IS NULL" in all_ddl and "vacancy_id IS NOT NULL" in all_ddl
 
 

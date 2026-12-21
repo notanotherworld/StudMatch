@@ -782,6 +782,12 @@ class ShopReceipt(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class InviteCode(Base):
+    __tablename__ = 'invite_codes'
+    user_id: Mapped[int] = mapped_column(ForeignKey('users.id'), primary_key=True)
+    code: Mapped[str] = mapped_column(String(27), unique=True)
+
+
 class GrowthPartner(Base):
     __tablename__ = 'growth_partners'
     user_id: Mapped[int] = mapped_column(ForeignKey('users.id'), primary_key=True)

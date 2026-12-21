@@ -91,6 +91,8 @@ async def test_tiny_pool_and_review():
         if path == "feed":
             feeds.append(query)
             return {"profiles": [profile(1), profile("1")]}
+        if path == 'invite':
+            return {'url':'https://t.me/StudTestBot?start=iv_'+'z'*24}
         if path == 'projects/feed':
             return {'projects': []}
         if path == "swipe":
@@ -116,7 +118,9 @@ async def test_tiny_pool_and_review():
         assert len(writes) == 2
         assert not await page.get_by_role("button", name="Посмотреть пропущенные").is_visible()
         await page.locator('#inviteDeckBtn').click()
+        await page.wait_for_function('links.length>0')
         assert await page.evaluate('links[0].includes("t.me/share/url")')
+        assert await page.evaluate('new URL(links[0]).searchParams.get("url")') == 'https://t.me/StudTestBot?start=iv_'+'z'*24
         await page.locator('#projectsDeckBtn').click()
         await page.get_by_text('Новых рекомендаций пока нет', exact=True).wait_for()
         assert await page.is_visible('#emptyCatalogBtn')

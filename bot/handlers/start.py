@@ -149,18 +149,11 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext,
         if target:
             await state.update_data(project_link=command.args)
 
-    # Обработка реферальной ссылки (start=ref_123456)
-    if command.args and command.args.startswith("ref_") and not user.referrer_id:
-        try:
-            ref_id = int(command.args.split("ref_")[1])
-            if ref_id != user.id:
-                # Проверяем существование реферера в БД (#9)
-                referrer = await get_user(db, ref_id)
-                if referrer:
-                    user.referrer_id = ref_id
-                    await db.commit()
-        except Exception:
-            pass
+    if command.args and command.args.startswith(('iv_', 'ref_')) and not user.consent_given:
+        from services.invites import bind
+        if await bind(db, user.id, command.args):
+            await db.commit()
+            await db.refresh(user, ['referrer_id'])
 
     hr_token = _extract_hr_token(command.args)
 

@@ -209,7 +209,7 @@ async def cancel_or_route_menu_during_profile(message: Message, state: FSMContex
         await show_settings(message, user, state)
     elif text_val in {"🪢 Пригласить друга (+50 🎓)", "🪢 Пригласить друзей (+3 ⭐️)", "Пригласить друга", "/ref"}:
         from bot.handlers.settings import show_referral_link
-        await show_referral_link(message, user, state)
+        await show_referral_link(message, user, db, state)
     elif text_val == "/menu":
         await message.answer("📋 <b>Главное меню:</b>", parse_mode="HTML", reply_markup=main_menu_keyboard())
     elif text_val == "/start":

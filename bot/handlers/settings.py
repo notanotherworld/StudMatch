@@ -816,11 +816,16 @@ async def show_buy(callback: CallbackQuery, user: User):
 )
 @router.message(StateFilter("*"), Command("ref"))
 @router.callback_query(F.data == "settings:ref_link")
-async def show_referral_link(event, user: User, state: FSMContext = None):
+async def show_referral_link(event, user: User, db: AsyncSession, state: FSMContext = None):
     if state:
         await state.clear()
     bot_info = await event.bot.get_me()
-    ref_url = f"https://t.me/{bot_info.username}?start=ref_{user.id}"
+    from services.invites import issue
+    code = await issue(db, user.id)
+    if not code:
+        return await event.answer('Сначала завершите регистрацию')
+    await db.commit()
+    ref_url = f"https://t.me/{bot_info.username}?start={code}"
 
     from urllib.parse import quote
     from aiogram.utils.keyboard import InlineKeyboardBuilder

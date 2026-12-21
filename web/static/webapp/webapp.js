@@ -960,8 +960,8 @@
 
       // Попытка восстановить активную сессию из сохранённого токена (только если аккаунт совпадает)
       // A project invitation is attributed only through verified Telegram initData.
-      const projectLaunch = /^px_[A-Za-z0-9_-]{24}$/.test(new URLSearchParams(initData).get('start_param') || '');
-      const tokenToTry = (!projectLaunch && !isAccountMismatch && savedToken) ? savedToken : null;
+      const signedLaunch = /^(?:(?:px|iv)_[A-Za-z0-9_-]{24}|ref_[0-9]{1,19})$/.test(new URLSearchParams(initData).get('start_param') || '');
+      const tokenToTry = (!signedLaunch && !isAccountMismatch && savedToken) ? savedToken : null;
       if (tokenToTry) {
         try {
           const profRes = await fetch("/api/webapp/profile", {
@@ -2415,11 +2415,20 @@
   const reviewSkippedBtn = document.getElementById("reviewSkippedBtn");
   reviewSkippedBtn.addEventListener("click", () => loadFeed(true));
   document.getElementById("projectsDeckBtn").onclick = () => setMode("projects");
-  document.getElementById("inviteDeckBtn").onclick = () => {
-    const query = new URLSearchParams({url: location.origin, text: "Присоединяйся к StudMatch!"});
-    const link = `https://t.me/share/url?${query}`;
-    if (window.Telegram?.WebApp?.openTelegramLink) window.Telegram.WebApp.openTelegramLink(link);
-    else window.open(link, "_blank", "noopener");
+  document.getElementById('inviteDeckBtn').onclick = async function () {
+    const owner = state.currentUser?.id;
+    this.disabled = true;
+    try {
+      const res = await apiFetch('/api/webapp/invite', {method:'POST'});
+      if (state.currentUser?.id !== owner) return;
+      if (!res?._httpOk || !res.url) throw new Error();
+      const query = new URLSearchParams({url:res.url,text:'Присоединяйся к StudMatch!'});
+      const link = `https://t.me/share/url?${query}`;
+      if (window.Telegram?.WebApp?.openTelegramLink) window.Telegram.WebApp.openTelegramLink(link);
+      else window.open(link, '_blank', 'noopener');
+    } catch {
+      showAppToast('Не удалось получить приглашение. Попробуйте ещё раз.');
+    } finally { this.disabled = false; }
   };
   const viewedIds = new Set();
   let reviewingSkipped = false;
