@@ -6597,6 +6597,7 @@
 
   // Открытие диалога
   async function openChat(matchId, initialDraft = "") {
+    resetPersonal();
     if (!matchId) return;
     currentChatKind = "regular";
     currentChatVacancyRole = "candidate";
@@ -6700,7 +6701,7 @@
 
       // Отрисовываем сообщения
       if (chatLoadingSpinner) chatLoadingSpinner.style.display = "none";
-      renderChatMessages(data.messages || []);
+      initPersonal(data);
 
       // Проверка прав приватности на отправку сообщений
       const chatBlockedBanner = document.getElementById("chatBlockedBanner");
@@ -6787,6 +6788,8 @@
     if (!matchId) return;
     const resolvedRole = role === "hr" ? "hr" : "candidate";
     currentChatKind = "vacancy";
+    resetPersonal();
+    chatInputText.maxLength = 1000;
     currentChatVacancyRole = resolvedRole;
 
     const giftBtnEl = document.getElementById("chatSendGiftBtn");
@@ -6918,6 +6921,8 @@
 
   // Закрытие диалога
   function closeChat() {
+    ++chatOpenSeq;
+    resetPersonal();
     triggerHaptic("light");
     const closedKind = currentChatKind;
     if (chatScreenModal) chatScreenModal.style.display = "none";
@@ -7309,10 +7314,171 @@
   }
 
   // Отправка текстового сообщения
+  let room = null;
+  const pendingPersonal = new Map();
+  const olderButton = document.getElementById('chatOlder');
+  function resetPersonal() {
+    window.chatLayout?.(null);
+    if(room){window.chatActions?.switchRoom(null);window.chatMedia?.switchRoom(null);}
+    room?.observer.disconnect();
+    room = null;
+    if (olderButton) olderButton.hidden = true;
+  }
+  function validRoom(r) {
+    return r && r === room && r.seq === chatOpenSeq && r.uid === String(state.currentUser?.id);
+  }
+  function personalRow(id) {
+    return chatMessagesInner.querySelector(`[data-msg-id="${CSS.escape(String(id))}"]`);
+  }
+  function markPersonal(id, read) {
+    const icon = personalRow(id)?.querySelector('.chat-read-status');
+    if (!icon || icon.dataset.read) return;
+    icon.textContent = '✓✓';
+    icon.title = read ? 'Прочитано' : 'Доставлено';
+    if (read) { icon.dataset.read = '1'; icon.style.color = '#64e8ff'; }
+  }
+  function acknowledge(r) {
+    if (!validRoom(r) || chatWebSocket?.readyState !== WebSocket.OPEN) return;
+    for (const [type, source, sent] of [['delivered',r.incoming,r.delivered],['read',r.visible,r.read]]) {
+      if (type === 'read' && document.hidden) continue;
+      const ids = [...source].filter(id => !sent.has(id));
+      for (let i=0;i<ids.length;i+=100) {
+        const message_ids = ids.slice(i,i+100);
+        chatWebSocket.send(JSON.stringify({type,message_ids}));
+        message_ids.forEach(id=>sent.add(id));
+      }
+    }
+  }
+  document.addEventListener('visibilitychange',()=>acknowledge(room));
+  function trackPersonal(r,m) {
+    const el = personalRow(m.id);
+    if (!el) return;
+    window.chatActions?.render(m,el);
+    window.chatMedia?.render(m,el);
+    if (m.created_at_iso && !el.dataset.day) {
+      const stamp = new Date(m.created_at_iso);
+      if (Number.isFinite(stamp.getTime())) {
+        const day = stamp.toLocaleDateString('ru-RU',{day:'numeric',month:'long',year:'numeric'});
+        el.dataset.day = day;
+        const next = el.nextElementSibling;
+        if (next?.classList.contains('chat-day') && next.textContent === day) next.remove();
+        if (el.previousElementSibling?.dataset.day !== day) {
+          const label = document.createElement('div');
+          label.className = 'chat-day'; label.textContent = day;
+          el.before(label);
+        }
+        const time = el.querySelector('.chat-bubble-time');
+        if (time) time.textContent = stamp.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});
+      }
+    }
+    if (m.is_mine) {
+      if (m.client_message_id) {
+        pendingPersonal.delete(r.key+m.client_message_id);
+        personalRow('temp_'+m.client_message_id)?.remove();
+      }
+      if (m.is_read || m.is_delivered) markPersonal(m.id,m.is_read);
+    } else if (!m.is_read) {
+      r.incoming.add(m.id);
+      r.observer.observe(el);
+    }
+  }
+  function initPersonal(data) {
+    resetPersonal();
+    chatInputText.maxLength = 2000;
+    const list = data.messages || [];
+    const uid = String(state.currentUser?.id);
+    const r = room = {uid,seq:chatOpenSeq,key:uid+':'+currentChatMatchId+':',
+      url:`/api/webapp/matches/${currentChatMatchId}/messages`, first:list[0]?.id,last:list.at(-1)?.id,
+      incoming:new Set(),visible:new Set(),read:new Set(),delivered:new Set()};
+    r.observer = new IntersectionObserver(entries=>{
+      for (const e of entries) {
+        const id=e.target.dataset.msgId;
+        if(e.isIntersecting && e.intersectionRect.height>0) r.visible.add(id); else r.visible.delete(id);
+      }
+      acknowledge(r);
+    },{root:chatMessagesContainer});
+    olderButton.hidden=!data.has_more;
+    olderButton.disabled=false;
+    window.chatLayout?.(r);
+    window.chatActions?.switchRoom(r);
+    window.chatMedia?.switchRoom(r);
+    renderChatMessages(list);
+    list.forEach(m=>trackPersonal(r,m));
+    for(const [key,item] of pendingPersonal) if(key.startsWith(r.key)) pendingRow(r,item);
+  }
+  olderButton?.addEventListener('click',async()=>{
+    const r=room;
+    if(!validRoom(r)||!r.first||olderButton.disabled)return;
+    olderButton.disabled=true;
+    try {
+      const data=await apiFetch(r.url+'?before_id='+r.first);
+      if(!validRoom(r))return;
+      const anchor=personalRow(r.first),y=anchor.getBoundingClientRect().top;
+      for(const m of [...data.messages].reverse()) {
+        if(!personalRow(m.id))chatMessagesInner.insertAdjacentHTML('afterbegin',renderMessageHtml(m));
+        trackPersonal(r,m);r.first=m.id;
+      }
+      olderButton.hidden=!data.has_more;
+      chatMessagesContainer.scrollTop+=anchor.getBoundingClientRect().top-y;
+      acknowledge(r);
+    } catch { if(validRoom(r))showAppToast('Не удалось загрузить историю'); }
+    finally {if(validRoom(r))olderButton.disabled=false;}
+  });
+  async function catchUp(r,ws) {
+    if(!validRoom(r))return;
+    r.delivered.clear();r.read.clear();acknowledge(r);
+    let cursor=r.last;
+    try {
+      do {
+        const initial=!cursor;
+        const page=await apiFetch(r.url+(cursor?'?after_id='+cursor:''));
+        if(!validRoom(r)||ws!==chatWebSocket)return;
+        for(const m of page.messages) {
+          handleChatWsEvent({type:'new_message',message:m});cursor=m.id;
+        }
+        if(initial)olderButton.hidden=!page.has_more;
+        if(initial||!page.has_more||!page.messages.length)break;
+      } while(true);
+    } catch {if(validRoom(r)&&ws===chatWebSocket)ws.close();}
+  }
+  function pendingRow(r,item) {
+    const id='temp_'+item.id;
+    if(!personalRow(id))chatMessagesInner.insertAdjacentHTML('beforeend',renderMessageHtml({id,text:item.text,is_mine:true,msg_type:'text'}));
+    const el=personalRow(id),icon=el.querySelector('.chat-read-status');
+    if(icon)icon.textContent=item.busy?'…':'!';
+    el.querySelector('.chat-retry')?.remove();
+    if(!item.busy) {
+      const btn=document.createElement('button');btn.className='chat-retry';btn.textContent='Повторить';
+      btn.onclick=()=>postPersonal(r,item);el.append(btn);
+    }
+  }
+  async function postPersonal(r,item) {
+    if(!validRoom(r)||item.busy)return;
+    const key=r.key+item.id;
+    pendingPersonal.set(key,item);item.busy=true;pendingRow(r,item);scrollChatToBottom(true);
+    try {
+      const res=await apiFetch(r.url,{method:'POST',skipAuthRetry:true,body:JSON.stringify({...item.extra,text:item.text,client_message_id:item.id})});
+      if(!res?.message?.id)throw Error(res?.detail||'Нет подтверждения');
+      pendingPersonal.delete(key);
+      if(validRoom(room)&&room.key===r.key)handleChatWsEvent({type:'new_message',message:res.message});
+    } catch {
+      item.busy=false;
+      if(validRoom(room)&&room.key===r.key&&pendingPersonal.has(key))pendingRow(room,item);
+    }
+  }
+
   async function sendChatMessage() {
     if (!currentChatMatchId || !chatInputText || chatInputText.disabled) return;
     const text = chatInputText.value.trim();
     if (!text) return;
+    if(currentChatKind==='regular') {
+      if(!validRoom(room))return;
+      const id=crypto.randomUUID();
+      chatInputText.value='';chatInputText.style.height='auto';chatSendBtn.disabled=true;
+      const extra=window.chatActions?.payload() || {};
+      window.chatActions?.sent();
+      return postPersonal(room,{id,text,extra});
+    }
 
     chatInputText.value = "";
     chatInputText.style.height = "auto";
@@ -7419,7 +7585,8 @@
         if (ws !== chatWebSocket) return;
         chatWsReconnectAttempts = 0;
         console.log("[Chat WS] Connected to match:", matchId);
-        ws.send(JSON.stringify({ type: "read" }));
+        if(currentChatKind==='vacancy')ws.send(JSON.stringify({ type: "read" }));
+        else catchUp(room,ws);
 
         chatPingInterval = setInterval(() => {
           if (ws === chatWebSocket && ws.readyState === WebSocket.OPEN) {
@@ -7494,7 +7661,15 @@
     }
   }
 
+  window.personalChat={
+    get room(){return validRoom(room)?room:null;},
+    get uid(){return String(state.currentUser?.id);},
+    api:apiFetch,
+    receive:message=>handleChatWsEvent({type:'new_message',message}),
+    refresh:()=>validRoom(room)&&openChat(currentChatMatchId)
+  };
   function handleChatWsEvent(data) {
+    if(validRoom(room)&&window.chatActions?.event(data))return;
     if (!data || !data.type) return;
 
     if (data.type === "new_message") {
@@ -7505,11 +7680,13 @@
       const isSystemMsg = msg.sender_side === "system" || msg.msg_type === "system" || msg.msg_type === "tg_request" || msg.msg_type === "tg_approved";
       const isMine = isVacChat
         ? (msg.sender_side === currentChatVacancyRole)
-        : (String(msg.sender_id) === String(state.currentUser?.id));
+        : (String(msg.sender_id) === String(state.currentUser?.id) || msg.is_mine === true);
       const isGift = msg.msg_type === "gift";
       // Показываем входящие сообщения + собственные подарочные/системные карточки, если ещё не отрисованы
-      if (!isMine || isGift || isSystemMsg) {
+      if (!isVacChat || !isMine || isGift || isSystemMsg) {
+        if(!isVacChat && !validRoom(room))return;
         if (msg.id && chatMessagesInner && chatMessagesInner.querySelector(`[data-msg-id="${CSS.escape(String(msg.id))}"]`)) {
+          if(!isVacChat)trackPersonal(room,{...msg,is_mine:isMine});
           return;
         }
         if (!isMine) triggerHaptic("light");
@@ -7539,11 +7716,19 @@
             }
           }
         }
-        if (!isMine && chatWebSocket && chatWebSocket.readyState === WebSocket.OPEN) {
+        if(!isVacChat){
+          room.first ||= msg.id;room.last=msg.id;
+          trackPersonal(room,{...msg,is_mine:isMine});acknowledge(room);
+        } else if (!isMine && chatWebSocket && chatWebSocket.readyState === WebSocket.OPEN) {
           chatWebSocket.send(JSON.stringify({ type: "read" }));
         }
       }
-    } else if (data.type === "read") {
+    } else if (data.type === "read" || data.type==='delivered') {
+      if(currentChatKind!=='vacancy') {
+        if(validRoom(room)&&String(data.reader_id)!==room.uid)
+          for(const id of data.message_ids||[])markPersonal(id,data.type==='read');
+        return;
+      }
       if (currentChatKind === "vacancy" && data.reader_side === currentChatVacancyRole) {
         return;
       }
@@ -7588,11 +7773,15 @@
             ? currentChatMatchData.employer_tg_contact
             : currentChatMatchData.candidate_tg_username;
         } else {
+          const ownFirst=String(data.user1_id)===String(state.currentUser?.id);
+          currentChatMatchData.my_tg_approved=Boolean(ownFirst?data.user1_tg_approved:data.user2_tg_approved);
+          currentChatMatchData.partner_tg_approved=Boolean(ownFirst?data.user2_tg_approved:data.user1_tg_approved);
+          const opened=room;
           if (data.is_tg_unlocked && data.partner_tg_username) {
             currentChatMatchData.partner_tg_username = data.partner_tg_username;
           } else if (data.is_tg_unlocked && currentChatMatchId && !currentChatMatchData.partner_tg_username) {
             apiFetch(`/api/webapp/matches/${currentChatMatchId}/messages`).then((freshData) => {
-              if (freshData) {
+              if (freshData && validRoom(opened)) {
                 const freshMatch = freshData.match || freshData;
                 currentChatMatchData.partner_tg_username = freshMatch.partner_tg_username || freshMatch.partner?.tg_username;
                 renderChatTgBanner(currentChatMatchData);

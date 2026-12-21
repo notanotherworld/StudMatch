@@ -34,7 +34,7 @@ import uuid
 
 from bot.config import settings
 from database import visibility
-from web.services import mini_sessions
+from web.services import chat_events, mini_sessions
 from database.models import StudentProof
 from database.session import AsyncSessionLocal
 from database.campuses import (
@@ -52,8 +52,8 @@ from database.crud import (
     get_user_matches, get_incoming_likes, get_incoming_likes_count,
     get_unlocked_like_target_ids, spend_user_credits,
     SwipeEffects, InsufficientSuperlikes, get_match_by_id, get_chat_messages, create_chat_message,
-    mark_chat_messages_as_read, get_unread_messages_count, get_last_chat_message,
-    approve_match_telegram, delete_match_by_id, get_match_between_users,
+    mark_chat_messages_as_read,
+    record_telegram_consent, delete_match_by_id, get_match_between_users,
     transfer_superlike_rating, update_user_last_active,
     get_or_create_user_privacy, update_user_privacy, toggle_photo_privacy,
     is_user_online_visible_to, get_user_online_status_text_for,
@@ -387,7 +387,10 @@ async def _hidden_ids(db, uid):
 async def _public_photo(db, profile):
     if not profile:
         return None
-    hidden = await _hidden_ids(db, profile.user_id)
+    return _first_visible_photo(profile, await _hidden_ids(db, profile.user_id))
+
+
+def _first_visible_photo(profile, hidden):
     return next((pid for pid in profile.photos or [profile.avatar_file_id] if pid and pid not in hidden), None)
 
 
@@ -846,7 +849,18 @@ async def webapp_swipe(
 
 # ─── API: Список мэтчей и диалогов (Matches & Chats) ─────────
 class ChatSendMessageRequest(BaseModel):
-    text: str
+    reply_to_id: Optional[uuid.UUID] = None
+    text: str = Field(max_length=2000)
+    client_message_id: Optional[uuid.UUID] = None
+
+
+def _receipt_fields(msg):
+    stamp = msg.created_at
+    if stamp and not stamp.tzinfo:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return dict(client_message_id=str(msg.client_message_id) if msg.client_message_id else None,
+                created_at_iso=stamp.astimezone(timezone.utc).isoformat() if stamp else None,
+                media_type=msg.media_type, is_delivered=bool(msg.delivered_at or msg.is_read))
 
 
 class ChatReportRequest(BaseModel):
@@ -854,8 +868,19 @@ class ChatReportRequest(BaseModel):
     details: Optional[str] = ""
 
 
-class ChatConnectionManager:
+async def _chat_allowed(db, match_id, uid, peer=None):
+    match = await get_match_by_id(db, match_id)
+    if not match or uid not in (match.user1_id, match.user2_id):
+        return False
+    other = match.user2_id if uid == match.user1_id else match.user1_id
+    return ((peer is None or peer == other)
+            and await contact_allowed(db, uid, other)
+            and await contact_allowed(db, other, uid))
+
+
+class ChatConnectionManager(chat_events.WorkerEvents):
     def __init__(self):
+        super().__init__()
         # match_id (str) -> dict of (user_id -> set of WebSockets)
         self.active_rooms: Dict[str, Dict[int, Set[WebSocket]]] = {}
 
@@ -881,20 +906,32 @@ class ChatConnectionManager:
         return bool(self.active_rooms.get(match_id, {}).get(user_id))
 
     async def broadcast_to_match(self, match_id: str, message: dict):
-        """Отправляет событие всем подключенным участникам диалога."""
+        await asyncio.gather(self._local(match_id, message), self._publish(match_id, message))
+
+    async def _local(self, match_id, message):
         room = self.active_rooms.get(match_id, {})
-        dead_conns = []
-        for uid, ws_set in list(room.items()):
-            for ws in list(ws_set):
-                try:
+
+        async def send(uid, ws):
+            try:
+                async with asyncio.timeout(1):
                     if not await mini_sessions.socket_active(ws, AsyncSessionLocal):
-                        dead_conns.append((uid, ws))
-                        continue
+                        self.disconnect(ws, match_id, uid)
+                        return
+                    async with AsyncSessionLocal() as db:
+                        allowed = await _chat_allowed(db, uuid.UUID(match_id), uid)
+                    if not allowed:
+                        self.disconnect(ws, match_id, uid)
+                        await ws.close(code=1008)
+                        return
                     await ws.send_json(message)
+            except Exception:
+                self.disconnect(ws, match_id, uid)
+                try:
+                    await asyncio.wait_for(ws.close(code=1011), 0.1)
                 except Exception:
-                    dead_conns.append((uid, ws))
-        for uid, ws in dead_conns:
-            self.disconnect(ws, match_id, uid)
+                    pass
+
+        await asyncio.gather(*(send(uid, ws) for uid, sockets in room.items() for ws in sockets))
 
 
 chat_manager = ChatConnectionManager()
@@ -911,14 +948,16 @@ async def notify_partner_about_message(
     async with AsyncSessionLocal() as db:
         if not await immediate(db, recipient_id, 'messages'):
             return
-    now = time.time()
+    now = time.monotonic()
     cache_key = f"{match_id}:{recipient_id}"
-    last_notified = _chat_notify_timestamps.get(cache_key, 0)
-
-    # Троттлинг: не чаще 1 раза в 120 секунд
-    if now - last_notified < 120:
+    # Insertion order is expiry order. Never evict an active cooldown to admit a new one.
+    while _chat_notify_timestamps:
+        oldest = next(iter(_chat_notify_timestamps))
+        if now - _chat_notify_timestamps[oldest] < 120:
+            break
+        del _chat_notify_timestamps[oldest]
+    if cache_key in _chat_notify_timestamps or len(_chat_notify_timestamps) >= 8192:
         return
-
     _chat_notify_timestamps[cache_key] = now
 
     try:
@@ -965,13 +1004,17 @@ async def webapp_matches(
     elif req_mode_str == "dating":
         mode_enum = ModeEnum.dating
 
+    from web.chat_performance import chat_summaries
     matches = await get_user_matches(db, student.id, mode=mode_enum)
+    summaries = await chat_summaries(db, [m.id for m, _ in matches], student.id)
     result = []
 
     for m, partner in matches:
         p = partner.profile
         raw_name = p.name if (p and p.name) else "Студент"
-        first_p = await _public_photo(db, p)
+        partner_privacy = partner.privacy  # eagerly loaded by get_user_matches
+        hidden = set(getattr(partner_privacy, "private_photos", None) or [])
+        first_p = _first_visible_photo(p, hidden) if p else None
         photo_url = resolve_photo_url(first_p) or DEFAULT_FALLBACK_AVATAR
 
         univ_name = partner.university.short_name if partner.university else ""
@@ -981,8 +1024,7 @@ async def webapp_matches(
         my_tg_approved = bool(m.user1_tg_approved if m.user1_id == student.id else m.user2_tg_approved)
         partner_tg_approved = bool(m.user2_tg_approved if m.user1_id == student.id else m.user1_tg_approved)
 
-        last_msg = await get_last_chat_message(db, m.id)
-        unread_count = await get_unread_messages_count(db, m.id, student.id)
+        last_msg, unread_count = summaries.get(m.id, (None, 0))
 
         last_msg_data = None
         if last_msg:
@@ -995,10 +1037,6 @@ async def webapp_matches(
                 "created_at": last_msg.created_at.strftime("%H:%M") if last_msg.created_at else "",
                 "timestamp": last_msg.created_at.timestamp() if last_msg.created_at else 0,
             }
-
-        partner_privacy = partner.privacy if (partner and "privacy" in partner.__dict__) else None
-        if not partner_privacy and partner:
-            partner_privacy = await get_or_create_user_privacy(db, partner.id)
 
         hide_age = getattr(partner_privacy, "hide_age", False)
         hide_course = getattr(partner_privacy, "hide_course", False)
@@ -1048,8 +1086,9 @@ async def webapp_get_match_messages(
     match_id: str,
     student: User = Depends(get_current_student),
     db: AsyncSession = Depends(get_db),
+    before_id: Optional[uuid.UUID] = None, after_id: Optional[uuid.UUID] = None,
 ):
-    """История сообщений диалога с автоматической пометкой прочтения."""
+    """Чтение истории не подтверждает просмотр сообщений."""
     match = None
     match_uuid = None
     try:
@@ -1061,10 +1100,11 @@ async def webapp_get_match_messages(
     if not match:
         try:
             partner_user_id = int(match_id)
-            cur_mode = student.mode if hasattr(student, "mode") else None
-            match = await get_match_between_users(db, student.id, partner_user_id, mode=cur_mode)
-            if not match:
-                match = await get_match_between_users(db, student.id, partner_user_id)
+            cur_mode = student.mode or ModeEnum.dating
+            matches = (await db.scalars(select(Match).where(Match.mode == cur_mode, or_(
+                and_(Match.user1_id == student.id, Match.user2_id == partner_user_id),
+                and_(Match.user2_id == student.id, Match.user1_id == partner_user_id))).limit(2))).all()
+            match = matches[0] if len(matches) == 1 else None
             if match:
                 match_uuid = match.id
         except Exception:
@@ -1082,15 +1122,13 @@ async def webapp_get_match_messages(
     if not partner:
         raise HTTPException(status_code=404, detail="Собеседник не найден")
 
-    # Помечаем сообщения как прочитанные
-    read_count = await mark_chat_messages_as_read(db, match_uuid, student.id)
-    if read_count > 0:
-        await chat_manager.broadcast_to_match(str(match_uuid), {
-            "type": "read",
-            "reader_id": student.id,
-        })
-
-    msgs = await get_chat_messages(db, match_uuid, limit=100)
+    from database.crud import get_chat_message_page
+    try:
+        msgs, more = await get_chat_message_page(db, match_uuid, before_id=before_id, after_id=after_id)
+    except ValueError:
+        raise HTTPException(400, 'Выберите одно направление')
+    except LookupError:
+        raise HTTPException(404, 'Сообщение не найдено')
     messages_data = []
     for msg in msgs:
         gift_data = None
@@ -1102,6 +1140,7 @@ async def webapp_get_match_messages(
                 gift_data = {"gift_title": msg.text, "gift_icon": "🎁", "image_url": "/static/webapp/gifts/gift_box.webp"}
 
         messages_data.append({
+            **_receipt_fields(msg),
             "id": str(msg.id),
             "sender_id": msg.sender_id,
             "is_mine": bool(msg.sender_id == student.id),
@@ -1113,6 +1152,7 @@ async def webapp_get_match_messages(
             "date": msg.created_at.strftime("%d.%m.%Y") if msg.created_at else "",
         })
 
+    await chat_actions.enrich(db, match_uuid, student.id, messages_data)
     p = partner.profile
     first_p = await _public_photo(db, p)
     photo_url = resolve_photo_url(first_p) or DEFAULT_FALLBACK_AVATAR
@@ -1183,6 +1223,7 @@ async def webapp_get_match_messages(
         "can_send_message": can_send_message,
         "message_block_reason": message_block_reason,
         "messages": messages_data,
+        "has_more": more,
     }
 
 
@@ -1213,10 +1254,11 @@ async def webapp_send_message(
     if not match:
         try:
             partner_user_id = int(match_id)
-            cur_mode = student.mode if hasattr(student, "mode") else None
-            match = await get_match_between_users(db, student.id, partner_user_id, mode=cur_mode)
-            if not match:
-                match = await get_match_between_users(db, student.id, partner_user_id)
+            cur_mode = student.mode or ModeEnum.dating
+            matches = (await db.scalars(select(Match).where(Match.mode == cur_mode, or_(
+                and_(Match.user1_id == student.id, Match.user2_id == partner_user_id),
+                and_(Match.user2_id == student.id, Match.user1_id == partner_user_id))).limit(2))).all()
+            match = matches[0] if len(matches) == 1 else None
             if match:
                 match_uuid = match.id
         except Exception:
@@ -1237,7 +1279,32 @@ async def webapp_send_message(
     if msg_perm == "verified_only" and not getattr(student, "email_verified", False):
         raise HTTPException(status_code=403, detail="Сообщения разрешены только верифицированным студентам 🎓")
 
-    msg = await create_chat_message(db, match_uuid, student.id, text, msg_type="text")
+    from sqlalchemy.exc import IntegrityError
+    sender_id = student.id
+    key = payload.client_message_id
+    if key or payload.reply_to_id:
+        extra = await chat_actions.prepare(db, match_uuid, sender_id, payload)
+        msg = ChatMessage(match_id=match_uuid, sender_id=sender_id, text=text,
+                          msg_type='text', client_message_id=key, **extra)
+        try:
+            async with db.begin_nested():
+                db.add(msg)
+                await db.flush()
+            await db.commit()
+        except IntegrityError:
+            if not key:
+                raise
+            msg = await db.scalar(select(ChatMessage).where(ChatMessage.match_id == match_uuid,
+                ChatMessage.sender_id == sender_id, ChatMessage.client_message_id == key))
+            if not msg:
+                raise
+            if msg.text != text or msg.reply_to_id != payload.reply_to_id or msg.msg_type != 'text':
+                raise HTTPException(409, 'Идентификатор сообщения уже использован')
+            result = _sent_message(msg)
+            await chat_actions.decorate(db, msg, result)
+            return {'status':'ok','message':result}
+    else:
+        msg = await create_chat_message(db, match_uuid, student.id, text, msg_type="text")
 
     # API-C2: Трекинг ежедневного задания "Написать в чат"
     try:
@@ -1246,15 +1313,8 @@ async def webapp_send_message(
         logger.debug(f"Failed to track daily chat quest: {qe}")
 
     # Транслируем новое сообщение через WebSocket
-    msg_data = {
-        "id": str(msg.id),
-        "sender_id": msg.sender_id,
-        "text": msg.text,
-        "msg_type": msg.msg_type,
-        "is_read": False,
-        "created_at": msg.created_at.strftime("%H:%M") if msg.created_at else "",
-        "date": msg.created_at.strftime("%d.%m.%Y") if msg.created_at else "",
-    }
+    msg_data = _sent_message(msg)
+    await chat_actions.decorate(db, msg, msg_data)
 
     await chat_manager.broadcast_to_match(str(match_uuid), {
         "type": "new_message",
@@ -1264,12 +1324,24 @@ async def webapp_send_message(
     # Если получатель не держит данный чат открытым в WebApp прямо сейчас — отправляем уведомление через бота
     if not chat_manager.is_user_in_chat(str(match_uuid), partner_id):
         my_name = student.profile.name if (student.profile and student.profile.name) else "Собеседник"
-        await notify_partner_about_message(partner_id, my_name, text, str(match_uuid))
+        from web.chat_performance import schedule_notification
+        schedule_notification(notify_partner_about_message, partner_id, my_name, text, str(match_uuid))
 
     return {
         "status": "ok",
         "message": msg_data,
     }
+
+
+from web.services import chat_actions, chat_media
+chat_actions.install(router)
+chat_media.install(router)
+
+
+def _sent_message(msg):
+    return dict(**_receipt_fields(msg), id=str(msg.id), sender_id=msg.sender_id, text=msg.text,
+                msg_type=msg.msg_type, is_read=msg.is_read, created_at=msg.created_at.strftime('%H:%M'),
+                date=msg.created_at.strftime('%d.%m.%Y'))
 
 
 @router.post("/api/webapp/matches/{match_id}/request_telegram")
@@ -1297,19 +1369,43 @@ async def webapp_request_telegram(
     if not partner:
         raise HTTPException(status_code=404, detail="Собеседник не найден")
 
-    updated_match, is_now_unlocked = await approve_match_telegram(db, match_uuid, student.id)
-    if not updated_match:
-        raise HTTPException(status_code=400, detail="Не удалось обновить статус")
-
     student_name = student.profile.name if (student.profile and student.profile.name) else "Собеседник"
     partner_name = partner.profile.name if (partner and partner.profile and partner.profile.name) else "Собеседник"
 
-    if is_now_unlocked:
-        sys_msg = await create_chat_message(
-            db, match_uuid, student.id,
-            "🎉 Взаимное согласие получено! Теперь вы можете перейти в Telegram.",
-            msg_type="tg_approved",
-        )
+    updated_match, sys_msg = await record_telegram_consent(db, match_uuid, student.id, student_name)
+    if not updated_match:
+        raise HTTPException(status_code=400, detail="Не удалось обновить статус")
+
+    my_tg_approved = updated_match.user1_tg_approved if updated_match.user1_id == student.id else updated_match.user2_tg_approved
+    partner_tg_approved = updated_match.user2_tg_approved if updated_match.user1_id == student.id else updated_match.user1_tg_approved
+
+    response = {
+        "status": "ok",
+        "is_tg_unlocked": updated_match.is_tg_unlocked,
+        "my_tg_approved": my_tg_approved,
+        "partner_tg_approved": partner_tg_approved,
+        "partner_tg_username": partner.tg_username if updated_match.is_tg_unlocked else None,
+    }
+    if sys_msg is None:
+        return response
+
+    # Транслируем в WebSocket
+    await chat_manager.broadcast_to_match(str(match_uuid), {
+        "type": "tg_approval_update",
+        "user1_id": updated_match.user1_id,
+        "user2_id": updated_match.user2_id,
+        "is_tg_unlocked": updated_match.is_tg_unlocked,
+        "user1_tg_approved": updated_match.user1_tg_approved,
+        "user2_tg_approved": updated_match.user2_tg_approved,
+        "system_message": {
+            "id": str(sys_msg.id),
+            "text": sys_msg.text,
+            "msg_type": sys_msg.msg_type,
+            "created_at": sys_msg.created_at.strftime("%H:%M") if sys_msg.created_at else "",
+        }
+    })
+
+    if updated_match.is_tg_unlocked:
         # Уведомляем обоих участников через бота о разблокировке Telegram!
         try:
             from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
@@ -1353,37 +1449,7 @@ async def webapp_request_telegram(
                 )
         except Exception as e:
             logger.warning(f"Failed to send unlock bot notifications: {e}")
-    else:
-        sys_msg = await create_chat_message(
-            db, match_uuid, student.id,
-            f"✨ {student_name} предлагает перейти в Telegram! Нажми кнопку выше, чтобы открыть контакты взаимно.",
-            msg_type="tg_request",
-        )
-
-    # Транслируем в WebSocket
-    await chat_manager.broadcast_to_match(str(match_uuid), {
-        "type": "tg_approval_update",
-        "is_tg_unlocked": updated_match.is_tg_unlocked,
-        "user1_tg_approved": updated_match.user1_tg_approved,
-        "user2_tg_approved": updated_match.user2_tg_approved,
-        "system_message": {
-            "id": str(sys_msg.id),
-            "text": sys_msg.text,
-            "msg_type": sys_msg.msg_type,
-            "created_at": sys_msg.created_at.strftime("%H:%M") if sys_msg.created_at else "",
-        }
-    })
-
-    my_tg_approved = updated_match.user1_tg_approved if updated_match.user1_id == student.id else updated_match.user2_tg_approved
-    partner_tg_approved = updated_match.user2_tg_approved if updated_match.user1_id == student.id else updated_match.user1_tg_approved
-
-    return {
-        "status": "ok",
-        "is_tg_unlocked": updated_match.is_tg_unlocked,
-        "my_tg_approved": my_tg_approved,
-        "partner_tg_approved": partner_tg_approved,
-        "partner_tg_username": partner.tg_username if updated_match.is_tg_unlocked else None,
-    }
+    return response
 
 
 @router.post("/api/webapp/matches/{match_id}/unmatch")
@@ -1542,9 +1608,10 @@ async def websocket_chat_endpoint(websocket: WebSocket, match_id: str):
             return
 
         peer = match.user2_id if match.user1_id == user_id else match.user1_id
-        if not await contact_allowed(db, user_id, peer):
+        if not await contact_allowed(db, user_id, peer) or not await contact_allowed(db, peer, user_id):
             await websocket.close(code=1008)
             return
+    match_id = str(match_uuid)
     await chat_manager.connect(websocket, match_id, user_id)
     # Оповещаем собеседника в этой комнате о входе в сеть
     await chat_manager.broadcast_to_match(match_id, {
@@ -1556,25 +1623,24 @@ async def websocket_chat_endpoint(websocket: WebSocket, match_id: str):
             data = await websocket.receive_json()
             if not await mini_sessions.socket_active(websocket, AsyncSessionLocal):
                 return
-            event_type = data.get("type")
-            if event_type in ('typing', 'read'):
-                async with AsyncSessionLocal() as db:
-                    if not await contact_allowed(db, user_id, peer) or not await contact_allowed(db, peer, user_id):
-                        await websocket.close(code=1008)
-                        return
-            if event_type == "ping":
-                await websocket.send_json({"type": "pong"})
-            elif event_type == "typing":
+            if not isinstance(data, dict):
+                continue
+            event_type = data.get('type')
+            async with AsyncSessionLocal() as db:
+                if not await _chat_allowed(db, match_uuid, user_id, peer):
+                    await websocket.close(code=1008)
+                    return
+                if event_type in ('read', 'delivered'):
+                    ids = await chat_events.receipt(db, match_uuid, peer, event_type, data.get('message_ids'))
+                    if not ids:
+                        continue
+            if event_type == 'ping':
+                await websocket.send_json({'type': 'pong'})
+            elif event_type == 'typing':
+                await chat_manager.broadcast_to_match(match_id, {'type': 'typing', 'user_id': user_id})
+            elif event_type in ('read', 'delivered'):
                 await chat_manager.broadcast_to_match(match_id, {
-                    "type": "typing",
-                    "user_id": user_id,
-                })
-            elif event_type == "read":
-                async with AsyncSessionLocal() as db:
-                    await mark_chat_messages_as_read(db, match_uuid, user_id)
-                await chat_manager.broadcast_to_match(match_id, {
-                    "type": "read",
-                    "reader_id": user_id,
+                    'type': event_type, 'reader_id': user_id, 'message_ids': ids,
                 })
     except (WebSocketDisconnect, Exception):
         pass

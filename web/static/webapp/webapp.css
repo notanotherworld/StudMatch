@@ -7034,6 +7034,18 @@ img, video, canvas {
 }
 
 /* Messages Container */
+#chatOlder:not([hidden]), .chat-retry {
+  display: block;
+  margin: 4px auto;
+  padding: 8px 14px;
+  border: none;
+  border-radius: 14px;
+  background: rgba(120,120,160,.18);
+  color: inherit;
+  cursor: pointer;
+}
+.chat-read-status[data-status="read"] { color: #62efcd; font-weight: bold; }
+.chat-messages-container:has(#chatOlder:not([hidden])) { overflow-anchor: none; }
 .chat-messages-container {
   flex: 1 1 0%;
   min-height: 0;
@@ -17624,3 +17636,69 @@ html.app-contrast body:has(#pillDating.active) #cardDeck .swipe-card:not(.projec
   color:var(--text-main);background:var(--surface-tabs);cursor:pointer;
 }
 #profileEditCloseBtn:focus-visible {outline:2px solid var(--focus-ring);outline-offset:2px}
+
+/* Personal conversations only. Vacancy chat uses the original shared shell. */
+#chatScreenModal.personal-chat {
+  top: var(--chat-top, 0px);
+  height: min(var(--chat-height, 100dvh), var(--tg-viewport-height, 100dvh));
+}
+.personal-chat .chat-screen-container { height: 100%; }
+.personal-chat .chat-partner-info, .personal-chat .chat-partner-text,
+.personal-chat .chat-input-wrap { min-width: 0; }
+.personal-chat .chat-partner-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.personal-chat .chat-messages-container {
+  background: linear-gradient(160deg, rgba(115,100,226,.08), transparent 70%), var(--bg-main);
+  overflow-anchor: none;
+  scrollbar-width: thin;
+}
+.personal-chat .chat-messages-inner { gap: 5px; }
+.personal-chat .chat-msg-row { animation: none; align-items: center; gap: 6px; }
+.personal-chat .incoming + .outgoing, .personal-chat .outgoing + .incoming { margin-top: 6px; }
+.personal-chat .chat-msg-row .chat-bubble {
+  max-width: 85%; min-width: 0; padding: 8px 12px 6px;
+  font-size: 15px; line-height: 1.38; border-radius: 18px;
+  box-shadow: 0 2px 5px rgba(24,22,66,.07);
+}
+.personal-chat .chat-bubble-text { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.personal-chat .incoming .chat-bubble { border-bottom-left-radius: 5px; }
+.personal-chat .outgoing .chat-bubble {
+  background: linear-gradient(130deg,#6348ca,#5141b7); border-bottom-right-radius: 5px;
+}
+.personal-chat .chat-bubble-footer { margin-top: 2px; gap: 6px; line-height: 1.15; }
+.personal-chat .chat-read-status { font: 600 13px/1 system-ui; letter-spacing: -3px; padding-right: 3px; }
+.personal-chat .chat-read-status[data-read] { color: #80f5ff; }
+.personal-chat .chat-read-status[aria-label="Ошибка отправки"] { color: #ffe193; }
+.personal-chat .chat-retry, .personal-chat #chatOlder, .personal-chat .chat-day {
+  border: 1px solid var(--border-light); border-radius: 22px; background: var(--bg-card);
+  color: var(--text-main); font-size: 12px; font-weight: 600; padding: 9px 12px;
+}
+.personal-chat #chatOlder:not([hidden]) { display: block; margin: 0 auto 10px; cursor: pointer; }
+.personal-chat .chat-day { align-self: center; padding: 5px 12px; margin: 8px 0; color: var(--text-muted); }
+.personal-chat .chat-scroll-bottom-btn { bottom: var(--chat-jump, 78px); }
+.personal-chat .chat-input-bar { gap: 4px; padding-inline: 8px; }
+.personal-chat .chat-input-wrap { padding-inline: 10px; }
+.personal-chat .chat-input-textarea { font-size: 16px; max-height: min(96px, 23dvh); overflow-y: auto; }
+.personal-chat .chat-input-textarea::placeholder { font-size: 13px; }
+#chatScreenModal:not(.personal-chat) .chat-media-control, .chat-media-control[hidden] { display: none !important; }
+.personal-chat .chat-media-control {
+  width: 40px; height: 40px; flex: none; display: grid; place-items: center; border: 0;
+  background: transparent; color: var(--text-main); padding: 0; cursor: pointer; border-radius: 50%;
+}
+.personal-chat .chat-media-control:active { background: var(--bg-main); }
+.personal-chat .chat-media-control:disabled { opacity: .45; }
+.personal-chat .chat-media-control[aria-pressed="true"] { color: #e33852; }
+.personal-chat .chat-send-btn { background: #6047cb; }
+.personal-chat.chat-compact .chat-tg-banner { max-height: 16vh; overflow-y: auto; padding-block: 4px; }
+.personal-chat.chat-compact .chat-input-bar { padding-block: 4px; }
+.personal-chat.chat-compact .chat-input-textarea { max-height: 50px; }
+@keyframes chat-arrive {
+  from { opacity: .2; transform: translateY(7px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .personal-chat .chat-msg-row.chat-arrival, .personal-chat .chat-scroll-bottom-btn { animation: chat-arrive .18s ease-out; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #chatScreenModal.personal-chat, .personal-chat .chat-system-card { animation: none; }
+  .personal-chat .chat-send-btn, .personal-chat .chat-scroll-bottom-btn { transition: none; }
+}

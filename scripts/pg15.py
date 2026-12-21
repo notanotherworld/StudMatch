@@ -88,7 +88,7 @@ async def checks(engine, data):
                 await ensure_database_schema(engine)
                 warnings.assert_not_called()
             async with session() as db:
-                assert (await db.execute(text('select version_num from alembic_version'))).scalar_one() == '060_refunded'
+                assert (await db.execute(text('select version_num from alembic_version'))).scalar_one() == '062_chat_plus'
                 if startup == 0:
                     from database.models import Profile
                     db.add_all([User(id=101, superlike_balance=3), User(id=102), User(id=103)])
@@ -134,6 +134,28 @@ async def checks(engine, data):
                 assert await db.scalar(select(Payment.status).where(Payment.yookassa_payment_id == 'local')) == status
                 assert ((await db.get(User, 103)).premium_until is not None) == (status == PaymentStatus.succeeded)
         print('PASS concurrent confirmation, refund and replay')
+        from database.models import Match, ModeEnum, ChatMessage
+        from web.routers import webapp as api
+        from uuid import uuid4
+        from unittest.mock import AsyncMock
+        from types import SimpleNamespace
+        mid, key = uuid4(), uuid4()
+        async with session() as db:
+            db.add(Match(id=mid,user1_id=101,user2_id=102,mode=ModeEnum.dating))
+            await db.commit()
+            await api.get_or_create_user_privacy(db,102)
+        async def send(db):
+            return await api.webapp_send_message(str(mid),api.ChatSendMessageRequest(
+                text='fixture',client_message_id=key),SimpleNamespace(id=101,profile=None),db)
+        with patch.object(api,'check_webapp_rate_limit',AsyncMock()), patch.object(
+                api,'track_daily_quest_event',AsyncMock()) as quest, patch.object(
+                api,'notify_partner_about_message',AsyncMock()) as notify, patch.object(
+                api.chat_manager,'broadcast_to_match',AsyncMock()) as broadcast:
+            a,b = await race(send)
+            assert a==b and quest.await_count==notify.await_count==broadcast.await_count==1
+        async with session() as db:
+            assert (await db.scalars(select(ChatMessage).where(ChatMessage.match_id==mid))).one().client_message_id==key
+        print('PASS concurrent chat retry and single effects')
         await sessions()
     finally:
         await engine.dispose()

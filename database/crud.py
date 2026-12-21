@@ -11,11 +11,11 @@ import json
 
 from .account import available_to, contact_allowed, profile_allowed
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, update, and_, or_, func, case, exists, Float
+from sqlalchemy import select, update, delete, and_, or_, func, case, exists, Float
 from sqlalchemy.sql import expression
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import selectinload, contains_eager
+from sqlalchemy.orm import aliased, selectinload, contains_eager
 
 logger = logging.getLogger(__name__)
 MSK_TZ = timezone(timedelta(hours=3))
@@ -1005,55 +1005,35 @@ async def get_user_matches(
     db: AsyncSession, user_id: int, mode: Optional[ModeEnum] = None
 ) -> List[Tuple[Match, User]]:
     """Получить список всех мэтчей пользователя с деталями о партнере (с фильтрацией по режиму)."""
-    # 1. Автоматический бекфилл/исправление: находим все взаимные лайки, у которых нет записи в matches
+    if not await db.scalar(select(User.id).where(
+            User.id == user_id, User.is_active.is_(True), User.deactivated.is_(False))):
+        return []
+    # Lock the lower-ID sender's swipe first regardless of who opens the list.
     try:
-        current_mode = mode or ModeEnum.dating
-        likes_cond = [
-            Swipe.from_user_id == user_id,
-            Swipe.action.in_([SwipeAction.like, SwipeAction.superlike]),
-        ]
+        reverse = aliased(Swipe)
+        positive = (SwipeAction.like, SwipeAction.superlike)
+        pairs = (select(Swipe.from_user_id, Swipe.to_user_id, Swipe.mode)
+                 .join(reverse, and_(reverse.from_user_id == Swipe.to_user_id,
+                                     reverse.to_user_id == Swipe.from_user_id,
+                                     reverse.mode == Swipe.mode))
+                 .join(User, User.id == case((Swipe.from_user_id == user_id, Swipe.to_user_id),
+                                             else_=Swipe.from_user_id))
+                 .where(Swipe.from_user_id < Swipe.to_user_id,
+                        or_(Swipe.from_user_id == user_id, Swipe.to_user_id == user_id),
+                        Swipe.to_project_id.is_(None), reverse.to_project_id.is_(None),
+                        Swipe.action.in_(positive), reverse.action.in_(positive),
+                        User.is_active.is_(True), available_to(user_id))
+                 .order_by(Swipe.id).with_for_update(of=Swipe))
         if mode:
-            likes_cond.append(Swipe.mode == current_mode)
-
-        my_likes_res = await db.execute(select(Swipe.to_user_id).where(and_(*likes_cond)))
-        my_liked_ids = [uid for uid in my_likes_res.scalars().all() if uid and uid != user_id]
-
-        if my_liked_ids:
-            mutual_cond = [
-                Swipe.from_user_id.in_(my_liked_ids),
-                Swipe.to_user_id == user_id,
-                Swipe.action.in_([SwipeAction.like, SwipeAction.superlike]),
-            ]
-            if mode:
-                mutual_cond.append(Swipe.mode == current_mode)
-
-            mutual_res = await db.execute(select(Swipe.from_user_id).where(and_(*mutual_cond)))
-            mutual_ids = [uid for uid in mutual_res.scalars().all() if uid and uid != user_id]
-
-            if mutual_ids:
-                # Проверяем существование партнеров в БД одним запросом
-                valid_partners_res = await db.execute(
-                    select(User.id).where(User.id.in_(mutual_ids))
-                )
-                valid_partner_ids = set(valid_partners_res.scalars().all())
-
-                for partner_id in mutual_ids:
-                    if partner_id not in valid_partner_ids:
-                        continue
-
-                    match_check_cond = [
-                        or_(
-                            and_(Match.user1_id == user_id, Match.user2_id == partner_id),
-                            and_(Match.user1_id == partner_id, Match.user2_id == user_id),
-                        )
-                    ]
-                    if mode:
-                        match_check_cond.append(Match.mode == current_mode)
-
-                    exist_match = await db.scalar(select(Match).where(and_(*match_check_cond)))
-                    if not exist_match:
-                        db.add(Match(id=uuid.uuid4(), user1_id=user_id, user2_id=partner_id, mode=current_mode))
-                await db.commit()
+            pairs = pairs.where(Swipe.mode == mode)
+        mutual = (await db.execute(pairs)).all()
+        if mutual:
+            rows = await db.execute(select(Match.user1_id, Match.user2_id, Match.mode).where(
+                Match.project_id.is_(None), or_(Match.user1_id == user_id, Match.user2_id == user_id)))
+            existing = {(min(a,b), max(a,b), m) for a,b,m in rows}
+            for a, b, current_mode in set(mutual) - existing:
+                db.add(Match(user1_id=a, user2_id=b, mode=current_mode))
+            await db.commit()
     except Exception as e:
         await db.rollback()
         logger.warning(f"Failed to auto-heal matches for user {user_id}: {e}")
@@ -1155,18 +1135,39 @@ async def get_match_between_users(
     return res.scalar_one_or_none()
 
 
+async def get_chat_message_page(
+    db: AsyncSession, match_id: uuid.UUID, limit: int = 50, offset: int = 0,
+    *, before_id: Optional[uuid.UUID] = None, after_id: Optional[uuid.UUID] = None,
+) -> tuple[List[ChatMessage], bool]:
+    from sqlalchemy import tuple_
+    from sqlalchemy.orm import aliased
+
+    if before_id and after_id:
+        raise ValueError("Only one chat cursor is allowed")
+    query = select(ChatMessage).where(ChatMessage.match_id == match_id)
+    cursor_id = before_id or after_id
+    if cursor_id:
+        anchor = aliased(ChatMessage)
+        same_chat = and_(anchor.match_id == match_id, anchor.id == cursor_id)
+        if await db.scalar(select(anchor.id).where(same_chat)) is None:
+            raise LookupError("Unknown chat cursor")
+        # Compare stored timestamps directly, including SQLite server defaults.
+        key = tuple_(ChatMessage.created_at, ChatMessage.id)
+        cursor = tuple_(anchor.created_at, anchor.id)
+        query = query.join(anchor, same_chat).where(key > cursor if after_id else key < cursor)
+    ordering = (ChatMessage.created_at, ChatMessage.id)
+    if not after_id:
+        ordering = tuple(column.desc() for column in ordering)
+    rows = list(await db.scalars(query.order_by(*ordering).offset(offset).limit(limit + 1)))
+    page = rows[:limit]
+    return (page if after_id else page[::-1]), len(rows) > limit
+
+
 async def get_chat_messages(
     db: AsyncSession, match_id: uuid.UUID, limit: int = 50, offset: int = 0
 ) -> List[ChatMessage]:
-    """Получить историю сообщений для матча, отсортированную по возрастанию времени."""
-    res = await db.execute(
-        select(ChatMessage)
-        .where(ChatMessage.match_id == match_id)
-        .order_by(ChatMessage.created_at.asc())
-        .limit(limit)
-        .offset(offset)
-    )
-    return list(res.scalars().all())
+    page, _ = await get_chat_message_page(db, match_id, limit, offset)
+    return page
 
 
 async def create_chat_message(
@@ -1246,27 +1247,45 @@ async def approve_match_telegram(
     Дать разрешение на открытие Telegram для указанного участника.
     Возвращает (match, is_now_unlocked): True если оба теперь одобрили контакт.
     """
-    res = await db.execute(select(Match).where(Match.id == match_id))
-    match = res.scalar_one_or_none()
+    match, message = await record_telegram_consent(db, match_id, user_id, "Собеседник")
+    return match, bool(message and message.msg_type == "tg_approved")
+
+
+async def record_telegram_consent(
+    db: AsyncSession, match_id: uuid.UUID, user_id: int, name: str,
+) -> Tuple[Optional[Match], Optional[ChatMessage]]:
+    # The conditional write serializes concurrent participants and rejects retries.
+    first = Match.user1_id == user_id
+    second = Match.user2_id == user_id
+    eligible = select(User.id).where(User.is_active.is_(True), available_to(user_id))
+    permitted = and_(Match.id == match_id, or_(first, second),
+                     Match.user1_id.in_(eligible), Match.user2_id.in_(eligible))
+    changed = await db.scalar(
+        update(Match).where(
+            permitted,
+            or_(and_(first, Match.user1_tg_approved.is_(False)),
+                and_(second, Match.user2_tg_approved.is_(False))),
+        ).values(
+            user1_tg_approved=or_(first, Match.user1_tg_approved),
+            user2_tg_approved=or_(second, Match.user2_tg_approved),
+        ).returning(Match.id).execution_options(synchronize_session=False)
+    )
+    match = await db.scalar(select(Match).where(permitted).execution_options(populate_existing=True))
     if not match:
-        return None, False
-
-    if match.user1_id == user_id:
-        match.user1_tg_approved = True
-    elif match.user2_id == user_id:
-        match.user2_tg_approved = True
-    else:
-        return match, False
-
-    was_unlocked = bool(match.tg_unlocked_at is not None)
-    is_now_unlocked = bool(match.user1_tg_approved and match.user2_tg_approved)
-
-    if is_now_unlocked and not was_unlocked:
-        match.tg_unlocked_at = datetime.now(timezone.utc)
-
+        await db.rollback()
+        return None, None
+    message = None
+    if changed:
+        if match.is_tg_unlocked:
+            match.tg_unlocked_at = datetime.now(timezone.utc)
+            text = "🎉 Взаимное согласие получено! Теперь вы можете перейти в Telegram."
+        else:
+            text = f"✨ {name} предлагает перейти в Telegram! Нажми кнопку выше, чтобы открыть контакты взаимно."
+        message = ChatMessage(match_id=match_id, sender_id=user_id, text=text[:2000],
+                              msg_type="tg_approved" if match.is_tg_unlocked else "tg_request")
+        db.add(message)
     await db.commit()
-    await db.refresh(match)
-    return match, (is_now_unlocked and not was_unlocked)
+    return match, message
 
 
 async def delete_match_by_id(
@@ -1279,6 +1298,14 @@ async def delete_match_by_id(
         return False
     if match.user1_id != user_id and match.user2_id != user_id:
         return False
+    if match.project_id is None:
+        a, b = match.user1_id, match.user2_id
+        await db.execute(delete(Swipe).where(
+            Swipe.mode == match.mode, Swipe.to_project_id.is_(None),
+            Swipe.action.in_((SwipeAction.like, SwipeAction.superlike)),
+            or_(and_(Swipe.from_user_id == a, Swipe.to_user_id == b),
+                and_(Swipe.from_user_id == b, Swipe.to_user_id == a)),
+        ))
     await db.delete(match)
     await db.commit()
     return True

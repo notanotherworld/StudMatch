@@ -619,7 +619,18 @@ class ProjectApplicationHistory(Base):
 
 class ChatMessage(Base):
     __tablename__ = "chat_messages"
+    client_message_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
+    reply_to_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
+    edited_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    reactions: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    media_type: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    media_key: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    delivered_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     __table_args__ = (
+        Index('uq_chat_client', 'match_id', 'sender_id', 'client_message_id', unique=True),
+        Index('ix_chat_cursor', 'match_id', 'created_at', 'id'),
+        Index('ix_chat_unread', 'match_id', 'is_read', 'sender_id'),
         Index("idx_chat_messages_match_created", "match_id", "created_at"),
         Index("idx_chat_messages_unread", "match_id", "sender_id", "is_read"),
     )

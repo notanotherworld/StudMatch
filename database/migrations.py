@@ -658,14 +658,14 @@ ALEMBIC_SYNC_STATEMENT = """
     BEGIN
         IF EXISTS (SELECT FROM information_schema.tables WHERE table_name = 'alembic_version') THEN
             ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(128);
-            IF NOT EXISTS (SELECT 1 FROM alembic_version WHERE version_num = '060_refunded') THEN
+            IF NOT EXISTS (SELECT 1 FROM alembic_version WHERE version_num = '062_chat_plus') THEN
                 INSERT INTO first_matches (user_id, mode, matched_at) SELECT uid, kind, MIN(stamp) FROM (SELECT user1_id AS uid, CAST(mode AS VARCHAR) AS kind, created_at AS stamp FROM matches WHERE project_id IS NULL UNION ALL SELECT user2_id, CAST(mode AS VARCHAR), created_at FROM matches WHERE project_id IS NULL) AS pairs WHERE kind IN ('dating','career') GROUP BY uid, kind ON CONFLICT (user_id, mode) DO UPDATE SET matched_at = excluded.matched_at WHERE excluded.matched_at < first_matches.matched_at;
-                UPDATE alembic_version SET version_num = '060_refunded';
+                UPDATE alembic_version SET version_num = '062_chat_plus';
             END IF;
         ELSE
             CREATE TABLE alembic_version (version_num VARCHAR(128) NOT NULL, CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num));
             INSERT INTO first_matches (user_id, mode, matched_at) SELECT uid, kind, MIN(stamp) FROM (SELECT user1_id AS uid, CAST(mode AS VARCHAR) AS kind, created_at AS stamp FROM matches WHERE project_id IS NULL UNION ALL SELECT user2_id, CAST(mode AS VARCHAR), created_at FROM matches WHERE project_id IS NULL) AS pairs WHERE kind IN ('dating','career') GROUP BY uid, kind ON CONFLICT (user_id, mode) DO UPDATE SET matched_at = excluded.matched_at WHERE excluded.matched_at < first_matches.matched_at;
-            INSERT INTO alembic_version (version_num) VALUES ('060_refunded');
+            INSERT INTO alembic_version (version_num) VALUES ('062_chat_plus');
         END IF;
     END $$;
 """
@@ -713,6 +713,7 @@ def _format_sqlite_default(col) -> str:
 
 async def ensure_database_schema(engine: AsyncEngine) -> None:
     """Выполняет DDL-скрипты добавления новых колонок при старте без остановки приложения."""
+    from database.chat_schema import ensure as upgrade_chat
     from database.shop_schema import upgrade as upgrade_shop
     if engine.dialect.name == "sqlite":
         from database.models import Base, ShopItem, Admin, AdminRole
@@ -742,6 +743,7 @@ async def ensure_database_schema(engine: AsyncEngine) -> None:
                                 logger.warning(f"Не удалось добавить колонку {table_name}.{col.name}: {e}")
 
             await conn.run_sync(sync_sqlite_columns)
+            await conn.run_sync(upgrade_chat)
             await conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_project_participants ON swipes (from_user_id, to_user_id, to_project_id) WHERE to_project_id IS NOT NULL;"))
             await conn.execute(text("DROP INDEX IF EXISTS uq_swipe_pair_project;"))
             await conn.run_sync(upgrade_shop)
@@ -890,6 +892,7 @@ async def ensure_database_schema(engine: AsyncEngine) -> None:
         try:
             async with engine.begin() as conn:
                 await conn.execute(text("ALTER TYPE paymentstatus ADD VALUE IF NOT EXISTS 'refunded'"))
+                await conn.run_sync(upgrade_chat)
                 await conn.execute(text(ALEMBIC_SYNC_STATEMENT))
         except Exception as e:
             logger.warning(f"⚠️ Не удалось синхронизировать alembic_version: {e}")

@@ -74,7 +74,19 @@ async def lifespan(app: FastAPI):
     from database.session import engine
     from database.migrations import ensure_database_schema
     await ensure_database_schema(engine)
-    yield
+    from redis.asyncio import Redis
+    from contextlib import suppress
+    client = None
+    if getattr(settings, 'REDIS_URL', None):
+        with suppress(ValueError, TypeError):
+            client = Redis.from_url(str(settings.REDIS_URL), socket_connect_timeout=.4, socket_timeout=3)
+    try:
+        await webapp.chat_manager.start(client)
+        yield
+    finally:
+        await webapp.chat_manager.stop()
+        if client is not None:
+            await client.aclose()
 
 
 # OpenAPI только в dev (не в prod) — убираем /docs из production (#12)
