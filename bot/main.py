@@ -18,10 +18,8 @@ from bot.middlewares.media_group import MediaGroupMiddleware
 from bot.middlewares.retry import create_resilient_bot_session
 from bot.handlers import start, auth, profile, vacancies, browse, settings as settings_handler, rating, payments, reports as reports_handler, promo as promo_handler, shop as shop_handler, quests as quests_handler
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-)
+from services.prod_logs import configure, update_log
+
 logger = logging.getLogger(__name__)
 
 
@@ -51,6 +49,7 @@ def _validate_production_secret_key() -> None:
 
 
 async def main() -> None:
+    configure("bot")
     _validate_production_secret_key()
     # Синхронизируем схему базы данных (добавление новых колонок)
     from database.session import engine
@@ -111,9 +110,13 @@ async def main() -> None:
 
     from bot.utils.multi_bot import register_running_bots, clear_running_bots
     register_running_bots(active_bots)
+    from services.prod_health import poll_heartbeat
+    for active_bot in active_bots:
+        active_bot.session.middleware(poll_heartbeat)
     primary_bot = active_bots[0]
 
     dp = Dispatcher(storage=storage)
+    dp.update.outer_middleware(update_log)
 
     # Middleware (порядок важен: антифлуд ПЕРЕД maintenance, чтобы щит не вызывал само-DoS)
     from bot.services.performance import Timing, Monitor

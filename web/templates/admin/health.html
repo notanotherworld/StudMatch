@@ -1,44 +1,20 @@
-{% extends "admin/base.html" %}
-{% block title %}Диагностика — СтудМэч Admin{% endblock %}
-
+{% extends 'admin/performance.html' %}
+{% block title %}Центр мониторинга · StudMatch{% endblock %}
 {% block content %}
-<div class="page-header" style="display:flex;justify-content:space-between;align-items:center;">
-  <div>
-    <h1>🏥 Диагностика и проверка сервисов</h1>
-    <p>Работоспособность и пинг всех модулей платформы СтудМэч</p>
-  </div>
-  <button onclick="runCheck()" class="btn btn-primary" id="check-btn">
-    🚀 Запустить проверку сейчас
-  </button>
-</div>
-
-<!-- Общий статус -->
-<div class="card" style="margin-bottom:24px;border:1px solid var(--border);">
-  <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:16px;">
-    <div>
-      <div style="font-size:12px;color:var(--muted);margin-bottom:4px;">ОБЩИЙ СТАТУС ПЛАТФОРМЫ</div>
-      <div style="font-size:24px;font-weight:700;" id="overall-status">
-        {% if diag.overall_status == 'OK' %}
-          <span style="color:#00e676;">✅ ВСЕ СЕРВИСЫ АКТИВНЫ (OK)</span>
-        {% elif diag.overall_status == 'WARN' %}
-          <span style="color:#ffb300;">⚠️ ЕСТЬ ЗАМЕЧАНИЯ (WARNING)</span>
-        {% else %}
-          <span style="color:#ff5252;">🚨 ОБНАРУЖЕН СБОЙ (ERROR)</span>
-        {% endif %}
-      </div>
-    </div>
-    <div style="text-align:right;">
-      <div style="font-size:12px;color:var(--muted);">Время проверки</div>
-      <div style="font-size:14px;font-weight:600;" id="diag-timestamp">{{ diag.timestamp }}</div>
-      <div style="font-size:12px;color:var(--muted);margin-top:2px;">
-        Задержка тестирования: <span id="diag-time">{{ diag.total_time_ms }}</span> ms
-      </div>
-    </div>
-  </div>
-</div>
-
-<!-- Карточки сервисов -->
-<div style="display:grid;grid-template-columns:repeat(auto-fill, minmax(320px, 1fr));gap:20px;" id="services-grid">
+<style>
+#ops{--signal:#17b890;min-width:0;overflow-wrap:anywhere}#ops[data-state=WARN]{--signal:#e69b25}#ops[data-state=ERROR]{--signal:#ee5369}
+#ops .strip{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px}#ops .strip h1{font-size:clamp(21px,3vw,30px);margin:0 auto 0 0}#ops .summary{border-left:4px solid var(--signal);padding:20px;margin:18px 0}#ops .signal{color:var(--signal);font-weight:750;font-size:21px}
+#ops .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(155px,100%),1fr));gap:12px;margin:18px 0}#ops .kpis .card{padding:16px;min-width:0}#ops small{color:var(--muted)}#ops .kpis b{font-size:21px;display:block;margin-top:8px;font-variant-numeric:tabular-nums}#ops nav a{padding:11px 15px;border:1px solid var(--border);border-radius:12px;color:inherit;text-decoration:none}#ops nav a:hover{border-color:var(--signal)}#ops section[id]{scroll-margin-top:85px;min-width:0}#ops h2{font-size:18px;margin:24px 0 12px}#ops .spark{display:flex;align-items:end;height:52px;gap:2px;margin-top:12px}#ops .spark i{flex:1;background:#9370eb;border-radius:3px;max-width:22px}#ops .card{max-width:100%;overflow:auto}#ops summary{cursor:pointer}
+</style>
+<main id="ops" data-state="{{state}}">
+<header class="strip"><h1>Центр мониторинга</h1><label><input id="opsAuto" type="checkbox"> Каждую минуту</label><button class="btn btn-primary" onclick="location.reload()">Обновить</button></header>
+<div class="card summary" role="status"><div class="signal">{{ {'OK':'Все системы в норме','WARN':'Требуется внимание','ERROR':'Обнаружен сбой'}.get(state,'Нет данных') }}</div>
+{% if issues %}<p>{{issues|join(' · ')}}</p>{% endif %}<small>Проверка: {{diag.timestamp|default('—')}} · {{diag.total_time_ms|default('—')}} мс</small></div>
+<div class="kpis">
+{% for title,value in [('Сервисы в норме',(diag.services|selectattr('status','equalto','OK')|list|length) ~ ' / ' ~ (diag.services|length) if diag.services else '—'),('Обработка бота · P95',perf.total.pct[1] ~ ' мс' if perf.total else '—'),('Telegram · getMe',perf.latest.ms ~ ' мс' if perf.latest and not perf.stale and perf.latest.ms is defined else '—'),('Записей в журнале',recent_errors|length if recent_errors is not none else '—')] %}<div class="card"><small>{{title}}</small><b>{{value}}</b></div>{% endfor %}</div>
+<nav class="strip" aria-label="Разделы мониторинга"><a href="#services">Сервисы</a><a href="#vps">VPS и Docker</a><a href="#telegram">Telegram</a><a href="#errors">Ошибки</a></nav>
+<section id="services"><h2>Проверки сервисов</h2><!-- Карточки сервисов -->
+<div style="display:grid;grid-template-columns:repeat(auto-fill, minmax(min(100%,290px), 1fr));gap:20px;" id="services-grid">
   {% for s in diag.services %}
   <div class="card" style="border:1px solid {% if s.status in ('OK', 'SKIP') %}rgba(0,230,118,0.3){% elif s.status == 'WARN' %}rgba(255,179,0,0.3){% else %}rgba(255,82,82,0.4){% endif %};background:{% if s.status in ('OK', 'SKIP') %}rgba(0,230,118,0.02){% elif s.status == 'WARN' %}rgba(255,179,0,0.02){% else %}rgba(255,82,82,0.04){% endif %};">
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
@@ -75,25 +51,13 @@
   {% endfor %}
 </div>
 
-<script>
-async function runCheck() {
-  const btn = document.getElementById('check-btn');
-  btn.disabled = true;
-  btn.innerText = '⏳ Проверка...';
-
-  try {
-    const res = await fetch('/admin/health/run', { method: 'POST' });
-    if (res.ok) {
-      location.reload();
-    } else {
-      alert('Ошибка запуска проверки');
-    }
-  } catch (e) {
-    alert('Ошибка запуска проверки: ' + e);
-  } finally {
-    btn.disabled = false;
-    btn.innerText = '🚀 Запустить проверку сейчас';
-  }
-}
-</script>
+</section>
+<section id="vps"><h2>Ресурсы сервера</h2>
+{% if host and host.history %}<small>{{'Архивные данные · ' if host.stale else ''}}Последние {{host.history|length}} замеров · слева направо · UTC</small><div class="kpis">
+{% for name,value,status,warn,crit in host.cards %}{% set n=loop.index0 %}<div data-trend class="card">{{name}} · {{value}}<div class="spark">{% for stamp,values,services in host.history|reverse %}{% set raw=values[n]|replace('%','')|float(-1) %}<i title="{{stamp}} · {{values[n]}}" style="height:{{[raw,2]|max}}%;{% if raw<0 %}background:var(--border){% elif raw>=crit %}background:#ee5369{% elif raw>=warn %}background:#e69b25{% endif %}"></i>{% endfor %}</div></div>{% endfor %}</div>{% endif %}
+{% include 'admin/_host_metrics.html' %}</section>
+<section id="telegram" class="perf"><h2>Telegram и обработка команд</h2>{% include 'admin/_perf_body.html' %}</section>
+<section id="errors"><h2>Журнал ошибок</h2>{% include 'admin/_recent_errors.html' %}</section>
+</main>
+<script>(()=>{const box=document.querySelector('#opsAuto');box.checked=sessionStorage.getItem('opsAuto')==='1';box.onchange=()=>sessionStorage.setItem('opsAuto',box.checked?'1':'0');setInterval(()=>{if(box.checked&&!document.hidden&&!document.querySelector('#ops details[open]')&&!window.getSelection().toString())location.reload()},60000)})();</script>
 {% endblock %}

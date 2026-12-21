@@ -1,0 +1,17 @@
+<details class="card" style="margin-bottom:24px">
+  <summary>Последние ошибки · Web и Telegram</summary>
+  {% if recent_errors is none %}<p>Журнал недоступен</p>
+  {% elif not recent_errors %}<p>Ошибок пока нет</p>
+  {% else %}
+  <div style="overflow-x:auto">
+    <table>
+      <thead><tr><th>Время (UTC)</th><th>Сервис</th><th>Событие</th><th>Статус</th><th>мс</th><th>ID запроса</th></tr></thead>
+      <tbody>{% for row in recent_errors %}
+        <tr><td>{{ row.timestamp }}</td><td>{{ row.service }}</td><td>{{ row.event }}</td>
+        <td>{{ row.status or row.error or row.level }}</td><td>{{ row.latency_ms if row.latency_ms is not none else '—' }}</td>
+        <td><code>{{ row.request_id }}</code></td></tr>
+      {% endfor %}</tbody>
+    </table>
+  </div>
+  {% endif %}
+</details>

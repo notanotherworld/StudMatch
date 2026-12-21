@@ -605,6 +605,14 @@ async def webapp_feed(
     if candidates and mode == ModeEnum.career:
         from database import teams
         portfolios = await teams.career_map(db, [p.user_id for p in candidates])
+    # Avoid concurrent inserts and rollback of loaded cards during a read.
+    from database.crud import _normalize_private_photos
+    privacy_by_id = {}
+    if candidates:
+        rows = await db.execute(select(UserPrivacy.user_id, UserPrivacy.hide_age,
+            UserPrivacy.hide_course, UserPrivacy.private_photos).where(
+                UserPrivacy.user_id.in_([p.user_id for p in candidates])))
+        privacy_by_id = {row.user_id: row for row in rows}
     result = []
     for p in candidates:
         u = p.user
@@ -617,13 +625,10 @@ async def webapp_feed(
             photos = list(p.photos) if p.photos else ([p.avatar_file_id] if p.avatar_file_id else [])
 
         # Проверяем настройки приватности кандидата
-        cand_privacy = u.privacy if (u and "privacy" in u.__dict__) else None
-        if not cand_privacy and u:
-            cand_privacy = await get_or_create_user_privacy(db, u.id)
-
+        cand_privacy = privacy_by_id.get(p.user_id)
         hide_age = getattr(cand_privacy, "hide_age", False) if cand_privacy else False
         hide_course = getattr(cand_privacy, "hide_course", False) if cand_privacy else False
-        priv_photos_set = set(cand_privacy.private_photos or []) if cand_privacy else set()
+        priv_photos_set = set(_normalize_private_photos(cand_privacy.private_photos)) if cand_privacy else set()
 
         # Формируем фотографии и метаданные с пометкой блюра (is_private)
         photos_meta = []

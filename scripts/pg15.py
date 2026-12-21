@@ -1,0 +1,170 @@
+"""Explicit, standalone PostgreSQL 15 checks. Never accepts a database URL."""
+import asyncio
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+HOST = '127.0.0.1'
+
+
+def guard(actual, expected):
+    if actual != expected:
+        raise RuntimeError('Refusing non-fixture database')
+
+
+def main():
+    if len(sys.argv) != 2 or not __debug__ or (ROOT / '.env').exists():
+        raise SystemExit('Use a clean checkout without .env: python scripts/pg15.py PG_BIN')
+    binaries = Path(sys.argv[1]).resolve(strict=True)
+    for key in list(os.environ):
+        if key.lower() not in 'path systemroot windir comspec pathext home userprofile appdata localappdata temp tmp tmpdir programfiles programdata systemdrive'.split():
+            del os.environ[key]
+    # Load installed Alembic before the checkout's alembic/__init__.py.
+    from alembic import command
+    from alembic.config import Config
+    os.chdir(ROOT)
+    sys.path.insert(0, str(ROOT))
+    with socket.socket() as sock:
+        sock.bind((HOST, 0))
+        port = sock.getsockname()[1]
+
+    def offline(event, args):
+        if event == 'socket.connect' and args[1] != (HOST, port):
+            # Windows asyncio creates a private TCP pair for its wakeup pipe.
+            if sys._getframe(1).f_code is not socket._fallback_socketpair.__code__:
+                raise RuntimeError('Non-fixture connection blocked')
+
+    sys.addaudithook(offline)
+    user = 'fixture_' + secrets.token_hex(8)
+    password = secrets.token_hex(24)
+    url = f'postgresql+asyncpg://{user}:{password}@{HOST}:{port}/postgres'
+    os.environ.update(TESTING='1', DATABASE_URL=url, BOT_TOKEN='123456:offline_test',
+                      REDIS_URL='redis://127.0.0.1:1/0')
+    import dotenv
+    dotenv.load_dotenv = lambda *args, **kwargs: False
+    with tempfile.TemporaryDirectory(prefix='studpg-') as tmp:
+        data = Path(tmp) / 'data'
+        pw = Path(tmp) / 'pw'
+        pw.write_text(password + '\n', encoding='ascii')
+        subprocess.run([binaries / 'initdb', '-D', data, '-U', user, '--no-locale',
+                        '-E', 'UTF8', '--auth=scram-sha-256', f'--pwfile={pw}'], check=True)
+        pw.unlink()
+        guard((data / 'PG_VERSION').read_text().strip(), '15')
+        ctl = [binaries / 'pg_ctl', '-D', data, '-w']
+        try:
+            subprocess.run([*ctl, '-l', Path(tmp) / 'log', '-o', f'-h {HOST} -p {port}', 'start'], check=True)
+            pid = (data / 'postmaster.pid').read_text().splitlines()
+            guard((Path(pid[1]), pid[3], pid[5]), (data, str(port), HOST))
+            from bot.config import settings
+            from database.session import engine
+            guard(settings.DATABASE_URL, url)
+            guard(engine.url.render_as_string(hide_password=False), url)
+            command.upgrade(Config('alembic.ini'), 'head')
+            asyncio.run(checks(engine, data))
+        finally:
+            if (data / 'postmaster.pid').exists():
+                subprocess.run([*ctl, '-m', 'fast', 'stop'], check=True)
+
+
+async def checks(engine, data):
+    from sqlalchemy import text
+    from database.migrations import ensure_database_schema
+    try:
+        async with engine.connect() as conn:
+            guard(Path(await conn.scalar(text('show data_directory'))), data)
+        from database.session import AsyncSessionLocal as session
+        from database.models import User, Swipe, SwipeAction, Payment, PaymentProduct, PaymentStatus
+        from database import crud, migrations
+        from sqlalchemy import select
+        from unittest.mock import patch
+
+        for startup in range(2):
+            with patch.object(migrations.logger, 'warning') as warnings:
+                await ensure_database_schema(engine)
+                warnings.assert_not_called()
+            async with session() as db:
+                assert (await db.execute(text('select version_num from alembic_version'))).scalar_one() == '060_refunded'
+                if startup == 0:
+                    from database.models import Profile
+                    db.add_all([User(id=101, superlike_balance=3), User(id=102), User(id=103)])
+                    await db.flush()
+                    db.add(Profile(user_id=102, name='Fixture', is_visible=True, is_complete=True))
+                    await db.commit()
+                assert (await db.get(User, 101)).superlike_balance == 3
+        print('PASS startup twice, retained row')
+
+        async def race(operation):
+            barrier = asyncio.Barrier(2)
+
+            async def worker():
+                async with session() as db:
+                    await db.execute(text("set local lock_timeout = '5s'"))
+                    await barrier.wait()
+                    return await operation(db)
+
+            return await asyncio.wait_for(asyncio.gather(worker(), worker()), 20)
+
+        async def swipe(db):
+            effects = crud.SwipeEffects()
+            await crud.create_swipe(db, 101, 102, SwipeAction.superlike, charge=True, effects=effects)
+            return effects.changed
+
+        assert sorted(await race(swipe)) == [False, True]
+        async with session() as db:
+            assert (await db.get(User, 101)).superlike_balance == 2
+            row = (await db.scalars(select(Swipe).where(Swipe.from_user_id == 101))).one()
+            assert row.to_user_id == 102 and row.action == SwipeAction.superlike
+            db.add(Payment(user_id=103, yookassa_payment_id='local', amount_rub=100,
+                           product=PaymentProduct.premium_1m,
+                           snapshot=dict(kind='item', code='local', bonus_type='premium', bonus_value=30)))
+            await db.commit()
+        print('PASS concurrent superlike')
+        results = await race(lambda db: crud.confirm_payment(db, 'local'))
+        assert sum(result is not None for result in results) == 1
+        for status in (PaymentStatus.succeeded, PaymentStatus.refunded):
+            if status == PaymentStatus.refunded:
+                await race(lambda db: crud.process_payment_refund(db, 'local'))
+            async with session() as db:
+                assert await crud.confirm_payment(db, 'local') is None
+                assert await db.scalar(select(Payment.status).where(Payment.yookassa_payment_id == 'local')) == status
+                assert ((await db.get(User, 103)).premium_until is not None) == (status == PaymentStatus.succeeded)
+        print('PASS concurrent confirmation, refund and replay')
+        await sessions()
+    finally:
+        await engine.dispose()
+
+
+async def sessions():
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from web.routers import webapp
+
+    app = FastAPI()
+    app.include_router(webapp.router)
+
+    def auth(uid):
+        return {'Authorization': 'Bearer ' + webapp.create_student_token(uid)}
+
+    first, second, other = auth(101), auth(101), auth(102)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url='https://test/api/webapp/') as client:
+        assert (await client.get('sessions')).status_code == 401
+        assert (await client.get('sessions', headers=second)).status_code == 200
+        rows = (await client.get('sessions', headers=first)).json()['sessions']
+        assert len(rows) == 2 and sum(row['current'] for row in rows) == 1
+        target = next(row['id'] for row in rows if not row['current'])
+        path = f'sessions/{target}/revoke'
+        assert (await client.post(path, headers=other)).status_code == 404
+        assert (await client.post(path, headers=first)).status_code == 200
+        assert (await client.get('sessions', headers=second)).status_code == 401
+        assert (await client.post('logout', headers=first)).status_code == 200
+        assert (await client.get('sessions', headers=first)).status_code == 401
+    print('PASS session ownership, revocation and logout')
+
+
+if __name__ == '__main__':
+    main()

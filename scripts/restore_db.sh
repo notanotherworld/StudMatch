@@ -92,7 +92,8 @@ docker compose stop web bot backup || true
 SERVICES_STOPPED=true
 
 echo "🔄 Restoring database..."
-gunzip -c "$SOURCE_GZ" | docker exec -i "$CONTAINER_NAME" psql -v ON_ERROR_STOP=1 -U "$DB_USER" -d "$DB_NAME"
+# Older pg_dump 17 archives: PostgreSQL 15 lacks this SET. Preserve COPY rows.
+gunzip -c "$SOURCE_GZ" | LC_ALL=C sed '1,25{/^SET transaction_timeout = 0;$/d;}' | docker exec -i "$CONTAINER_NAME" psql -v ON_ERROR_STOP=1 -U "$DB_USER" -d "$DB_NAME"
 
 echo "✅ Database successfully restored from $BACKUP_FILE"
 echo "=================================================="

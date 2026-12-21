@@ -28,12 +28,12 @@ from bot.services import backup_service, health_checker
 
 class _FakeMinioResponse:
     def __init__(self, payload: bytes):
-        self._payload = payload
+        self._payload = io.BytesIO(payload)
         self.closed = False
         self.released = False
 
-    def read(self) -> bytes:
-        return self._payload
+    def read(self, size=-1) -> bytes:
+        return self._payload.read(size)
 
     def close(self) -> None:
         self.closed = True

@@ -1,8 +1,15 @@
+x-logging: &rotation
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   # ── PostgreSQL ──────────────────────────────────────────────
   postgres:
     image: postgres:15-alpine
     container_name: studmatch-postgres
+    logging: *rotation
     restart: unless-stopped
     environment:
       POSTGRES_DB:       ${POSTGRES_DB}
@@ -20,6 +27,7 @@ services:
   redis:
     image: redis:7-alpine
     container_name: studmatch-redis
+    logging: *rotation
     restart: unless-stopped
     volumes:
       - redis_data:/data
@@ -33,6 +41,7 @@ services:
   minio:
     image: ghcr.io/coollabsio/minio:latest
     container_name: studmatch-minio
+    logging: *rotation
     restart: unless-stopped
     command: server /data --console-address ":9001"
     environment:
@@ -52,6 +61,7 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: studmatch-web
+    logging: *rotation
     restart: unless-stopped
     command: sh -c "alembic upgrade head && uvicorn web.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='127.0.0.1,172.16.0.0/12'"
     env_file: .env
@@ -66,8 +76,9 @@ services:
         condition: service_started
     volumes:
       - .:/app
+      - error_history:/home/appuser/studmatch-errors
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/admin/login"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health/ready"]
       interval: 5s
       timeout: 5s
       retries: 24
@@ -83,8 +94,15 @@ services:
       default: {}
       telegram:
         gw_priority: 1
+    logging: *rotation
     restart: unless-stopped
     command: python3 -m bot.main
+    healthcheck:
+      test: ["CMD", "python3", "-m", "services.prod_health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 90s
     env_file: .env
     depends_on:
       postgres:
@@ -95,6 +113,7 @@ services:
         condition: service_healthy
     volumes:
       - .:/app
+      - error_history:/home/appuser/studmatch-errors
 
   # ── Automated Off-Site Backups (3-2-1) ───────────────────────
   backup:
@@ -102,8 +121,15 @@ services:
       context: .
       dockerfile: Dockerfile.backup
     container_name: studmatch-backup
+    logging: *rotation
     restart: unless-stopped
     command: python3 -m bot.services.backup_service --daemon
+    healthcheck:
+      test: ["CMD", "python3", "-m", "bot.services.backup_health"]
+      interval: 300s
+      timeout: 10s
+      retries: 3
+      start_period: 90s
     env_file: .env
     depends_on:
       postgres:
@@ -122,3 +148,4 @@ volumes:
   postgres_data:
   redis_data:
   minio_data:
+  error_history:

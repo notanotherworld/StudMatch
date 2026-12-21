@@ -2,10 +2,16 @@ from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, Asyn
 from sqlalchemy.orm import DeclarativeBase
 from bot.config import settings
 
-engine_kwargs = {"echo": False, "pool_pre_ping": True}
-if not str(settings.DATABASE_URL).startswith("sqlite"):
-    engine_kwargs["pool_size"] = 10
-    engine_kwargs["max_overflow"] = 20
+
+def pool_options(url, config):
+    if str(url).startswith("sqlite"):
+        return {}
+    return dict(pool_size=config.DB_POOL_SIZE, max_overflow=config.DB_MAX_OVERFLOW,
+                pool_use_lifo=True)
+
+
+engine_kwargs = {"echo": False, "pool_pre_ping": True,
+                 **pool_options(settings.DATABASE_URL, settings)}
 
 engine = create_async_engine(
     settings.DATABASE_URL,

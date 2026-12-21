@@ -1,5 +1,5 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from typing import List, Dict, Any
 from dotenv import load_dotenv
 
@@ -60,6 +60,8 @@ class Settings(BaseSettings):
 
     # Database
     DATABASE_URL: str
+    DB_POOL_SIZE: int = Field(default=4, ge=1, le=100)
+    DB_MAX_OVERFLOW: int = Field(default=6, ge=0, le=100)
 
     # Redis
     REDIS_URL: str = "redis://redis:6379/0"

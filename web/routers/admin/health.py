@@ -1,7 +1,10 @@
 """
 Маршрут веб-админки для диагностики и тестирования всех сервисов платформы.
 """
+import asyncio
 import json
+from services.host_metrics import snapshot as host_snapshot
+from services.prod_logs import history
 from sqlalchemy import select, func
 from database import feed_policy as policy
 from database.models import AdminRole, AdminAuditLog, DeckDelivery, Swipe, SwipeAction, Match, ModeEnum, Profile, User, SystemSetting
@@ -16,10 +19,15 @@ from aiogram import Bot
 from web.dependencies import get_db, get_current_admin, generate_csrf_token, check_csrf
 from bot.config import settings
 from bot.middlewares.retry import create_resilient_bot_session
-from bot.services.health_checker import run_full_diagnostics
+from services.prod_health import diagnostics as run_full_diagnostics
 
 router = APIRouter()
 templates = Jinja2Templates(directory="web/templates")
+
+
+@router.get('/health/services')
+async def services_status(admin=Depends(get_current_admin)):
+    return JSONResponse(await run_full_diagnostics(), headers={'Cache-Control': 'private, no-store'})
 
 
 @router.get("/health", response_class=HTMLResponse)
@@ -31,20 +39,53 @@ async def health_page(
     """Страница визуальной диагностики всех сервисов платформы."""
     csrf_token = generate_csrf_token(request.cookies.get("admin_token", ""))
 
-    bot = Bot(token=settings.BOT_TOKEN, session=create_resilient_bot_session())
-    try:
-        diag = await run_full_diagnostics(bot, db=db)
-    finally:
-        await bot.session.close()
+    from bot.services import performance
+    diag, host, recent, perf = await asyncio.gather(
+        run_full_diagnostics(), asyncio.to_thread(host_snapshot),
+        asyncio.to_thread(history), performance.snapshot(), return_exceptions=True)
+    if isinstance(diag, Exception) or not diag.get('overall_status'):
+        diag = dict(overall_status='ERROR', services=[], timestamp='—', total_time_ms='—')
+    if isinstance(host, Exception):
+        host = None
+    if isinstance(recent, Exception):
+        recent = None
+    if isinstance(perf, Exception):
+        perf = dict(unavailable=True)
+    critical, warnings = [], []
+    for row in diag['services']:
+        if row['status'] == 'ERROR':
+            critical.append(row['name'])
+    if diag['overall_status'] == 'ERROR' and not critical:
+        critical.append('Диагностика недоступна')
+    if not host or host['stale']:
+        warnings.append('Нет свежих данных VPS')
+    else:
+        if not host['services']:
+            warnings.append('Нет данных Docker')
+        for name, _, status, *_ in host['cards']:
+            if status not in ('OK', 'Отключён'):
+                (critical if status == 'CRIT' else warnings).append(name)
+        for name, state, _, _, status in host['services']:
+            if status != 'OK':
+                (critical if status == 'CRIT' else warnings).append(f'{name}: {state}')
+    if perf.get('unavailable') or perf.get('stale') or not perf.get('latest'):
+        warnings.append('Нет свежих замеров Telegram')
+    elif perf['latest']['state'] != 'OK':
+        (critical if perf['latest']['state'] == 'ERROR' else warnings).append('Качество связи Telegram')
+    if recent is None:
+        warnings.append('Журнал недоступен')
+    state = 'ERROR' if critical else 'WARN' if warnings else diag['overall_status']
 
     return templates.TemplateResponse(
-        "admin/health.html",
-        {
-            "request": request,
+        request=request, name="admin/health.html",
+        context={
+            "recent_errors": recent, "perf": perf, "state": state, "issues": critical + warnings,
             "admin": admin,
             "csrf_token": csrf_token,
             "diag": diag,
+            "host": host,
         },
+        headers={"Cache-Control": "private, no-store"},
     )
 
 

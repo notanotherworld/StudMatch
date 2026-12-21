@@ -1,0 +1,34 @@
+<section class="card" style="margin-bottom:24px;min-width:0" aria-label="Ресурсы сервера">
+  <h2>Ресурсы сервера</h2>
+  {% if not host %}
+    <p>Метрики недоступны. Проверьте сборщик и доступ к снимку.</p>
+  {% else %}
+    {% if host.stale %}<strong style="color:#ffb300">Данные устарели (более 3 минут). Последний снимок:</strong>{% endif %}
+    <p>{{ host.stamp }} UTC · Обновите страницу для нового снимка. Пороги включительные.</p>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr));gap:16px;margin:16px 0">
+      {% for name, value, status, warn, critical in host.cards %}
+      <div><b>{{ name }} {{ value }}</b> <strong style="color:{{ '#ff5252' if status == 'CRIT' else '#ffb300' if status == 'WARN' else 'inherit' }}">{{ status }}</strong><br>
+        <small>WARN ≥ {{ warn }}% · CRIT ≥ {{ critical }}%</small></div>
+      {% endfor %}
+    </div>
+    <h3>Контейнеры</h3>
+    {% if host.services %}
+    <div style="overflow:auto">
+      <table><thead><tr><th>Сервис</th><th>Состояние</th><th>CPU</th><th>RAM</th></tr></thead>
+      <tbody>{% for name, state, cpu, ram, status in host.services %}
+        <tr><td>{{ name }}</td><td>{{ status }} · {{ state }}</td><td>{{ cpu }}</td><td>{{ ram }}</td></tr>
+      {% endfor %}</tbody></table>
+    </div>
+    <small>CPU: 100% на ядро · RAM: доля лимита · — нет счётчика</small>
+    {% else %}<p>Данные Docker недоступны</p>{% endif %}
+    <details style="margin-top:16px"><summary>Динамика · {{ host.history|length }} снимков, новые сверху</summary>
+      <div style="overflow:auto;max-height:320px">
+        <table><thead><tr><th>UTC</th><th>CPU</th><th>RAM</th><th>Swap</th><th>Disk /</th><th>Контейнеры · CPU / RAM</th></tr></thead>
+        <tbody>{% for stamp, values, services in host.history %}
+          <tr><td>{{ stamp }}</td>{% for value in values %}<td>{{ value }}</td>{% endfor %}
+          <td>{% for name, state, cpu, ram, status in services %}{{ name }}: {{ state }} {{ cpu }} / {{ ram }}<br>{% else %}—{% endfor %}</td></tr>
+        {% endfor %}</tbody></table>
+      </div>
+    </details>
+  {% endif %}
+</section>

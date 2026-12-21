@@ -21,3 +21,4 @@ COPY . .
 # Не запускаем от root
 RUN useradd -m appuser && chown -R appuser:appuser /app
 USER appuser
+RUN mkdir -m 700 /home/appuser/studmatch-errors

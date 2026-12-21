@@ -1,10 +1,10 @@
-FROM python:3.11-slim
+FROM python:3.11-slim-bookworm
 
 # Системные зависимости: клиент PostgreSQL (pg_dump/psql), OpenSSL для AES-256 шифрования
 RUN (sed -i 's/deb.debian.org/mirror.yandex.ru/g' /etc/apt/sources.list.d/debian.sources 2>/dev/null || \
      sed -i 's/deb.debian.org/mirror.yandex.ru/g' /etc/apt/sources.list 2>/dev/null || true) && \
     apt-get update && apt-get install -y --no-install-recommends \
-    postgresql-client \
+    postgresql-client-15 \
     openssl \
     ca-certificates \
     curl \

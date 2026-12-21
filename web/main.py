@@ -68,6 +68,7 @@ def _validate_production_secret_key() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    configure("web")
     _validate_production_secret_key()
     # Синхронизируем схему базы данных (добавление новых колонок)
     from database.session import engine
@@ -133,6 +134,15 @@ app.add_middleware(
 # Добавляем csrf_token в каждый Jinja2-контекст
 # Это позволяет base.html использовать csrf_token в meta-теге
 templates = Jinja2Templates(directory="web/templates")
+
+from services.prod_logs import RequestLog, configure
+
+
+@app.exception_handler(Exception)
+async def internal_error(request: Request, exc: Exception):
+    return PlainTextResponse('Internal Server Error', status_code=500,
+                             headers={'X-Request-ID': request.state.request_id})
+
 
 @app.middleware("http")
 async def inject_csrf_into_templates(request: Request, call_next):
@@ -258,6 +268,19 @@ async def root_redirect(request: Request, db: AsyncSession = Depends(get_db)):
 
 
 # Публичный промо-лендинг
+@app.get('/health/live', include_in_schema=False)
+async def health_live():
+    return JSONResponse({'status': 'ok'}, headers={'Cache-Control': 'no-store'})
+
+
+@app.get('/health/ready', include_in_schema=False)
+async def health_ready():
+    from services.prod_health import ready
+    ok = await ready()
+    return JSONResponse({'status': 'ok' if ok else 'unavailable'},
+                        status_code=200 if ok else 503, headers={'Cache-Control': 'no-store'})
+
+
 app.include_router(landing.router, tags=["Landing"])
 
 # Telegram Mini App (WebApp)
@@ -299,3 +322,5 @@ app.include_router(employer_requests.router, prefix="/employer", tags=["Employer
 app.include_router(employer_settings.router, prefix="/employer", tags=["Employer Settings"])
 app.include_router(employer_billing.router, prefix="/employer", tags=["Employer Billing"])
 app.include_router(employer_analytics.router, prefix="/employer", tags=["Employer Analytics"])
+
+app.add_middleware(RequestLog)

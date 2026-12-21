@@ -1055,9 +1055,9 @@
     <a href="/admin/performance" {% if '/performance' in request.url.path %}class="active"{% endif %} title="Производительность">
       <span class="nav-icon">📈</span><span class="nav-text">Производительность</span>
     </a>
-    <a href="/admin/health" {% if '/health' in request.url.path %}class="active"{% endif %} title="Диагностика">
+    <a href="/admin/health" {% if '/health' in request.url.path %}class="active"{% endif %} title="Центр мониторинга">
       <span class="nav-icon">🏥</span>
-      <span class="nav-text">Диагностика</span>
+      <span class="nav-text">Мониторинг</span>
     </a>
     <a href="/admin/audit" {% if '/audit' in request.url.path %}class="active"{% endif %} title="Аудит">
       <span class="nav-icon">📜</span>
@@ -1202,8 +1202,8 @@
       </a>
       <a href="/admin/recommendations" class="cmd-item" data-keywords="свайпы лента алгоритм smart match">◎ Алгоритм рекомендаций</a>
       <a href="/admin/performance" class="cmd-item" data-keywords="производительность скорость latency">📈 Производительность</a>
-      <a href="/admin/health" class="cmd-item" data-keywords="диагностика health redis postgres minio статус">
-        <div class="cmd-item-left"><span>🏥</span> <span>Диагностика системы</span></div>
+      <a href="/admin/health" class="cmd-item" data-keywords="мониторинг монитор сервер ошибки cpu ram диагностика health redis postgres minio статус">
+        <div class="cmd-item-left"><span>🏥</span> <span>Центр мониторинга</span></div>
         <span class="cmd-item-category">Система</span>
       </a>
       <a href="/admin/audit" class="cmd-item" data-keywords="аудит логи действия безопасность">

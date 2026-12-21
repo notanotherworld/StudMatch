@@ -18,7 +18,6 @@ import asyncio
 import gzip
 import hashlib
 import html
-import io
 import json
 import logging
 import mimetypes
@@ -234,6 +233,7 @@ def create_media_archive(
     uploads_count = 0
     minio_objects_count = 0
     minio_error: Optional[str] = None
+    writing_member = False
 
     try:
         with tarfile.open(tmp_path, "w:gz") as tar:
@@ -297,19 +297,38 @@ def create_media_archive(
 
                             resp = client.get_object(bucket, obj_name)
                             try:
-                                data = resp.read()
+                                info = tarfile.TarInfo(name=f"minio/{bucket}/{clean_obj}")
+                                info.mtime = int(time.time())
+                                length = getattr(resp, 'headers', {}).get('Content-Length')
+                                # Only stream directly when the GET itself provides the size.
+                                # A listing can race a replacement of the object.
+                                if length is not None:
+                                    info.size = int(length)
+                                    if info.size < 0:
+                                        raise ValueError('Invalid object length')
+                                    writing_member = True
+                                    tar.addfile(info, resp)
+                                    writing_member = False
+                                else:
+                                    with tempfile.TemporaryFile() as spool:
+                                        while chunk := resp.read(65536):
+                                            spool.write(chunk)
+                                        info.size = spool.tell()
+                                        spool.seek(0)
+                                        writing_member = True
+                                        tar.addfile(info, spool)
+                                        writing_member = False
                             finally:
-                                if hasattr(resp, "close"):
+                                try:
                                     resp.close()
-                                if hasattr(resp, "release_conn"):
-                                    resp.release_conn()
-
-                            info = tarfile.TarInfo(name=f"minio/{bucket}/{clean_obj}")
-                            info.size = len(data)
-                            info.mtime = int(time.time())
-                            tar.addfile(info, io.BytesIO(data))
+                                finally:
+                                    if hasattr(resp, 'release_conn'):
+                                        resp.release_conn()
                             minio_objects_count += 1
                 except Exception as exc:
+                    if writing_member:
+                        # Never publish a partial tar member after a short read.
+                        raise
                     minio_error = str(exc)
                     logger.error("Ошибка при архивации объектов MinIO: %s", exc)
 
@@ -451,16 +470,15 @@ def restore_media_archive(
                     extracted = tar.extractfile(member)
                     if extracted is None:
                         continue
-                    with extracted:
-                        data = extracted.read()
                     content_type, _ = mimetypes.guess_type(object_name)
-                    m_client.put_object(
-                        bucket_name=bucket,
-                        object_name=object_name,
-                        data=io.BytesIO(data),
-                        length=len(data),
-                        content_type=content_type or "application/octet-stream",
-                    )
+                    with extracted:
+                        m_client.put_object(
+                            bucket_name=bucket,
+                            object_name=object_name,
+                            data=extracted,
+                            length=member.size,
+                            content_type=content_type or "application/octet-stream",
+                        )
                     minio_restored += 1
 
         return {
