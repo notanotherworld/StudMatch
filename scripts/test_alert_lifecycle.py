@@ -13,4 +13,4 @@ async def test_paused_alert(deck):
 
 def test_head():
     from database.migrations import ALEMBIC_SYNC_STATEMENT
-    assert '065_academy_events' in ALEMBIC_SYNC_STATEMENT
+    assert '066_growth' in ALEMBIC_SYNC_STATEMENT

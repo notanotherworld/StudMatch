@@ -88,7 +88,7 @@ async def checks(engine, data):
                 await ensure_database_schema(engine)
                 warnings.assert_not_called()
             async with session() as db:
-                assert (await db.execute(text('select version_num from alembic_version'))).scalar_one() == '065_academy_events'
+                assert (await db.execute(text('select version_num from alembic_version'))).scalar_one() == '066_growth'
                 if startup == 0:
                     from database.models import Profile
                     db.add_all([User(id=101, superlike_balance=3), User(id=102), User(id=103)])
@@ -124,8 +124,45 @@ async def checks(engine, data):
                            snapshot=dict(kind='item', code='local', bonus_type='premium', bonus_value=30)))
             await db.commit()
         print('PASS concurrent superlike')
+        from services.growth import claim, settle, reverse
+        from database.models import GrowthPartner, GrowthEntry
+        from datetime import UTC, datetime, timedelta
+        now = datetime.now(UTC)
+        async with session() as db:
+            db.add(GrowthPartner(user_id=101, approved_at=now-timedelta(days=1)))
+            await db.commit()
+        async def bind(db):
+            result = await claim(db, 101, 103, now)
+            await db.commit()
+            return result
+        assert sorted(await race(bind)) == [False, True]
+        async with session() as db:
+            pid = await db.scalar(select(Payment.id).where(Payment.yookassa_payment_id=='local'))
+            assert not await settle(db, pid, now)
+            buyer = await db.get(User, 103)
+            buyer.consent_given = True
+            await db.commit()
         results = await race(lambda db: crud.confirm_payment(db, 'local'))
         assert sum(result is not None for result in results) == 1
+        async def book(db):
+            delta = await settle(db, pid, now)
+            await db.commit()
+            return delta
+        async with session() as db:
+            assert await settle(db, pid, now) == 1500
+            await db.rollback()
+        assert sorted(await race(book)) == [0,1500]
+        async def refund(db):
+            delta = await reverse(db, pid, 4500)
+            await db.commit()
+            return delta
+        assert sorted(await race(refund)) == [-675,0]
+        async with session() as db:
+            assert await reverse(db,pid,10000) == -825
+            await db.commit()
+        async with session() as db:
+            assert sorted((await db.scalars(select(GrowthEntry.delta))).all()) == [-825,-675,1500]
+        print('PASS Growth concurrent attribution, rollback, settlement and refunds')
         for status in (PaymentStatus.succeeded, PaymentStatus.refunded):
             if status == PaymentStatus.refunded:
                 await race(lambda db: crud.process_payment_refund(db, 'local'))

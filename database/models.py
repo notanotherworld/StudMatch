@@ -782,6 +782,38 @@ class ShopReceipt(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class GrowthPartner(Base):
+    __tablename__ = 'growth_partners'
+    user_id: Mapped[int] = mapped_column(ForeignKey('users.id'), primary_key=True)
+    approved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    enabled: Mapped[bool] = mapped_column(default=True)
+
+
+class GrowthReferral(Base):
+    __tablename__ = 'growth_referrals'
+    __table_args__ = (CheckConstraint('buyer_id <> partner_id'),)
+    buyer_id: Mapped[int] = mapped_column(ForeignKey('users.id'), primary_key=True)
+    partner_id: Mapped[int] = mapped_column(ForeignKey('growth_partners.user_id'), index=True)
+    joined: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    activated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
+class GrowthEntry(Base):
+    # Simulation only. A cumulative refund of zero is the original settlement.
+    __tablename__ = 'growth_shadow_entries'
+    __table_args__ = (CheckConstraint('gross > 0 AND refunded BETWEEN 0 AND gross'),
+                      CheckConstraint('percent IN (15,17,20,22,25)'),
+                      CheckConstraint('(refunded=0 AND delta>=0) OR (refunded>0 AND delta<=0)'))
+    payment_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('payments.id'), primary_key=True)
+    refunded: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    partner_id: Mapped[int] = mapped_column(ForeignKey('growth_partners.user_id'), index=True)
+    gross: Mapped[int] = mapped_column(BigInteger)
+    delta: Mapped[int] = mapped_column(BigInteger)
+    percent: Mapped[int]
+    paid: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class Payment(Base):
     __tablename__ = "payments"
     __table_args__ = (Index('uq_payment_request', 'user_id', 'request_id', unique=True),)
