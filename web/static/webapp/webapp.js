@@ -347,7 +347,87 @@
   }
 
   // API helper with Authorization header, 401 retry and HTTP status propagation (FE-H3)
+  const uxPanels = new Map();
+  let likesRequest = 0;
+  function uxState(container, kind, text, retry) {
+    if (!container) return;
+    const old = uxPanels.get(container);
+    if (old) {
+      clearTimeout(old.timer);
+      old.panel.remove();
+      uxPanels.delete(container);
+    }
+    const busy = ['loading','refreshing','slow'].includes(kind);
+    container.setAttribute('aria-busy', String(busy));
+    if (kind === 'ready') return;
+    const panel = document.createElement('section');
+    panel.className = 'ux-panel';
+    panel.dataset.ux = kind;
+    const label = document.createElement('span');
+    label.setAttribute('role','status');
+    label.textContent = text;
+    panel.append(label);
+    if (retry && !busy) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = 'Повторить';
+      button.onclick = () => retry();
+      panel.append(button);
+    }
+    container.prepend(panel);
+    const entry = {panel, retry, owner:state.currentUser?.id};
+    uxPanels.set(container,entry);
+    if (busy) entry.timer = setTimeout(() => {
+      panel.dataset.ux = 'slow';
+      label.textContent = 'Загрузка занимает больше времени, чем обычно…';
+    },5000);
+  }
+
+  const connection = document.createElement('div');
+  connection.id = 'uxConnection';
+  connection.setAttribute('role','status');
+  connection.hidden = true;
+  document.body.append(connection);
+  let connectionTimer;
+  function updateConnection() {
+    clearTimeout(connectionTimer);
+    connection.hidden = false;
+    if (!navigator.onLine) {
+      connection.textContent = 'Нет сети. Проверьте подключение.';
+      return;
+    }
+    connection.textContent = 'Сеть доступна';
+    connectionTimer = setTimeout(() => { connection.hidden = true; },2500);
+    // Only opt-in read callbacks, never re-submit the last request.
+    for (const [container, entry] of [...uxPanels]) {
+      if (!entry.panel.isConnected) { uxState(container,'ready'); continue; }
+      if (entry.owner !== state.currentUser?.id || !entry.panel.getClientRects().length) continue;
+      if (['error','offline'].includes(entry.panel.dataset.ux) && entry.retry && entry.readOnly) {
+        void entry.retry();
+      }
+    }
+  }
+  window.addEventListener('offline',updateConnection);
+  window.addEventListener('online',updateConnection);
+  if (!navigator.onLine) updateConnection();
+
   async function apiFetch(url, options = {}) {
+    const read = ['GET','HEAD'].includes((options.method || 'GET').toUpperCase());
+    if (!navigator.onLine) throw new TypeError('Нет сети');
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    const timer = setTimeout(cancel,read ? 12000 : options.body instanceof FormData ? 90000 : 30000);
+    if (options.signal?.aborted) cancel();
+    options.signal?.addEventListener('abort',cancel,{once:true});
+    try {
+      return await apiAttempt(url,{...options,signal:controller.signal,skipAuthRetry:!read || options.skipAuthRetry});
+    } finally {
+      clearTimeout(timer);
+      options.signal?.removeEventListener('abort',cancel);
+    }
+  }
+
+  async function apiAttempt(url, options) {
     const fetchOpts = { ...options };
     delete fetchOpts.skipAuthRetry;
     delete fetchOpts._retried;
@@ -573,6 +653,10 @@
   }
 
   function resetAllClientState() {
+    ++likesRequest;
+    for (const container of uxPanels.keys()) uxState(container,'ready');
+    likesState.data = null;
+    document.getElementById('likesContainer')?.replaceChildren();
     // 1. Закрываем WebSocket и чистим таймеры
     if (chatWebSocket) {
       try { chatWebSocket.close(); } catch (e) {}
@@ -1760,8 +1844,8 @@
         apiFetch("/api/vacancy-matches?role=candidate"),
       ]);
 
-      let likesCount = 0;
-      if (likesData.status === "fulfilled" && likesData.value) {
+      let likesCount;
+      if (likesData.status === 'fulfilled' && likesData.value?._httpOk && Array.isArray(likesData.value.likes)) {
         likesCount = likesData.value.count || (likesData.value.likes ? likesData.value.likes.length : 0);
       }
 
@@ -1775,7 +1859,7 @@
         matchesCount += vacMatchesData.value.items.reduce((sum, m) => sum + (m.unread_count || 0), 0);
       }
 
-      updateNavBadges({ likes: likesCount, matches: matchesCount });
+      updateNavBadges({ likes: likesCount, matches: matchesData.value?._httpOk && vacMatchesData.value?._httpOk ? matchesCount : undefined });
 
       if (Array.isArray(state.currentUser?.hr_profiles) && state.currentUser.hr_profiles.length > 0) {
         const empId = getEffectiveEmployerId();
@@ -2427,6 +2511,19 @@
     deckEmpty.style.display = "none";
   }
 
+  function checkFeed(data, field, fallback) {
+    if (!Array.isArray(data?.[field]) || data.ok === false || data._httpOk === false || ['error', 'failed'].includes(data.status)) {
+      throw Object.assign(new Error(feedMessage(data, fallback)), {response: data});
+    }
+  }
+
+  function feedError(container, error, fallback, retry) {
+    const response = error?.response;
+    const kind = !navigator.onLine ? 'offline' : response?.httpStatus === 429 ? 'limited' : 'error';
+    uxState(container, kind, response ? error.message : fallback, retry);
+    uxPanels.get(container).readOnly = true;
+  }
+
   function loadFeed(review = false) {
     invalidateDeck();
     reviewingSkipped = review && state.currentUser?.mode !== "projects";
@@ -2461,13 +2558,13 @@
     }
     const url = projects ? "/api/webapp/projects/feed" : "/api/webapp/feed" + (params.size ? `?${params}` : "");
     isFetchingMore = true;
+    if (index >= state.feed.length) uxState(deckContainer, "loading", "Загружаем ленту…");
     try {
       const data = await fetchFeedPage(url, current);
       if (!current()) return;
       const items = projects ? data?.projects : data?.profiles;
-      if (!Array.isArray(items) || data._httpOk === false || data.status === "error") {
-        throw new Error(data?.detail || data?.message || "Не удалось загрузить ленту");
-      }
+      checkFeed(data, projects ? 'projects' : 'profiles', 'Не удалось загрузить ленту');
+      uxState(deckContainer, 'ready');
       // Recheck the live queue: a swipe may have finished during this read.
       const key = item => String(projects ? item.id : item.user_id);
       const remaining = state.feed.slice(state.currentCardIndex);
@@ -2487,12 +2584,7 @@
       }
     } catch (err) {
       if (!current() || state.currentCardIndex < state.feed.length) return;
-      showAppToast(err.message || "Не удалось загрузить ленту");
-      const retry = document.createElement("button");
-      retry.className = "btn-secondary";
-      retry.textContent = "Загрузить ещё раз";
-      retry.onclick = () => { retry.remove(); fetchMoreCards(); };
-      deckContainer.replaceChildren(retry);
+      feedError(deckContainer, err, 'Не удалось загрузить ленту', () => fetchMoreCards());
     } finally {
       if (current()) {
         isFetchingMore = false;
@@ -2948,7 +3040,6 @@
       if (seq !== feedRequestSeq || mode !== state.currentUser?.mode) return;
       state.isSwiping = false;
       if (!saved) {
-        showAppToast("Не удалось подтвердить свайп. Проверьте соединение.");
         renderCardStack();
         return;
       }
@@ -2980,7 +3071,7 @@
     if (!topCard || String(topCardId) !== targetIdStr) {
       triggerHaptic(action === "superlike" ? "heavy" : "medium");
       if (isProj) {
-        sendProjectSwipe(profile.id, action, comment, profile).then(ok => { if (ok === false) showAppToast("Не удалось подтвердить отклик"); });
+        sendProjectSwipe(profile.id, action, comment, profile);
       } else {
         sendSwipe(profile.user_id || profile.id, action, comment, profile);
       }
@@ -3424,6 +3515,14 @@
 
   const pendingSwipeIds = new Set();
 
+  function feedMessage(res, fallback) {
+    const detail = [res?.detail, res?.message].find(value => typeof value === 'string' && value.trim());
+    if (detail && detail !== 'Ошибка запроса (429)') return detail;
+    if (res?.code === 'QUOTA_EXCEEDED') return 'Дневной лимит исчерпан.';
+    if (res?.httpStatus === 429) return 'Слишком много запросов. Подождите немного.';
+    return fallback;
+  }
+
   async function sendSwipe(targetId, action, comment = null, candidate = null) {
     if (pendingSwipeIds.has(targetId)) {
       console.warn("⚠️ Swipe already in flight for candidate:", targetId);
@@ -3435,6 +3534,10 @@
         method: "POST",
         body: JSON.stringify({ target_id: targetId, action: action, comment: comment }),
       });
+      if (!res || res.ok === false || res._httpOk === false || res.detail || ['error', 'failed'].includes(res.status)) {
+        showAppToast('Не удалось подтвердить свайп. ' + feedMessage(res, 'Попробуйте ещё раз.'));
+        return false;
+      }
       if (res && res.is_match) {
         showMatchPopup(res.match || { user_id: targetId }, candidate);
       }
@@ -3444,9 +3547,9 @@
       if (res && res.streak_event) {
         handleStreakEvent(res.streak_event);
       }
-      return !!res && res._httpOk !== false && !res.detail && res.status !== "error" && res.status !== "failed";
+      return true;
     } catch (e) {
-      console.error("Swipe API error:", e);
+      showAppToast("Не удалось подтвердить свайп. Проверьте соединение.");
       return false;
     } finally {
       pendingSwipeIds.delete(targetId);
@@ -3493,7 +3596,10 @@
               share_portfolio: form.elements.sharePortfolio.checked
             })
           });
-          if (res?.status !== 'ok' || res._httpOk === false || !res.application) throw new Error();
+          if (res?.status !== 'ok' || res._httpOk === false || !res.application) {
+            error.textContent = feedMessage(res, 'Не удалось отправить отклик. Попробуйте ещё раз.');
+            return;
+          }
           project.is_swiped = true;
           project.application_status = res.application.status;
           resolve(true);
@@ -3518,9 +3624,11 @@
       const res = await apiFetch('/api/webapp/projects/swipe', {
         method: 'POST', body: JSON.stringify({ project_id: projectId, action, comment })
       });
-      return res?.status === 'ok' && res._httpOk !== false;
+      if (res?.status === 'ok' && res._httpOk !== false) return true;
+      showAppToast(feedMessage(res, 'Не удалось сохранить пропуск'));
+      return false;
     } catch (e) {
-      console.error('Project swipe error:', e);
+      showAppToast('Не удалось подтвердить пропуск. Проверьте соединение.');
       return false;
     } finally {
       pendingSwipeIds.delete(key);
@@ -6389,12 +6497,16 @@
     `;
   }
 
+  let matchesRequestSeq = 0;
   async function loadMatches() {
     const container = document.getElementById("matchesContainer");
     if (!container) return;
-    container.innerHTML = '<div style="text-align:center;padding:30px;color:var(--text-muted);">Загрузка...</div>';
-
+    const seq = ++matchesRequestSeq;
     const curMode = state.currentUser?.mode || localStorage.getItem("studmatch_mode") || "dating";
+    const cached = container.dataset.mode === curMode && container.querySelector('.match-item');
+    if (!cached) container.replaceChildren();
+    container.dataset.mode = curMode;
+    uxState(container, cached ? 'refreshing' : 'loading', 'Загружаем чаты…');
 
     // Обновляем заголовок и подзаголовок экрана в зависимости от режима
     const titleEl = document.querySelector("#screen-matches .section-title");
@@ -6416,13 +6528,21 @@
         apiFetch("/api/vacancy-matches?role=candidate"),
       ]);
 
-      const regMatches = (regRes.status === "fulfilled" && regRes.value && Array.isArray(regRes.value.matches))
-        ? regRes.value.matches
-        : [];
-      const vacMatches = (vacRes.status === "fulfilled" && vacRes.value && Array.isArray(vacRes.value.items))
-        ? vacRes.value.items
-        : [];
-
+      if (seq !== matchesRequestSeq) return;
+      let failure;
+      function section(result, field, previous) {
+        try {
+          checkFeed(result.value, field, 'Не удалось загрузить чаты');
+          return result.value[field];
+        } catch (error) {
+          if (!failure?.response) failure = error;
+          return cached && Array.isArray(previous) ? previous : [];
+        }
+      }
+      const regMatches = section(regRes, 'matches', state.matches);
+      const vacMatches = section(vacRes, 'items', state.vacancyMatches);
+      uxState(container, 'ready');
+      if (failure && !regMatches.length && !vacMatches.length) throw failure;
       state.matches = regMatches;
       state.vacancyMatches = vacMatches;
 
@@ -6552,8 +6672,9 @@
           }
         });
       });
+      if (failure) feedError(container, failure, 'Не удалось загрузить все чаты', () => loadMatches());
     } catch (e) {
-      container.innerHTML = '<div style="text-align:center;padding:30px;color:red;">Ошибка загрузки</div>';
+      if (seq === matchesRequestSeq) feedError(container, e, 'Не удалось загрузить чаты', () => loadMatches());
     }
   }
 
@@ -8664,6 +8785,7 @@
     const container = document.getElementById("likesContainer");
     if (!container) return;
 
+    if (uxPanels.has(container)) return;
     if (!likesState.data) {
       container.innerHTML = '<div style="text-align:center;padding:40px;color:var(--text-muted);">Загрузка...</div>';
       return;
@@ -8869,10 +8991,23 @@
     const container = document.getElementById("likesContainer");
     if (!container) return;
 
+    const request = ++likesRequest;
+    const owner = state.currentUser?.id;
+    const current = () => request === likesRequest && owner === state.currentUser?.id;
+    const cached = Boolean(likesState.data);
+    if (!cached) {
+      container.replaceChildren();
+      for (const id of ['likesFilterAllCount','likesFilterSuperCount']) {
+        const el = document.getElementById(id);
+        if (el) el.textContent = '—';
+      }
+    }
+    uxState(container,cached?'refreshing':'loading',cached?'Обновляем симпатии…':'Загружаем симпатии…');
     try {
-      const data = await apiFetch("/api/webapp/incoming_likes");
-      if (!data) return;
-
+      const data = await apiFetch('/api/webapp/incoming_likes');
+      if (!current()) return;
+      if (!data?._httpOk || data.status==='error' || !Array.isArray(data.likes)) throw data;
+      uxState(container,'ready');
       likesState.data = data;
       state.incomingLikes = data.likes || [];
 
@@ -8893,13 +9028,16 @@
 
       const banner = document.getElementById("likesPremiumBanner");
       if (banner) {
-        banner.style.display = data.is_premium ? "none" : "block";
+        banner.style.display = data.is_premium || !totalLikes ? "none" : "block";
       }
 
       renderLikesUI();
     } catch (e) {
-      console.error("loadIncomingLikes error:", e);
-      container.innerHTML = '<div style="text-align:center;padding:30px;color:red;">Ошибка загрузки симпатий</div>';
+      if (!current()) return;
+      const kind = !navigator.onLine ? 'offline' : e?.httpStatus===429 ? 'limited' : 'error';
+      const reason = kind==='offline' ? 'Нет сети.' : kind==='limited' ? 'Слишком много запросов. Попробуйте позже.' : 'Не удалось проверить симпатии.';
+      uxState(container,kind,reason + (cached?' Показаны последние данные.':''),loadIncomingLikes);
+      uxPanels.get(container).readOnly = true;
     }
   }
 
@@ -11281,15 +11419,9 @@
       feedContainer.before(clear);
     }
 
-    feedContainer.innerHTML = `
-      <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;padding:40px 20px;color:var(--text-muted);">
-        <div style="font-size:36px;margin-bottom:12px;animation:figmaHeartPulse 1s infinite;"><img class="sm-icon" src="/static/webapp/icons/projects.svg" alt="" /></div>
-        <div style="font-size:14px;font-weight:600;color:#F59E0B;">Загрузка проектов и стартапов...</div>
-      </div>
-    `;
-
     try {
       if (pxSaved && !pxIds().length) {
+        uxState(feedContainer, "ready");
         feedContainer.innerHTML='<div class="px-empty"><h3>В избранном пока пусто</h3><p>Нажмите на закладку в карточке. Выбранные проекты сохранятся на этом устройстве.</p><button class="btn-secondary">Открыть каталог</button></div>';
         feedContainer.querySelector('button').onclick=()=>setProjectsSubnavView('feed');
         return;
@@ -11305,11 +11437,15 @@
 
       if(pxCollection)url='/api/webapp/projects/feed?catalog=true&'+(pxSingle?'shared='+encodeURIComponent(pxHandled):'collection='+encodeURIComponent(pxCollection));
       const current = () => reqSeq === projectsFeedRequestSeq;
+      if (feedContainer.dataset.feedUrl !== url) feedContainer.replaceChildren();
+      feedContainer.dataset.feedUrl = url;
+      const cached = feedContainer.querySelector('.project-catalog-card');
+      if (!cached) feedContainer.replaceChildren();
+      uxState(feedContainer, cached ? 'refreshing' : 'loading', 'Загружаем проекты…');
       const res = await fetchFeedPage(url, current);
-      if (reqSeq !== projectsFeedRequestSeq) return;
-      if (!res || res.httpStatus === 429 || res._httpOk === false || res.status === "error") {
-        throw new Error(res?.httpStatus === 429 ? "Слишком частые запросы, попробуйте через секунду" : (res?.detail || "Ошибка загрузки"));
-      }
+      if (!current()) return;
+      checkFeed(res, 'projects', 'Не удалось загрузить проекты');
+      uxState(feedContainer, 'ready');
       if (!res.projects || res.projects.length === 0) {
         feedContainer.innerHTML = `
           <div class="career-empty-state">
@@ -11383,17 +11519,7 @@
     } catch (e) {
       if (reqSeq !== projectsFeedRequestSeq) return;
       console.error("[StudMatch] Projects feed error:", e);
-      feedContainer.innerHTML = `
-        <div class="career-empty-state">
-          <div class="career-empty-icon">${uiIcon("warning").outerHTML}</div>
-          <h3 class="career-empty-title">Ошибка загрузки проектов</h3>
-          <p class="career-empty-desc">Не удалось связаться с сервером. Попробуйте еще раз.</p>
-          <button class="btn-primary" id="retryProjectsFeedBtn" style="background:#F59E0B;margin-top:10px;width:auto;padding:10px 20px;">
-            ${uiIcon("refresh").outerHTML} Повторить
-          </button>
-        </div>
-      `;
-      document.getElementById("retryProjectsFeedBtn")?.addEventListener("click", () => loadProjectsFeed());
+      feedError(feedContainer, e, 'Не удалось загрузить проекты', () => loadProjectsFeed());
     }
   }
 
@@ -11644,7 +11770,7 @@
         document.getElementById("detailSkipBtn")?.addEventListener("click", async () => {
           closeProjectDetailsModal();
           if (currentProjectsView !== 'feed') handleSwipeAction({ ...proj, is_project: true }, 'skip');
-          else if (!await sendProjectSwipe(proj.id, 'skip', null, proj)) showAppToast('Не удалось сохранить пропуск');
+          else await sendProjectSwipe(proj.id, 'skip', null, proj);
         });
         document.getElementById("detailLikeBtn")?.addEventListener("click", () => {
           closeProjectDetailsModal();
@@ -13474,7 +13600,7 @@
     }
 
     container.innerHTML = filteredItems.map((it) => {
-      const disabled = !canShop() || it.is_available === false;
+      const disabled = !canShop() || !!paymentOwner()?.intent || it.is_available === false;
       const btnClass = "btn-buy-shop-item";
       const isFeatured = it === boost;
 
@@ -13594,10 +13720,16 @@
     const pending = new Map();
     try {
       for (const id of JSON.parse(localStorage.getItem(key) || "[]")) {
-        if (typeof id === "string" || Number.isSafeInteger(id)) pending.set(String(id), {payment_id: id});
+        // Legacy entries held only the payment ID.
+        const [pid, pack_code] = Array.isArray(id) ? id : [id];
+        if (typeof pid === "string" || Number.isSafeInteger(pid)) pending.set(String(pid), {payment_id: pid, pack_code});
       }
     } catch {}
     paymentSession = {uid, key, pending, checking: new Set(), finished: new Set(), listing: false};
+    paymentSession.intentKey = `${key}:request`;
+    try {
+      paymentSession.intent = JSON.parse(localStorage.getItem(paymentSession.intentKey));
+    } catch {}
     return paymentSession;
   }
 
@@ -13611,12 +13743,82 @@
     else window.open(url, "_blank", "noopener,noreferrer");
   }
 
+  function clearIntent(owner) {
+    try {
+      const saved = JSON.parse(localStorage.getItem(owner.intentKey));
+      if (saved?.request_id === owner.intent.request_id) localStorage.removeItem(owner.intentKey);
+    } catch {}
+    owner.intent = null;
+    owner.notFound = false;
+  }
+
+  async function lookupPurchase(owner) {
+    if (!currentShop(owner) || !owner.intent || owner.looking || shopState.busy) return;
+    const request = owner.intent;
+    owner.looking = true;
+    owner.notFound = false;
+    renderPayments(owner);
+    const result = await apiFetch(`/api/webapp/economy/shop/lookup?request_id=${encodeURIComponent(request.request_id)}`,
+      {skipAuthRetry: true, cache: 'no-store'}).catch(() => null);
+    owner.looking = false;
+    if (!currentShop(owner) || request !== owner.intent) return;
+    const match = shopOk(result) && result.found && result.request_id === request.request_id;
+    if (match && request.item_code && result.item_code === request.item_code && result.price === request.expected_price) {
+      clearIntent(owner);
+      showAppToast('Покупка подтверждена');
+      loadShopData();
+    } else if (match && request.pack_code && result.payment_id && result.pack_code === request.pack_code &&
+               result.amount_rub === request.expected_price) {
+      recordPayment(owner, result, result);
+      clearIntent(owner);
+      renderShopPacks();
+    } else {
+      owner.notFound = shopOk(result) && result.found === false;
+      showAppToast(owner.notFound ? 'Запись пока не найдена. Проверьте позже.' : 'Не удалось проверить покупку.');
+    }
+    renderPayments(owner);
+    renderShopCatalog();
+  }
+
+  function renderIntent(owner, box) {
+    const request = owner.intent;
+    if (!request || shopState.busy) return;
+    const card = document.createElement('div');
+    card.className = 'shop-payment';
+    const title = document.createElement('strong');
+    title.style.overflowWrap = 'anywhere';
+    title.textContent = `Покупка не подтверждена · ${request.pack_code || request.item_code} · ${request.expected_price} ${request.pack_code ? '₽' : 'зач.'}. Не платите повторно. Номер для поддержки: ${request.request_id}`;
+    card.append(title);
+    function action(text, fn) {
+      const btn = document.createElement('button');
+      btn.textContent = text;
+      btn.disabled = !!owner.looking;
+      btn.onclick = () => { if (currentShop(owner) && owner.intent === request) fn(); };
+      card.append(btn);
+    }
+    action(owner.looking ? 'Проверяем…' : 'Проверить покупку', () => lookupPurchase(owner));
+    action('В поддержку', () => {
+      closeShopModal();
+      openSupportDeck();
+      const field = document.getElementById('supportMessageText');
+      if (field && !field.value) field.value = `Проверьте, пожалуйста, покупку ${request.request_id}`;
+    });
+    if (owner.notFound) action('Снять блокировку', () => {
+      if (!window.confirm('Запись пока не найдена. Это не отменяет покупку. Поддержка подтвердила, что списания не было и не будет?')) return;
+      clearIntent(owner);
+      renderPayments(owner);
+      loadShopData();
+    });
+    box.append(card);
+  }
+
   function renderPayments(owner) {
     if (!currentShop(owner)) return;
     const box = document.getElementById("shopPayments");
     box.replaceChildren();
+    renderIntent(owner, box);
     const rows = [...owner.pending.values()];
-    try { localStorage.setItem(owner.key, JSON.stringify(rows.map(p => p.payment_id))); } catch {}
+    try { localStorage.setItem(owner.key, JSON.stringify(rows.map(p => [p.payment_id, p.pack_code]))); } catch {}
     for (const row of rows) {
       const card = document.createElement("div");
       card.className = "shop-payment";
@@ -13641,7 +13843,7 @@
 
   function recordPayment(owner, row, result) {
     const id = String(row.payment_id);
-    const message = {succeeded: "Оплата подтверждена", canceled: "Платёж отменён", refunded: "Платёж возвращён"}[result?.payment_status];
+    const message = {succeeded: "Оплата подтверждена", failed: "Оплата не прошла", canceled: "Платёж отменён", refunded: "Платёж возвращён"}[result?.payment_status];
     if (message && shopOk(result)) {
       owner.pending.delete(id);
       owner.finished.add(id);
@@ -13684,21 +13886,41 @@
     renderShopPacks();
     renderPersonalShelf();
     renderPayments(owner);
-    await Promise.all([...owner.pending.values()].map(row => checkPayment(owner, row)));
+    if (owner.intent) await lookupPurchase(owner);
+    else await Promise.all([...owner.pending.values()].filter(row => row.payment_url || !row.pack_code)
+      .map(row => checkPayment(owner, row)));
     owner.listing = false;
   }
 
   function pendingPack(code) {
+    if (paymentOwner()?.intent) return true;
     return [...(paymentOwner()?.pending.values() || [])].some(row => row.pack_code === code);
   }
 
   async function submitPurchase(owner, generation, path, body, source) {
+    if (!navigator.onLine) {
+      showAppToast('Нет сети. Покупка не отправлена. После подключения подтвердите её заново.');
+      return;
+    }
     if (!currentShop(owner) || !canShop() || generation !== shopState.generation) {
       showAppToast("Данные изменились. Проверьте условия ещё раз.");
       return;
     }
     if (body.pack_code && pendingPack(body.pack_code)) return renderPayments(owner);
     const request = {...body, request_id: crypto.randomUUID()};
+    try {
+      if (owner.intent || localStorage.getItem(owner.intentKey)) {
+        owner.intent ||= JSON.parse(localStorage.getItem(owner.intentKey));
+        renderPayments(owner);
+        showAppToast('Сначала проверьте предыдущую покупку.');
+        return;
+      }
+      localStorage.setItem(owner.intentKey, JSON.stringify(request));
+      owner.intent = request;
+    } catch {
+      showAppToast('Покупка не отправлена. Разрешите хранение данных на устройстве.');
+      return;
+    }
     marketEvent('confirm',body.pack_code||body.item_code,source,request.request_id);
     shopState.busy = true;
     renderShopCatalog();
@@ -13708,10 +13930,23 @@
     }).catch(() => null);
     if (!currentShop(owner)) return;
     shopState.busy = false;
+    const rejected = result?.status === 'error' && (result._httpOk && result.message ||
+      [400, 401, 403, 409, 422, 429].includes(result.httpStatus));
+    if (!(body.pack_code && result?.payment_id) && !(body.item_code && shopOk(result)) && !rejected) {
+      renderPayments(owner);
+      renderShopCatalog();
+      renderShopPacks();
+      showAppToast('Ответ не получен. Проверьте покупку, не оплачивайте повторно.');
+      return;
+    }
+    if (body.pack_code && result?.payment_id) {
+      recordPayment(owner, {payment_id: result.payment_id, pack_code: body.pack_code, amount_rub: body.expected_price}, result);
+    }
+    clearIntent(owner);
+    renderPayments(owner);
     renderShopCatalog();
     renderShopPacks();
     if (body.pack_code && result?.payment_id) {
-      recordPayment(owner, {payment_id: result.payment_id, pack_code: body.pack_code, amount_rub: body.expected_price}, result);
       if (shopOk(result) && result.payment_status === "pending") openCheckout(result.payment_url);
       if (!shopOk(result)) loadShopData();
       return;
@@ -16118,13 +16353,7 @@
     const reqSeq = ++vacancyState.requestSeq;
     vacancyState.isLoading = true;
     if (emptyEl) emptyEl.style.display = "none";
-    deck.innerHTML = `
-      <div class="deck-empty" style="display:flex;">
-        <div style="font-size:34px;margin-bottom:10px;"><img class="sm-icon" src="/static/webapp/icons/career.svg" alt="" /></div>
-        <div style="font-size:14px;font-weight:700;color:#2563EB;">Подбираем вакансии...</div>
-      </div>
-    `;
-
+    uxState(deck, deck.querySelector('.swipe-card') ? 'refreshing' : 'loading', 'Подбираем вакансии…');
     try {
       const params = new URLSearchParams();
       params.set("limit", "20");
@@ -16136,11 +16365,9 @@
 
       const res = await apiFetch(`/api/webapp/vacancies/feed?${params.toString()}`);
       if (reqSeq !== vacancyState.requestSeq) return;
-      if (!res || res._httpOk === false || res.status === "error") {
-        throw new Error(res?.detail || "Не удалось загрузить вакансии");
-      }
-
-      let items = Array.isArray(res.items) ? res.items : [];
+      checkFeed(res, 'items', 'Не удалось загрузить вакансии');
+      uxState(deck, 'ready');
+      let items = res.items;
       if (prioritizeVacancyId) {
         const idx = items.findIndex((v) => String(v.id) === String(prioritizeVacancyId));
         if (idx >= 0) {
@@ -16173,17 +16400,9 @@
     } catch (err) {
       if (reqSeq !== vacancyState.requestSeq) return;
       console.error("[Vacancies] Feed load error:", err);
-      deck.innerHTML = `
-        <div class="deck-empty" style="display:flex;">
-          <div class="deck-empty-icon">${uiIcon("warning").outerHTML}</div>
-          <h2 class="deck-empty-title">Ошибка загрузки</h2>
-          <p class="deck-empty-desc">${escapeHtml(err?.message || "Не удалось загрузить вакансии")}</p>
-          <button type="button" class="btn-primary" id="retryVacFeedBtn" style="max-width:220px;margin:0 auto;background:#2563EB;">${uiIcon("refresh").outerHTML} Повторить</button>
-        </div>
-      `;
-      document.getElementById("retryVacFeedBtn")?.addEventListener("click", () => loadVacanciesFeed());
+      feedError(deck, err, 'Не удалось загрузить вакансии', () => loadVacanciesFeed(prioritizeVacancyId));
     } finally {
-      vacancyState.isLoading = false;
+      if (reqSeq === vacancyState.requestSeq) vacancyState.isLoading = false;
     }
   }
 
@@ -16326,7 +16545,7 @@
     const nopeStamp = card.querySelector(".nope-stamp");
 
     function onStart(e) {
-      if (vacancyState.isSwiping) return;
+      if (vacancyState.isLoading || vacancyState.isSwiping) return;
       if (e.target && e.target.closest("button")) return;
       isDragging = true;
       startX = e.touches ? e.touches[0].clientX : e.clientX;
@@ -16387,7 +16606,7 @@
 
   async function triggerVacancyCardAction(vac, action, comment = null, cardEl = null) {
     const vacKey = vac && vac.id != null ? String(vac.id) : "";
-    if (vacancyState.isSwiping || !vac || !vacKey || vacancyState.swipedIds.has(vacKey)) return;
+    if (vacancyState.isLoading || vacancyState.isSwiping || !vac || !vacKey || vacancyState.swipedIds.has(vacKey)) return;
     const currentTop = vacancyState.feed[vacancyState.currentIndex];
     if (!currentTop || String(currentTop.id) !== vacKey) return;
 
@@ -16409,7 +16628,7 @@
         }),
       });
 
-      if (res && (res.httpStatus === 429 || res.code === "QUOTA_EXCEEDED")) {
+      if (res?.code === "QUOTA_EXCEEDED") {
         if (activeCard) {
           activeCard.style.transition = "transform 0.25s ease";
           activeCard.style.transform = "translate(0, 0) rotate(0deg)";
@@ -16427,7 +16646,7 @@
             activeCard.style.transition = "transform 0.25s ease";
             activeCard.style.transform = "translate(0, 0) rotate(0deg)";
           }
-          showAppToast(res?.detail || "Не удалось выполнить действие");
+          showAppToast(feedMessage(res, "Не удалось выполнить действие"));
           return;
         }
       }
@@ -18049,7 +18268,7 @@
         }),
       });
 
-      if (res && (res.httpStatus === 429 || res.code === "QUOTA_EXCEEDED")) {
+      if (res?.code === "QUOTA_EXCEEDED") {
         if (activeCard) {
           activeCard.style.transition = "transform 0.25s ease";
           activeCard.style.transform = "translate(0, 0) rotate(0deg)";
@@ -18068,7 +18287,7 @@
             activeCard.style.transition = "transform 0.25s ease";
             activeCard.style.transform = "translate(0, 0) rotate(0deg)";
           }
-          showAppToast(res?.detail || "Не удалось выполнить действие");
+          showAppToast(feedMessage(res, "Не удалось выполнить действие"));
           return;
         }
       }

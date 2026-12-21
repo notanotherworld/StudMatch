@@ -139,6 +139,34 @@ async def _lock(db, model, where):
     )
 
 
+async def _by_request(db, orders, request_id):
+    p = (
+        await db.scalar(orders.where(Payment.request_id == request_id))
+        if request_id
+        else None
+    )
+    if p is None and request_id:
+        p = await db.scalar(
+            orders.where(Payment.snapshot["aliases"][request_id.hex].as_string() == "1")
+        )
+    return p
+
+
+async def lookup(db, uid, request_id):
+    """Local records only: even a status sync can create a provider order."""
+    from database.models import ShopReceipt
+
+    orders = select(Payment).where(Payment.user_id == uid)
+    payment = await _by_request(db, orders, request_id)
+    if payment and payment.snapshot:
+        return dict(_result(payment), found=True, request_id=str(request_id))
+    receipt = await db.get(ShopReceipt, (uid, request_id))
+    if receipt:
+        return dict(status="success", found=True, request_id=str(request_id),
+                    item_code=receipt.code, price=receipt.price)
+    return dict(status="success", found=False)
+
+
 async def create(
     db,
     uid,
@@ -158,15 +186,7 @@ async def create(
         .where(Payment.user_id == uid)
         .execution_options(populate_existing=True)
     )
-    p = (
-        await db.scalar(orders.where(Payment.request_id == request_id))
-        if request_id
-        else None
-    )
-    if p is None and request_id:
-        p = await db.scalar(
-            orders.where(Payment.snapshot["aliases"][request_id.hex].as_string() == "1")
-        )
+    p = await _by_request(db, orders, request_id)
     if p is None:
         quote = await _quote(db, code, item)
         if not quote:

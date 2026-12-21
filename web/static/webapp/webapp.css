@@ -17702,3 +17702,12 @@ html.app-contrast body:has(#pillDating.active) #cardDeck .swipe-card:not(.projec
   #chatScreenModal.personal-chat, .personal-chat .chat-system-card { animation: none; }
   .personal-chat .chat-send-btn, .personal-chat .chat-scroll-bottom-btn { transition: none; }
 }
+/* Shared read states */
+.ux-panel {grid-column:1/-1;flex:0 0 auto;box-sizing:border-box;width:100%;padding:16px;margin-block:8px;display:grid;justify-items:center;gap:12px;border:1px solid #9777db66;border-radius:20px;background:var(--bg-card,#fff);color:var(--text-main,#201737);font-size:15px;line-height:1.45;text-align:center;overflow-wrap:anywhere;pointer-events:auto;z-index:3}
+.ux-panel button {min-height:44px;padding:10px 24px;background:#6037bb;color:white;border:0;border-radius:14px;font:inherit;font-weight:650;cursor:pointer}
+.ux-panel button:focus-visible{outline:3px solid #9977ff;outline-offset:3px}
+.ux-panel[data-ux=loading]::after,.ux-panel[data-ux=slow]::after,.ux-panel[data-ux=refreshing]::after {content:'';width:100%;height:4px;border-radius:12px;background:linear-gradient(110deg,#9665e525 20%,#b28bfb88 50%,#9665e525 80%) 0 0/250% 100%}
+.ux-panel[data-ux=loading]::after {height:84px}
+@media (prefers-reduced-motion:no-preference){.ux-panel::after{animation:ux-glide 1.6s linear infinite}}
+@keyframes ux-glide{to{background-position:-250% 0}}
+#uxConnection:not([hidden]){position:fixed;top:calc(env(safe-area-inset-top,0px) + 6px);left:50%;transform:translateX(-50%);z-index:2147483600;color:white;background:#38235a;padding:9px 16px;box-shadow:0 6px 20px #0002;border-radius:20px;max-width:92vw;width:max-content;box-sizing:border-box;font:600 14px/1.35 system-ui;text-align:center;pointer-events:none}

@@ -6042,6 +6042,14 @@ async def webapp_create_pack_payment(
     return await create(db, student.id, req.pack_code, req.expected_price, req.request_id, req.expected_credits, expected_bundle=req.expected_bundle)
 
 
+@router.get('/api/webapp/economy/shop/lookup')
+async def webapp_shop_lookup(request_id: uuid.UUID, response: Response,
+                             student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from services.shop_checkout import lookup
+    response.headers['Cache-Control'] = 'private, no-store'
+    return await lookup(db, student.id, request_id)
+
+
 @router.get('/api/webapp/economy/payments/pending')
 async def webapp_pending_payments(student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
     from services.shop_checkout import pending
