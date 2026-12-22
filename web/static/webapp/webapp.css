@@ -17731,3 +17731,39 @@ html.app-contrast body:has(#pillDating.active) #cardDeck .swipe-card:not(.projec
 @media (prefers-reduced-motion:no-preference){.ux-panel::after{animation:ux-glide 1.6s linear infinite}}
 @keyframes ux-glide{to{background-position:-250% 0}}
 #uxConnection:not([hidden]){position:fixed;top:calc(env(safe-area-inset-top,0px) + 6px);left:50%;transform:translateX(-50%);z-index:2147483600;color:white;background:#38235a;padding:9px 16px;box-shadow:0 6px 20px #0002;border-radius:20px;max-width:92vw;width:max-content;box-sizing:border-box;font:600 14px/1.35 system-ui;text-align:center;pointer-events:none}
+
+/* Shared dark surfaces for legacy sheets, including sheets mounted under body. */
+html[data-theme=dark] :is(.onboarding-overlay,.privacy-sheet-content,.send-gift-content,
+  .spend-confirm-content,.hall-sticky-bar,.privacy-sheet-footer,.send-gift-footer) {
+  background:var(--bg-main) !important; color:var(--text-main);
+}
+html[data-theme=dark] :is(.privacy-section,.privacy-toggles-card,.gift-recipient-row,
+  .spend-confirm-calc-card,.spend-confirm-shortage-box,.streak-hero-card,.streak-goal-card,
+  .streak-freeze-section,.streak-ignite-card,.streak-repair-card,.rating-point-item,
+  .career-composer-card,.career-search-box,.hr-funnel-summary-card,.admin-stat-card,
+  .admin-quick-toolbar,.edit-tags-cloud,#projectApplication,.shop-refill-banner,
+  .payment-trust-box,.perm-quests-banner,.hall-podium,.deck-empty-mascot-wrap,
+  .likes-balance-chip,.chat-blocked-banner,.story-avatar-wrap.my-story) {
+  background:var(--bg-card) !important; color:var(--text-main); border-color:var(--border-glass);
+}
+html[data-theme=dark] :is(.hall-tabs,.admin-tabs,.hr-link-tabs,.career-subnav-toggle,
+  .privacy-tile-icon-wrap,.privacy-tile:not(.active) .privacy-tile-radio,.streak-progress-track,
+  .shop-card-skeleton,.shop-gift-skeleton,.shop-inventory-skeleton,.shop-quest-skeleton) {
+  background-color:var(--surface-tabs);border-color:var(--border-glass);
+}
+html[data-theme=dark] .skeleton-shimmer {background-image:linear-gradient(100deg,var(--surface-tabs),var(--surface-field),var(--surface-tabs))}
+html[data-theme=dark] :is(#signupForm,#partnerDialog,#inviteSheet,.send-gift-content,.career-search-box,.filter-modal) :is(input:not([type=checkbox]):not([type=radio]):not([type=range]),textarea,select),
+html[data-theme=dark] :is(.filter-input,.gift-textarea,.gift-select-input,.btn-spend-confirm-cancel),
+html[data-theme=dark] #signupForm label.su-photo {
+  background:var(--surface-field) !important;color:var(--text-main) !important;border-color:var(--field-edge);
+}
+html[data-theme=dark] :is(.privacy-title,.privacy-section-title,.privacy-tile-title,.privacy-toggle-label,
+  .composer-prompt-title,.perm-quests-banner-title,.gift-modal-title,.gift-close-btn,.gift-recipient-name,
+  .gift-label,.gift-anon-title,.spend-confirm-title,.spend-calc-val,.shortage-recommendation,
+  #spendConfirmPackTitle,.streak-ignite-title,.streak-repair-title,.streak-goal-title,.streak-freeze-title) {color:var(--text-main) !important}
+html[data-theme=dark] :is(.privacy-subtitle,.privacy-section-hint,.privacy-tile-sub,.privacy-toggle-desc,
+  .composer-prompt-sub,.perm-quests-banner-sub,.gift-to-label,.gift-anon-desc,.spend-confirm-desc,
+  .spend-calc-label,.streak-ignite-desc,.onboarding-desc,.streak-freeze-subtitle) {color:var(--text-muted) !important}
+html[data-theme=dark] :is(.onboarding-signin-link,.privacy-badge,.privacy-tile.active .privacy-tile-title) {color:var(--text-accent) !important}
+html[data-theme=dark] .onboarding-title {color:#ff95b4}
+html[data-theme=dark] .privacy-tile.active {background:var(--surface-active);border-color:var(--focus-ring)}

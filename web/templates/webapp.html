@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ru" data-theme="light">
+<html lang="ru">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
@@ -7,6 +7,30 @@
   <link rel="icon" type="image/svg+xml" href="/static/webapp/assets/favicon.svg" />
   <link rel="alternate icon" href="/static/img/favicon.ico" />
 
+  <!-- Paint the saved palette before blocking SDK, fonts and authentication. -->
+  <style>html{background:var(--bg-main,#f8f9fe)}html[data-theme=dark]{color-scheme:dark;background:var(--bg-main,#101018)}html.app-amoled{background:#000}</style>
+  <script>
+    (() => {
+      const root = document.documentElement;
+      let theme;
+      try {
+        const id = localStorage.getItem('studmatch_tg_user_id');
+        if (id) theme = JSON.parse(localStorage.getItem(`sm:preferences:${id}`))?.theme;
+      } catch {}
+      let autoDark = matchMedia('(prefers-color-scheme: dark)').matches;
+      try {
+        const params = new URLSearchParams(location.hash.slice(1));
+        const bg = JSON.parse(params.get('tgWebAppThemeParams'))?.bg_color;
+        if (/^#[0-9a-f]{6}$/i.test(bg)) {
+          const [r,g,b] = bg.slice(1).match(/../g).map(v => parseInt(v,16));
+          autoDark = (299*r + 587*g + 114*b) < 128000;
+        }
+      } catch {}
+      const dark = theme === 'amoled' || theme === 'dark' || (theme !== 'light' && autoDark);
+      root.dataset.theme = dark ? 'dark' : 'light';
+      root.classList.toggle('app-amoled', theme === 'amoled');
+    })();
+  </script>
   <!-- Telegram WebApp SDK -->
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
 

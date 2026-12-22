@@ -16123,7 +16123,8 @@
 
     function applyTheme() {
       const mode = preferences.theme === 'auto'
-        ? tg?.colorScheme || (systemDark.matches ? 'dark' : 'light') : preferences.theme === 'amoled' ? 'dark' : preferences.theme;
+        ? ((tg?.initData || tg?.themeParams?.bg_color) && tg.colorScheme ? tg.colorScheme : systemDark.matches ? 'dark' : 'light')
+        : preferences.theme === 'amoled' ? 'dark' : preferences.theme;
       const root = document.documentElement;
       root.classList.toggle('app-amoled', preferences.theme === 'amoled');
       root.classList.toggle('app-contrast', preferences.contrast);
@@ -16134,7 +16135,10 @@
     }
 
     function loadPreferences() {
-      const id = state.currentUser?.id;
+      let id = state.currentUser?.id || tg?.initDataUnsafe?.user?.id;
+      if (!id) {
+        try { id = localStorage.getItem('studmatch_tg_user_id'); } catch {}
+      }
       const key = id ? `sm:preferences:${id}` : null;
       if (key === preferenceKey) return;
       preferenceKey = key;
