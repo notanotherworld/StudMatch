@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
 from typing import Literal
+from uuid import UUID
+from database.models import ShadowPayout as Pay
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, Query
 from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
@@ -95,3 +97,46 @@ async def review(
     )
     await db.commit()
     return RedirectResponse("/admin/partners", status_code=303)
+
+
+@router.get("/partners/payouts")
+async def payouts(
+    request: Request,
+    page: int = Query(1, ge=1),
+    admin=Depends(require_superadmin),
+    db=Depends(get_db),
+):
+    rows = (
+        await db.scalars(
+            select(Pay)
+            .order_by(
+                (Pay.status == "pending").desc(), Pay.created.desc(), Pay.id.desc()
+            )
+            .offset((page - 1) * 30)
+            .limit(31)
+        )
+    ).all()
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/shadow_payouts.html",
+        context={
+            "rows": rows[:30],
+            "more": len(rows) > 30,
+            "page": page,
+            "admin": admin,
+        },
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+@router.post("/partners/payouts/{rid}", dependencies=[Depends(check_csrf)])
+async def payout_review(
+    rid: UUID,
+    decision: Literal["confirmed", "rejected"] = Form(...),
+    admin=Depends(require_superadmin),
+    db=Depends(get_db),
+):
+    from services.shadow_payout import decide
+
+    await decide(db, rid, admin, decision)
+    return RedirectResponse("/admin/partners/payouts", status_code=303)

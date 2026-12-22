@@ -118,6 +118,44 @@ function partnerDashboard(modal, close, api, url, current) {
         row.style.cssText='display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 0';
         add(row,'strong',money(value));
       }
+      const wallet=d.wallet;
+      if (wallet) {
+        const box=add(view,'section','');
+        box.style.cssText='padding:14px;border-radius:16px;background:#9862d51c;line-height:1.55;margin-top:12px';
+        add(box,'strong','Тестовая заявка на вывод');
+        add(box,'div',`Для симуляции: ${money(wallet.available)}`);
+        add(box,'div',`Подтверждено в тесте: ${money(wallet.confirmed)}`);
+        if (wallet.reserved) add(box,'div',`В резерве: ${money(wallet.reserved)}`).id='pendingSimulation';
+        if (wallet.shortfall) add(box,'div',`Недостаток после возврата: ${money(wallet.shortfall)}`);
+        if (wallet.available>0 && !wallet.reserved) {
+          const ask=action(box,'Создать тестовую заявку',()=>{
+            if (!current() || busy) return;
+            ask.hidden=true;
+            ask.style.display='none';
+            const prompt=add(box,'div',`Зарезервировать ${money(wallet.available)} в симуляции? Реального перевода не будет.`);
+            const ok=action(prompt,'Подтвердить резерв',async()=>{
+              if (!current() || busy || ok.disabled) return;
+              busy=true;ok.disabled=cancel.disabled=true;
+              try {
+                await api(`${url}/payout`,{method:'POST',headers:{'Content-Type':'application/json'},skipAuthRetry:true,body:JSON.stringify({amount:wallet.available,request_id:crypto.randomUUID()})});
+              } catch { /* Reconcile by reading only. */ }
+              finally { busy=false; }
+              if (!current()) return;
+              prompt.remove();
+              await load(1);
+              if (current() && !panel.querySelector('#pendingSimulation') && !notice.textContent) notice.textContent='Резерв не подтверждён. Проверь историю заявок.';
+            });
+            ok.id='confirmSimulation';
+            const cancel=action(prompt,'Отмена',()=>{prompt.remove();ask.hidden=false;ask.style.display='block';});
+          });
+          ask.id='simulatePayout';
+        }
+        if (wallet.recent.length) add(box,'p','Последние тестовые заявки');
+        for (const row of wallet.recent) {
+          const label={pending:'На рассмотрении',confirmed:'Подтверждено',rejected:'Отклонено'}[row.status];
+          add(box,'div',`${new Date(row.date).toLocaleDateString('ru-RU')} · ${money(row.amount)} · ${label}`);
+        }
+      }
       add(view,'h3','История операций');
       if (!d.history.length) add(view,'p','На этой странице пока нет операций.');
       for (const item of d.history) {

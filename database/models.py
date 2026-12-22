@@ -822,6 +822,24 @@ class GrowthDay(Base):
     day: Mapped[str] = mapped_column(String(10), primary_key=True)
 
 
+class ShadowPayout(Base):
+    __tablename__ = 'growth_shadow_payouts'
+    __table_args__ = (
+        CheckConstraint("amount > 0 AND status IN ('pending','confirmed','rejected')"),
+        Index('uq_shadow_pending', 'partner_id', unique=True,
+              postgresql_where=text("status='pending'"), sqlite_where=text("status='pending'")),
+        UniqueConstraint('partner_id', 'request_id'),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    request_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    partner_id: Mapped[int] = mapped_column(ForeignKey('growth_partners.user_id'))
+    amount: Mapped[int] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(String(12), default='pending')
+    created: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    decided: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    reviewer: Mapped[Optional[int]] = mapped_column(ForeignKey('admins.id', ondelete='SET NULL'))
+
+
 class GrowthEntry(Base):
     # Simulation only. A cumulative refund of zero is the original settlement.
     __tablename__ = 'growth_shadow_entries'

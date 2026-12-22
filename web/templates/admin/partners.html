@@ -1,7 +1,7 @@
 {% extends 'admin/base.html' %}
 {% block title %}Амбассадоры · StudMatch{% endblock %}
 {% block content %}
-<h1>Амбассадоры</h1><p>Сначала заявки на рассмотрении. Решение увидит студент. Денежные выплаты отключены.</p>
+<h1>Амбассадоры</h1><a href="/admin/partners/payouts">Тестовые выплаты</a><p>Сначала заявки на рассмотрении. Решение увидит студент. Денежные выплаты отключены.</p>
 {% for a,school in rows %}
 <article class="card" style="padding:18px;margin:12px 0;overflow-wrap:anywhere">
 <strong>{{ school }} · ID {{ a.user_id }}</strong>

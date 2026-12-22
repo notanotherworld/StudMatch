@@ -62,7 +62,10 @@ async def overview(db, uid, page):
             .limit(21)
         )
     ).all()
+    from services.shadow_payout import wallet
+
     return dict(
+        wallet=await wallet(db, uid),
         registered=registered,
         active=active,
         rate=rate(active),

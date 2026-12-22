@@ -33,6 +33,12 @@ def install(router, student, session):
     from fastapi import Query
     from services.partner_desk import overview
 
+    from services.shadow_payout import Intent, reserve
+
+    @router.post(path + "/payout")
+    async def simulate_payout(data: Intent, user=Depends(student), db=Depends(session)):
+        return await reserve(db, user.id, data)
+
     @router.get(path + "/desk")
     async def partner_desk(
         response: Response,

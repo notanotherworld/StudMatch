@@ -88,7 +88,7 @@ async def checks(engine, data):
                 await ensure_database_schema(engine)
                 warnings.assert_not_called()
             async with session() as db:
-                assert (await db.execute(text('select version_num from alembic_version'))).scalar_one() == '069_partner_apply'
+                assert (await db.execute(text('select version_num from alembic_version'))).scalar_one() == '070_shadow_payout'
                 if startup == 0:
                     from database.models import Profile
                     db.add_all([User(id=101, superlike_balance=3), User(id=102), User(id=103)])
@@ -212,6 +212,29 @@ async def checks(engine, data):
         async with session() as db:
             assert sorted((await db.scalars(select(GrowthEntry.delta).where(GrowthEntry.payment_id==pid))).all()) == [-825,-675,1500]
         print('PASS Growth concurrent attribution, rollback, settlement and refunds')
+        from services.shadow_payout import reserve, Intent, decide as payout_decision, wallet
+        from database.models import ShadowPayout
+        from uuid import uuid4
+        async with session() as db:
+            (await db.get(User, 101)).consent_given = True
+            await db.commit()
+        async def hold(db):
+            try:
+                await reserve(db, 101, Intent(amount=1500, request_id=uuid4()))
+                return 200
+            except HTTPException as error:
+                return error.status_code
+        assert sorted(await race(hold)) == [200, 409]
+        async with session() as db:
+            rid = (await db.scalars(select(ShadowPayout.id))).one()
+        async def finalize(db):
+            try:
+                await payout_decision(db, rid, admin, 'confirmed')
+                return 200
+            except HTTPException as error:
+                return error.status_code
+        assert sorted(await race(finalize)) == [200, 409]
+        print('PASS exclusive shadow reservation and confirmation')
         for status in (PaymentStatus.succeeded, PaymentStatus.refunded):
             if status == PaymentStatus.refunded:
                 await race(lambda db: crud.process_payment_refund(db, 'local'))
@@ -221,6 +244,8 @@ async def checks(engine, data):
                 assert ((await db.get(User, 103)).premium_until is not None) == (status == PaymentStatus.succeeded)
         async with session() as db:
             assert (await db.get(GrowthEntry,(original,10000))).delta == -1500
+            funds = await wallet(db, 101)
+            assert funds['shortfall'] == 1500 and funds['available'] == 0
         print('PASS concurrent confirmation, refund and replay')
         from database.models import Match, ModeEnum, ChatMessage
         from web.routers import webapp as api

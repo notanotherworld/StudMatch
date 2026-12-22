@@ -1,0 +1,20 @@
+{% extends 'admin/base.html' %}
+{% block title %}Тестовые выплаты{% endblock %}
+{% block content %}
+<a href="/admin/partners">← Амбассадоры</a>
+<h1>Тестовые выплаты</h1>
+<p>Симуляция. Подтверждение не переводит деньги и не создаёт платёжного поручения.</p>
+{% for row in rows %}
+<article class="card" style="padding:16px;margin:12px 0;overflow-wrap:anywhere">
+<strong>ID {{ row.partner_id }} · {{ row.amount // 100 }},{{ '%02d'|format(row.amount % 100) }} ₽</strong>
+<p>{{ row.created.strftime('%d.%m.%Y %H:%M') }} UTC · {{ {'pending':'В резерве','confirmed':'Подтверждено в симуляции','rejected':'Отклонено'}[row.status] }}</p>
+{% if row.status=='pending' %}
+<form action="/admin/partners/payouts/{{ row.id }}" method="post">
+<input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}">
+<button class="btn btn-primary" name="decision" value="confirmed">Подтвердить в симуляции</button>
+<button class="btn btn-danger" name="decision" value="rejected">Отклонить и снять резерв</button></form>
+{% else %}Решение: {{ row.decided.strftime('%d.%m.%Y %H:%M') }} UTC{% endif %}</article>
+{% else %}Заявок пока нет{% endfor %}
+{% if page>1 %}<a href="?page={{ page-1 }}">Назад</a>{% endif %}
+{% if more %}<a href="?page={{ page+1 }}">Далее</a>{% endif %}
+{% endblock %}

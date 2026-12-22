@@ -72,6 +72,9 @@ async def lock_payment(db, pid):
 
 
 async def append(db, pid, snap, returned, delta):
+    # Serialize ledger changes with simulated withdrawal decisions.
+    await db.scalar(select(GrowthPartner.user_id).where(
+        GrowthPartner.user_id == snap.ambassador).with_for_update())
     db.add(
         GrowthEntry(
             payment_id=pid,
