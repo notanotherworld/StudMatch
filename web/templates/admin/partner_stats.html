@@ -1,0 +1,23 @@
+{% extends 'admin/base.html' %}
+{% block title %}Аналитика амбассадоров{% endblock %}
+{% macro rub(n) -%}{{ '−' if n<0 else '' }}{{ (n|abs)//100 }},{{ '%02d'|format((n|abs)%100) }}{%- endmacro %}
+{% macro table(title,first,rows) %}
+<h2>{{ title }}</h2>
+<div class="ps-scroll" tabindex="0" role="region" aria-label="{{ title }}">
+<table><thead><tr>{% for col in [first,'Регистрации','Активные','Конверсия','Покупатели','Покупки ₽','Возвраты ₽','Выручка ₽','Комиссии ₽','Сторно ₽','Итог комиссий ₽'] %}<th>{{ col }}</th>{% endfor %}</tr></thead>
+<tbody>{% for r in rows %}<tr><th scope="row">{{ r.label }}</th><td>{{ r.registered }}</td><td>{{ r.active }}</td><td>{{ r.conversion }}</td><td>{{ r.buyers }}</td>
+{% for value in [r.gross,r.refund,r.net,r.earned,r.reversal,r.commission] %}<td>{{ rub(value) }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>
+{% endmacro %}
+{% block content %}
+<style>
+.ps{min-width:0;max-width:100%;overflow:hidden;overflow-wrap:anywhere}.ps h2{font-size:19px;margin-top:24px}.ps p{line-height:1.55}.ps nav{display:flex;gap:8px;flex-wrap:wrap}.ps nav a{padding:10px 16px;border-radius:12px;background:#9861df20;color:inherit}.ps nav [aria-current]{background:#6234b5;color:white}.ps-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr));gap:10px}.ps-grid div{padding:16px;border:1px solid #9487b750;border-radius:16px}.ps-grid b{display:block;font-size:22px;margin-top:6px}.ps-scroll{overflow:auto;max-height:460px;border:1px solid #9487b750;border-radius:14px}.ps table{width:100%;font-variant-numeric:tabular-nums}.ps td,.ps th{padding:12px;text-align:right;white-space:nowrap}.ps th:first-child{text-align:left;white-space:normal;min-width:140px}.ps tr:nth-child(odd){background:#9861df0e}
+</style>
+<section class="ps"><a href="/admin/partners">← Амбассадоры</a><h1>Аналитика амбассадоров</h1>
+<nav>{% for n in [7,30,90] %}<a href="?days={{ n }}" {% if n==days %}aria-current="page"{% endif %}>{{ n }} дней</a>{% endfor %}</nav>
+<p>По дате прямого приглашения, включая сегодня (UTC). Учитываются действующие аккаунты с согласием. Конверсия — доля активных среди этих регистраций, не доля переходов по ссылке.</p>
+{% if not total.registered %}<p>Пока нет данных за этот период.</p>{% endif %}
+<div class="ps-grid">{% for key,value in [('Регистрации',total.registered),('Активные',total.active),('Конверсия',total.conversion),('Покупатели',total.buyers),('Выручка после возвратов',rub(total.net)~' ₽'),('Комиссии · тест',rub(total.commission)~' ₽')] %}<div>{{ key }}<b>{{ value }}</b></div>{% endfor %}</div>
+<p>Покупатели учитываются один раз, даже после возврата. Суммы — по покупкам из тестового журнала, с учётом последующих возвратов. Это не отчёт о выплатах.</p>
+<p>Сортировка по активным студентам, затем по выручке. Вуз — из текущей анкеты приглашённого. Строка без вуза вне рейтинга.</p>
+{{ table('Амбассадоры','ID',partners) }}{{ table('Университеты','Вуз',schools) }}{{ table('Динамика привлечения','Дата UTC',daily) }}</section>
+{% endblock %}

@@ -140,3 +140,22 @@ async def payout_review(
 
     await decide(db, rid, admin, decision)
     return RedirectResponse("/admin/partners/payouts", status_code=303)
+
+
+@router.get("/partners/analytics")
+async def analytics(
+    request: Request,
+    days: int = 30,
+    admin=Depends(require_superadmin),
+    db=Depends(get_db),
+):
+    from services.partner_stats import report
+
+    if days not in (7, 30, 90):
+        raise HTTPException(422, "Выберите 7, 30 или 90 дней")
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partner_stats.html",
+        context={"days": days, "admin": admin, **await report(db, days)},
+        headers={"Cache-Control": "private, no-store"},
+    )

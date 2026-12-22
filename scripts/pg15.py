@@ -211,6 +211,11 @@ async def checks(engine, data):
             await db.commit()
         async with session() as db:
             assert sorted((await db.scalars(select(GrowthEntry.delta).where(GrowthEntry.payment_id==pid))).all()) == [-825,-675,1500]
+            from services.partner_stats import report
+            analytics = await report(db, 7)
+            row = next(item for item in analytics['partners'] if item['label'] == '101')
+            assert (row['buyers'], row['gross'], row['refund'], row['commission']) == (1, 20000, 10000, 1500)
+        print('PASS PostgreSQL ambassador analytics: repeat buyer and cumulative refunds')
         print('PASS Growth concurrent attribution, rollback, settlement and refunds')
         from services.shadow_payout import reserve, Intent, decide as payout_decision, wallet
         from database.models import ShadowPayout
