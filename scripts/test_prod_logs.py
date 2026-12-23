@@ -35,6 +35,8 @@ async def test_safe_events(tmp_path, monkeypatch):
         logger = logging.getLogger(name)
         for key in ['handlers', 'propagate', 'disabled']:
             monkeypatch.setattr(logger, key, getattr(logger, key))
+    # Alembic fileConfig can disable loggers created before a migration test.
+    monkeypatch.setattr(logs._log, 'disabled', False)
     logs.configure('web', stream)
     logging.getLogger('uvicorn.error').error('PRIVATE %s', 'token')
     app = FastAPI()

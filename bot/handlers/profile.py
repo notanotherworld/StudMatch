@@ -37,10 +37,25 @@ from services.profile_editor import ProfileConflict, nonempty, snapshot, valid_a
 router = Router()
 
 
+def _notify_reward(message):
+    async def notify(claimed_referrer_id):
+        try:
+            await message.bot.send_message(
+                claimed_referrer_id,
+                "🎉 <b>Твой друг зарегистрировался в StudMatch!</b>\n\n"
+                "Тебе начислено: <b>+50 🎓 Зачётов</b> и <b>+3 ⭐️ Суперлайка</b> за приглашение!",
+                parse_mode="HTML",
+            )
+        except Exception:
+            pass
+
+    return notify
+
+
 async def _save_edit(message, state, db, user_id, **values):
     data = await state.get_data()
     try:
-        await update_profile(db, user_id, expected=data.get("original_fields"), **values)
+        await update_profile(db, user_id, expected=data.get("original_fields"), on_reward=_notify_reward(message), **values)
     except ProfileConflict:
         await db.rollback()
         await state.clear()
@@ -618,7 +633,8 @@ async def _save_media_and_complete(
         _, gender, target = signup.PREFERENCES[data["choice"]]
         visible = data["choice"] != "signup:private"
         await update_profile(
-            db, user.id, name=data["name"], age=data["age"], year=data["year"], major=data["major"],
+            db, user.id, on_reward=_notify_reward(message),
+            name=data["name"], age=data["age"], year=data["year"], major=data["major"],
             gender=gender, target_gender=target, photos=photos, avatar_file_id=photos[0],
             video_file_id=video_file_id, is_visible=visible, is_complete=True,
         )

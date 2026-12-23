@@ -2647,12 +2647,8 @@ async def webapp_signup(
             if not owner.consent_given:
                 owner.consent_given = True
                 owner.consent_at = datetime.now(timezone.utc)
-            if owner.referrer_id and not owner.referral_rewarded:
-                from bot.services.economy_service import reward_referral
-                from database.crud import add_superlikes
-                owner.referral_rewarded = True
-                await add_superlikes(db, owner.referrer_id, 3, auto_commit=False)
-                await reward_referral(db, owner.referrer_id, uid, auto_commit=False)
+            from services.invites import complete_signup
+            await complete_signup(db, uid)
             from services.academy_core import milestones, RELEASE
             await milestones(db, uid, 'mini', ('signup_complete',''), ('new', RELEASE))
             await db.commit()
@@ -4745,11 +4741,31 @@ async def submit_student_proof(document: UploadFile = File(...), student: User =
     return {'status': 'pending', 'id': proof_id}
 
 
+def _submission_id(user_id: int, key: uuid.UUID) -> uuid.UUID:
+    # The existing primary key fences concurrent retries, including late commits.
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"studmatch:diploma:{user_id}:{key}")
+
+
+@router.get("/api/webapp/achievements/upload/{key}")
+async def achievement_upload_status(
+    key: uuid.UUID, response: Response,
+    student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db),
+):
+    from database.models import Achievement
+
+    response.headers["Cache-Control"] = "no-store"
+    saved = await db.get(Achievement, _submission_id(student.id, key))
+    if saved is None or saved.user_id != student.id:
+        return {"status": "missing"}
+    return {"status": saved.verified.value, "id": str(saved.id)}
+
+
 @router.post("/api/webapp/achievements/upload")
 async def upload_achievement(
     document: UploadFile = File(...),
     title: str = Form(...),
     ach_type: str = Form(...),
+    submission: uuid.UUID | None = Header(None, alias="X-Submission-ID"),
     student: User = Depends(get_current_student),
     db: AsyncSession = Depends(get_db),
 ):
@@ -4772,6 +4788,13 @@ async def upload_achievement(
     ext = await asyncio.to_thread(_diploma_extension, data)
     if not ext:
         raise HTTPException(400, "Выбери неповреждённое фото JPG, PNG или документ PDF.")
+    application_key = _submission_id(student.id, submission) if submission else uuid.uuid4()
+    if submission:
+        saved = await db.get(Achievement, application_key)
+        if saved is not None:
+            if saved.user_id != student.id or saved.title != title or saved.type.value != ach_type:
+                raise HTTPException(409, "Заявка уже существует.")
+            return {"status": saved.verified.value, "id": str(saved.id)}
     try:
         path = await upload_document(data, f"diploma.{ext}", student.id)
         if not path:
@@ -4780,7 +4803,7 @@ async def upload_achievement(
         logger.exception("Не удалось загрузить документ достижения")
         raise HTTPException(503, "Не удалось загрузить файл. Попробуй ещё раз.") from None
     achievement = Achievement(
-        user_id=student.id, title=title, type=AchievementType(ach_type),
+        id=application_key, user_id=student.id, title=title, type=AchievementType(ach_type),
         document_url=path, score=ACHIEVEMENT_SCORES[ach_type], verified=VerifiedStatus.pending,
     )
     try:

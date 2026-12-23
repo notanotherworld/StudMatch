@@ -27,18 +27,27 @@ window.bindPartner = (button, api, owner, edit) => {
     close.style.background='transparent'; close.style.color='inherit';
     close.onclick=()=>modal.close(); modal.onclose=()=>modal.remove();
     choose.onclick=()=>{modal.close();edit();};
+    let revision, previousPlan;
     async function run(submit) {
       if (!modal.open || owner()!==id || send.disabled) return;
       if (submit && text.value.trim().length<10) {status.textContent='Добавь подробности: минимум 10 символов.';return;}
+      if (submit && revision && text.value.trim()===previousPlan) {status.textContent='Обнови план с учётом замечаний.';return;}
       send.disabled=true;
       retry.hidden=form.hidden=true;
       status.textContent=submit?'Отправляем заявку…':'Проверяем статус…';
       try {
-        const data=await api(url,submit?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({plan:text.value.trim(),accepted:form.querySelector('input').checked}),skipAuthRetry:true}:{});
+        const data=await api(url,submit?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision,plan:text.value.trim(),accepted:form.querySelector('input').checked}),skipAuthRetry:true}:{});
         if (!modal.open || owner()!==id) return;
         if (!data?._httpOk) throw Error();
         notify(data);
         if (data.status==='new') {form.hidden=false;status.textContent='';}
+        else if(data.status==='rejected' && data.revision) {
+          if (revision!==data.revision) text.value=data.plan;
+          previousPlan=data.plan.trim();revision=data.revision;
+          form.querySelector('input').checked=false;
+          status.textContent=`Причина отказа: ${data.reason}. Исправь план и отправь его повторно.`;
+          send.textContent='Отправить исправленную заявку';form.hidden=false;
+        }
         else if(data.status==='ineligible') {choose.hidden=false;status.textContent='Проверь вуз в анкете и статус аккаунта.';}
         else if(data.status==='approved') {
           modal.querySelector('h2').textContent='Кабинет амбассадора';
@@ -96,6 +105,7 @@ function partnerDashboard(modal, close, api, url, current) {
       const level=d.tiers.findIndex(t=>t[1]===d.rate)+1;
       add(hero,'strong',`Уровень ${level} · ${d.rate}%`).style.fontSize='22px';
       add(hero,'div',`Зарегистрировались: ${d.registered}`);
+      add(hero,'small','Здесь учтены только действующие участники партнёрской программы. Общая статистика приглашений считает всех друзей, принявших условия.');
       add(hero,'div',`Активные студенты: ${d.active}`);
       if (d.next) {
         const bar=add(hero,'progress','');

@@ -8,6 +8,27 @@ from database.models import InviteCode, User, Profile
 from services.growth import claim, eligible
 
 
+async def complete_signup(db, uid):
+    """Claim both bonuses once, in the transaction saving the completed profile."""
+    from bot.services.economy_service import reward_referral
+    from database.crud import add_superlikes
+
+    from services.growth import recheck
+    await recheck(db,uid)
+    owner = await db.scalar(
+        update(User).where(
+            User.id == uid, User.consent_given, ~User.referral_rewarded,
+            User.referrer_id != uid,
+            select(Profile.user_id).where(Profile.user_id == uid, Profile.is_complete).exists(),
+        ).values(referral_rewarded=True).returning(User.referrer_id)
+        .execution_options(synchronize_session='fetch')
+    )
+    if owner and await reward_referral(db, owner, uid, auto_commit=False):
+        await add_superlikes(db, owner, 3, auto_commit=False)
+        return owner
+    return None
+
+
 async def issue(db, uid):
     if not await db.scalar(
         select(User.id).where(User.id == uid, eligible(), User.consent_given)

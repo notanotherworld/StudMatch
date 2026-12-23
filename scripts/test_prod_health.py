@@ -33,6 +33,7 @@ async def test_workers(monkeypatch):
     client.__aenter__.return_value = client
     monkeypatch.setattr(probes, 'redis_client', lambda: client)
     bot = SimpleNamespace(id=123456)
+    monkeypatch.setattr(probes, 'settings', SimpleNamespace(bot_tokens_by_id={bot.id: 'test'}))
     call = AsyncMock(return_value=[])
     await probes.poll_heartbeat(call, bot, GetMe())
     with pytest.raises(RuntimeError):

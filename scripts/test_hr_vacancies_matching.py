@@ -41,6 +41,7 @@ if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
 import pytest
+from scripts.http_fixtures import cookie_headers
 import pytest_asyncio
 from PIL import Image
 from httpx import ASGITransport, AsyncClient
@@ -1066,19 +1067,19 @@ async def test_t1_f2_06_strict_cross_company_isolation(test_env):
     # Создаём матч у компании A
     ck_a, _ = employer_cookies_and_csrf(emp_a.id)
     await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(vac_a.id), "action": "like"}, headers=student_headers(cand.id))
-    m_res = await test_env.client.post(f"/api/hr/vacancies/{vac_a.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck_a)
+    m_res = await test_env.client.post(f"/api/hr/vacancies/{vac_a.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck_a))
     match_id = m_res.json()["match_id"]
 
     # Компания B пытается читать/менять/удалять/свайпать/читать чат компании A
     ck_b, _ = employer_cookies_and_csrf(emp_b.id)
     checks = [
-        await test_env.client.put(f"/api/hr/vacancies/{vac_a.id}", json=_vacancy_payload(title="Hacked"), cookies=ck_b),
-        await test_env.client.post(f"/api/hr/vacancies/{vac_a.id}/status", json={"status": "closed"}, cookies=ck_b),
-        await test_env.client.delete(f"/api/hr/vacancies/{vac_a.id}", cookies=ck_b),
-        await test_env.client.get(f"/api/hr/vacancies/{vac_a.id}/feed", cookies=ck_b),
-        await test_env.client.post(f"/api/hr/vacancies/{vac_a.id}/swipe", json={"candidate_user_id": cand.id, "action": "skip"}, cookies=ck_b),
-        await test_env.client.get(f"/api/vacancy-matches/{match_id}/messages", cookies=ck_b),
-        await test_env.client.post(f"/api/vacancy-matches/{match_id}/messages", json={"text": "hack"}, cookies=ck_b),
+        await test_env.client.put(f"/api/hr/vacancies/{vac_a.id}", json=_vacancy_payload(title="Hacked"), headers=cookie_headers(ck_b)),
+        await test_env.client.post(f"/api/hr/vacancies/{vac_a.id}/status", json={"status": "closed"}, headers=cookie_headers(ck_b)),
+        await test_env.client.delete(f"/api/hr/vacancies/{vac_a.id}", headers=cookie_headers(ck_b)),
+        await test_env.client.get(f"/api/hr/vacancies/{vac_a.id}/feed", headers=cookie_headers(ck_b)),
+        await test_env.client.post(f"/api/hr/vacancies/{vac_a.id}/swipe", json={"candidate_user_id": cand.id, "action": "skip"}, headers=cookie_headers(ck_b)),
+        await test_env.client.get(f"/api/vacancy-matches/{match_id}/messages", headers=cookie_headers(ck_b)),
+        await test_env.client.post(f"/api/vacancy-matches/{match_id}/messages", json={"text": "hack"}, headers=cookie_headers(ck_b)),
     ]
     for r in checks:
         assert r.status_code in (403, 404), f"Cross-company access leaked: {r.request.url} -> {r.status_code}"
@@ -1109,7 +1110,7 @@ async def test_t1_f2_07_dual_auth_bearer_no_csrf(test_env):
     r_cookie = await test_env.client.post(
         "/api/hr/vacancies",
         json=_vacancy_payload(title="Cookie Created"),
-        cookies=ck_emp,
+        headers=cookie_headers(ck_emp),
     )
     assert r_cookie.status_code in (200, 201), r_cookie.text
 
@@ -1127,7 +1128,7 @@ async def test_t1_f3_01_create_vacancy(test_env):
     resp = await test_env.client.post(
         "/api/hr/vacancies",
         json=_vacancy_payload(title="Backend Python Intern", required_skills=["Python", "FastAPI"]),
-        cookies=ck,
+        headers=cookie_headers(ck),
     )
     assert resp.status_code in (200, 201), resp.text
     vac_id = uuid.UUID(_extract_id(resp.json().get("vacancy", resp.json())))
@@ -1152,10 +1153,10 @@ async def test_t1_f3_02_list_vacancies_with_counters(test_env):
     ck, _ = employer_cookies_and_csrf(emp.id)
     # 1 отклик кандидата c1 (и мэтч с c1) + 1 лайк HR к c2
     await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(v_active.id), "action": "like"}, headers=student_headers(c1.id))
-    await test_env.client.post(f"/api/hr/vacancies/{v_active.id}/swipe", json={"candidate_user_id": c1.id, "action": "like"}, cookies=ck)
-    await test_env.client.post(f"/api/hr/vacancies/{v_active.id}/swipe", json={"candidate_user_id": c2.id, "action": "like"}, cookies=ck)
+    await test_env.client.post(f"/api/hr/vacancies/{v_active.id}/swipe", json={"candidate_user_id": c1.id, "action": "like"}, headers=cookie_headers(ck))
+    await test_env.client.post(f"/api/hr/vacancies/{v_active.id}/swipe", json={"candidate_user_id": c2.id, "action": "like"}, headers=cookie_headers(ck))
 
-    resp = await test_env.client.get("/api/hr/vacancies", cookies=ck)
+    resp = await test_env.client.get("/api/hr/vacancies", headers=cookie_headers(ck))
     assert resp.status_code == 200
     payload = resp.json()
     items = _extract_items(payload)
@@ -1188,7 +1189,7 @@ async def test_t1_f3_03_update_vacancy(test_env):
             required_skills=["Python", "Docker"],
             work_format="hybrid",
         ),
-        cookies=ck,
+        headers=cookie_headers(ck),
     )
     assert resp.status_code == 200, resp.text
 
@@ -1213,7 +1214,7 @@ async def test_t1_f3_04_status_transitions_and_delete(test_env):
         r = await test_env.client.post(
             f"/api/hr/vacancies/{v1.id}/status",
             json={"status": target_status},
-            cookies=ck,
+            headers=cookie_headers(ck),
         )
         assert r.status_code == 200, r.text
         async with test_env.session_factory() as db:
@@ -1221,15 +1222,15 @@ async def test_t1_f3_04_status_transitions_and_delete(test_env):
             assert v_db.status == target_status
 
     # Создаём ещё одну вакансию (слот свободен после closed) и удаляем через DELETE
-    r_create = await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="To Delete"), cookies=ck)
+    r_create = await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="To Delete"), headers=cookie_headers(ck))
     assert r_create.status_code in (200, 201)
     v2_id = _extract_id(r_create.json().get("vacancy", r_create.json()))
 
-    r_del = await test_env.client.delete(f"/api/hr/vacancies/{v2_id}", cookies=ck)
+    r_del = await test_env.client.delete(f"/api/hr/vacancies/{v2_id}", headers=cookie_headers(ck))
     assert r_del.status_code == 200, r_del.text
 
     # После удаления слот должен быть свободен
-    r_after = await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="After Delete"), cookies=ck)
+    r_after = await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="After Delete"), headers=cookie_headers(ck))
     assert r_after.status_code in (200, 201), r_after.text
 
 
@@ -1245,7 +1246,7 @@ async def test_t1_f3_05_quota_expansion_request(test_env, monkeypatch: pytest.Mo
     resp = await test_env.client.post(
         "/api/hr/quota-request",
         json={"message": "Нужен тариф Pro на 10 вакансий"},
-        cookies=ck,
+        headers=cookie_headers(ck),
     )
     assert resp.status_code == 200, resp.text
     assert test_env.mock_push.await_count >= 1
@@ -1272,19 +1273,19 @@ async def test_t1_f4_01_hr_candidate_feed_filters(test_env):
         )
 
     ck, _ = employer_cookies_and_csrf(emp.id)
-    r_uni = await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed?university_id={test_env.uni_id}", cookies=ck)
+    r_uni = await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed?university_id={test_env.uni_id}", headers=cookie_headers(ck))
     assert [int(x["user_id"]) for x in _extract_items(r_uni.json())] == [u1.id]
 
-    r_year = await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed?min_year=3&max_year=5", cookies=ck)
+    r_year = await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed?min_year=3&max_year=5", headers=cookie_headers(ck))
     assert [int(x["user_id"]) for x in _extract_items(r_year.json())] == [u2.id]
 
-    r_fmt = await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed?work_format=remote", cookies=ck)
+    r_fmt = await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed?work_format=remote", headers=cookie_headers(ck))
     assert [int(x["user_id"]) for x in _extract_items(r_fmt.json())] == [u1.id]
 
-    r_ver = await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed?only_verified=true&min_rating=100", cookies=ck)
+    r_ver = await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed?only_verified=true&min_rating=100", headers=cookie_headers(ck))
     assert [int(x["user_id"]) for x in _extract_items(r_ver.json())] == [u1.id]
 
-    r_skill = await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed?skills_q=Figma", cookies=ck)
+    r_skill = await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed?skills_q=Figma", headers=cookie_headers(ck))
     assert [int(x["user_id"]) for x in _extract_items(r_skill.json())] == [u2.id]
 
 
@@ -1316,7 +1317,7 @@ async def test_t1_f4_02_hr_feed_smart_scoring_and_incoming_top(test_env):
     )
 
     ck, _ = employer_cookies_and_csrf(emp.id)
-    resp = await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed", cookies=ck)
+    resp = await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed", headers=cookie_headers(ck))
     assert resp.status_code == 200
     items = _extract_items(resp.json())
     assert [int(i["user_id"]) for i in items] == [c1.id, c2.id, c3.id]
@@ -1360,7 +1361,7 @@ async def test_t1_f4_04_student_feed_incoming_invite_top(test_env):
     await test_env.client.post(
         f"/api/hr/vacancies/{v_invite.id}/swipe",
         json={"candidate_user_id": stud.id, "action": "like", "comment": "Приглашаем на стажировку"},
-        cookies=ck,
+        headers=cookie_headers(ck),
     )
 
     resp = await test_env.client.get("/api/webapp/vacancies/feed", headers=student_headers(stud.id))
@@ -1495,7 +1496,7 @@ async def test_t1_f5_01_mutual_match_db_artifacts(test_env):
     r_match = await test_env.client.post(
         f"/api/hr/vacancies/{vac.id}/swipe",
         json={"candidate_user_id": cand.id, "action": "like", "comment": "Ждём на созвон"},
-        cookies=ck,
+        headers=cookie_headers(ck),
     )
     assert r_match.status_code == 200
     body = r_match.json()
@@ -1541,7 +1542,7 @@ async def test_t1_f5_02_initial_system_and_cover_note_messages(test_env):
     r = await test_env.client.post(
         f"/api/hr/vacancies/{vac.id}/swipe",
         json={"candidate_user_id": cand.id, "action": "like", "comment": "Приглашаем на тех. интервью"},
-        cookies=ck,
+        headers=cookie_headers(ck),
     )
     match_uuid = uuid.UUID(r.json()["match_id"])
 
@@ -1569,7 +1570,7 @@ async def test_t1_f5_03_daily_quest_and_streak_tracking(test_env):
         vac = await create_vacancy_entity(db, emp.id)
 
     ck, _ = employer_cookies_and_csrf(emp.id)
-    await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck)
+    await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck))
     r_cand = await test_env.client.post(
         "/api/webapp/vacancies/swipe",
         json={"vacancy_id": str(vac.id), "action": "like"},
@@ -1643,10 +1644,10 @@ async def test_t1_f6_01_allow_employer_access_false_excluded(test_env):
         open_c, _ = await create_student_with_profile(db, user_id=20602, allow_employer_access=True, university_id=test_env.uni_id)
 
     ck, _ = employer_cookies_and_csrf(emp.id)
-    feed = await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed", cookies=ck)
+    feed = await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed", headers=cookie_headers(ck))
     assert [int(x["user_id"]) for x in _extract_items(feed.json())] == [open_c.id]
 
-    direct = await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": hidden.id, "action": "like"}, cookies=ck)
+    direct = await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": hidden.id, "action": "like"}, headers=cookie_headers(ck))
     assert direct.status_code in (403, 404)
 
 
@@ -1659,7 +1660,7 @@ async def test_t1_f6_02_career_is_complete_false_excluded(test_env):
         ready, _ = await create_student_with_profile(db, user_id=20604, career_is_complete=True, university_id=test_env.uni_id)
 
     ck, _ = employer_cookies_and_csrf(emp.id)
-    feed = await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed", cookies=ck)
+    feed = await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed", headers=cookie_headers(ck))
     assert [int(x["user_id"]) for x in _extract_items(feed.json())] == [ready.id]
 
 
@@ -1671,12 +1672,12 @@ async def test_t1_f6_03_hide_course_omission_and_filter_block(test_env):
         cand, _ = await create_student_with_profile(db, user_id=20605, year=3, hide_course=True, university_id=test_env.uni_id)
 
     ck, _ = employer_cookies_and_csrf(emp.id)
-    unfiltered = await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed", cookies=ck)
+    unfiltered = await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed", headers=cookie_headers(ck))
     items = _extract_items(unfiltered.json())
     assert len(items) == 1 and int(items[0]["user_id"]) == cand.id
     assert items[0].get("year") is None
 
-    filtered = await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed?min_year=1&max_year=4", cookies=ck)
+    filtered = await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed?min_year=1&max_year=4", headers=cookie_headers(ck))
     assert _extract_items(filtered.json()) == []
 
 
@@ -1688,7 +1689,7 @@ async def test_t1_f6_04_hide_age_omission(test_env):
         await create_student_with_profile(db, user_id=20606, age=21, hide_age=True, university_id=test_env.uni_id)
 
     ck, _ = employer_cookies_and_csrf(emp.id)
-    feed = await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed", cookies=ck)
+    feed = await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed", headers=cookie_headers(ck))
     items = _extract_items(feed.json())
     assert len(items) == 1
     assert items[0].get("age") is None
@@ -1707,7 +1708,7 @@ async def test_t1_f6_05_private_photos_masking_before_match(test_env):
         )
 
     ck, _ = employer_cookies_and_csrf(emp.id)
-    feed = await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed", cookies=ck)
+    feed = await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed", headers=cookie_headers(ck))
     assert feed.status_code == 200
     item = _extract_items(feed.json())[0]
     photos_json = json.dumps(item.get("photos") or [], ensure_ascii=False)
@@ -1738,15 +1739,15 @@ async def test_t1_f7_01_get_vacancy_matches_student_and_hr(test_env):
     ck_a, _ = employer_cookies_and_csrf(emp_a.id)
     ck_b, _ = employer_cookies_and_csrf(emp_b.id)
     await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(v1.id), "action": "like"}, headers=student_headers(cand.id))
-    await test_env.client.post(f"/api/hr/vacancies/{v1.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck_a)
+    await test_env.client.post(f"/api/hr/vacancies/{v1.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck_a))
     await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(v2.id), "action": "like"}, headers=student_headers(cand.id))
-    await test_env.client.post(f"/api/hr/vacancies/{v2.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck_b)
+    await test_env.client.post(f"/api/hr/vacancies/{v2.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck_b))
 
     r_stud = await test_env.client.get("/api/vacancy-matches", headers=student_headers(cand.id))
     assert r_stud.status_code == 200
     assert len(_extract_items(r_stud.json())) == 2
 
-    r_hr_cookie = await test_env.client.get("/api/vacancy-matches", cookies=ck_a)
+    r_hr_cookie = await test_env.client.get("/api/vacancy-matches", headers=cookie_headers(ck_a))
     assert r_hr_cookie.status_code == 200
     items_a = _extract_items(r_hr_cookie.json())
     assert len(items_a) == 1
@@ -1769,7 +1770,7 @@ async def test_t1_f7_02_request_telegram_single_vs_mutual_unlock(test_env):
 
     ck, _ = employer_cookies_and_csrf(emp.id)
     await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(vac.id), "action": "like"}, headers=student_headers(cand.id))
-    m_resp = await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck)
+    m_resp = await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck))
     match_id = m_resp.json()["match_id"]
 
     # Шаг 1: только студент одобрил
@@ -1782,10 +1783,10 @@ async def test_t1_f7_02_request_telegram_single_vs_mutual_unlock(test_env):
         assert m.tg_unlocked_at is None
         msg_types = {x.msg_type for x in (await db.execute(select(VacancyChatMessage).where(VacancyChatMessage.match_id == m.id))).scalars().all()}
         assert "tg_request" in msg_types
-    assert "unlocked_tg" not in json.dumps((await test_env.client.get("/api/vacancy-matches", cookies=ck)).json())
+    assert "unlocked_tg" not in json.dumps((await test_env.client.get("/api/vacancy-matches", headers=cookie_headers(ck))).json())
 
     # Шаг 2: HR также одобрил -> обоюдное раскрытие
-    r2 = await test_env.client.post(f"/api/vacancy-matches/{match_id}/request-telegram", cookies=ck)
+    r2 = await test_env.client.post(f"/api/vacancy-matches/{match_id}/request-telegram", headers=cookie_headers(ck))
     assert r2.status_code == 200
     async with test_env.session_factory() as db:
         m = (await db.execute(select(VacancyMatch).where(VacancyMatch.id == uuid.UUID(match_id)))).scalar_one()
@@ -1793,7 +1794,7 @@ async def test_t1_f7_02_request_telegram_single_vs_mutual_unlock(test_env):
         assert m.tg_unlocked_at is not None
         msg_types = {x.msg_type for x in (await db.execute(select(VacancyChatMessage).where(VacancyChatMessage.match_id == m.id))).scalars().all()}
         assert "tg_approved" in msg_types
-    assert "unlocked_tg" in json.dumps((await test_env.client.get("/api/vacancy-matches", cookies=ck)).json())
+    assert "unlocked_tg" in json.dumps((await test_env.client.get("/api/vacancy-matches", headers=cookie_headers(ck))).json())
 
 
 @pytest.mark.asyncio
@@ -1807,7 +1808,7 @@ async def test_t1_f7_03_request_telegram_idempotency(test_env):
 
     ck, _ = employer_cookies_and_csrf(emp.id)
     await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(vac.id), "action": "like"}, headers=student_headers(cand.id))
-    match_id = (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck)).json()["match_id"]
+    match_id = (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck))).json()["match_id"]
 
     r1 = await test_env.client.post(f"/api/vacancy-matches/{match_id}/request-telegram", headers=student_headers(cand.id))
     r2 = await test_env.client.post(f"/api/vacancy-matches/{match_id}/request-telegram", headers=student_headers(cand.id))
@@ -1831,7 +1832,7 @@ async def test_t1_f7_04_unmatch_blocks_messages(test_env):
 
     ck, _ = employer_cookies_and_csrf(emp.id)
     await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(vac.id), "action": "like"}, headers=student_headers(cand.id))
-    match_id = (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck)).json()["match_id"]
+    match_id = (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck))).json()["match_id"]
 
     unm = await test_env.client.post(f"/api/vacancy-matches/{match_id}/unmatch", headers=student_headers(cand.id))
     assert unm.status_code == 200
@@ -1859,11 +1860,11 @@ async def test_t1_f7_05_unauthorized_match_access_forbidden(test_env):
     ck_a, _ = employer_cookies_and_csrf(emp_a.id)
     ck_b, _ = employer_cookies_and_csrf(emp_b.id)
     await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(vac.id), "action": "like"}, headers=student_headers(cand.id))
-    match_id = (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck_a)).json()["match_id"]
+    match_id = (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck_a))).json()["match_id"]
 
     for kwargs in (
         {"headers": student_headers(stranger.id)},
-        {"cookies": ck_b},
+        {"headers": cookie_headers(ck_b)},
     ):
         assert (await test_env.client.get(f"/api/vacancy-matches/{match_id}/messages", **kwargs)).status_code in (403, 404)
         assert (await test_env.client.post(f"/api/vacancy-matches/{match_id}/request-telegram", **kwargs)).status_code in (403, 404)
@@ -1883,14 +1884,14 @@ async def test_t1_f8_01_rest_chat_send_and_read(test_env):
 
     ck, _ = employer_cookies_and_csrf(emp.id)
     await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(vac.id), "action": "like"}, headers=student_headers(cand.id))
-    match_id = (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck)).json()["match_id"]
+    match_id = (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck))).json()["match_id"]
 
     r1 = await test_env.client.post(f"/api/vacancy-matches/{match_id}/messages", json={"text": "Здравствуйте!"}, headers=student_headers(cand.id))
     assert r1.status_code in (200, 201)
-    r2 = await test_env.client.post(f"/api/vacancy-matches/{match_id}/messages", json={"text": "Привет! Когда удобно созвониться?"}, cookies=ck)
+    r2 = await test_env.client.post(f"/api/vacancy-matches/{match_id}/messages", json={"text": "Привет! Когда удобно созвониться?"}, headers=cookie_headers(ck))
     assert r2.status_code in (200, 201)
 
-    g_hr = await test_env.client.get(f"/api/vacancy-matches/{match_id}/messages", cookies=ck)
+    g_hr = await test_env.client.get(f"/api/vacancy-matches/{match_id}/messages", headers=cookie_headers(ck))
     g_cand = await test_env.client.get(f"/api/vacancy-matches/{match_id}/messages", headers=student_headers(cand.id))
     assert g_hr.status_code == 200 and g_cand.status_code == 200
     all_texts = [m["text"] for m in _extract_items(g_cand.json())]
@@ -1916,7 +1917,7 @@ async def test_t1_f8_02_ws_chat_student_token_query(test_env):
 
     ck, _ = employer_cookies_and_csrf(emp.id)
     await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(vac.id), "action": "like"}, headers=student_headers(cand.id))
-    match_id = (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck)).json()["match_id"]
+    match_id = (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck))).json()["match_id"]
 
     stud_tok = create_student_token(cand.id, cand.tg_username)
     stranger_tok = create_student_token(stranger.id, stranger.tg_username)
@@ -1974,7 +1975,7 @@ async def test_t1_f8_03_ws_chat_employer_cookie(test_env):
 
     ck, csrf_hdr = employer_cookies_and_csrf(emp.id)
     await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(vac.id), "action": "like"}, headers=student_headers(cand.id))
-    match_id = (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck)).json()["match_id"]
+    match_id = (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck))).json()["match_id"]
     stud_tok = create_student_token(cand.id, cand.tg_username)
 
     def _run_dual_ws():
@@ -2021,7 +2022,7 @@ async def test_t1_f8_04_ws_cswsh_evil_origin_rejected(test_env, monkeypatch: pyt
 
     ck, _ = employer_cookies_and_csrf(emp.id)
     await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(vac.id), "action": "like"}, headers=student_headers(cand.id))
-    match_id = (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck)).json()["match_id"]
+    match_id = (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck))).json()["match_id"]
     stud_tok = create_student_token(cand.id, cand.tg_username)
 
     monkeypatch.setenv("DEBUG", "false")
@@ -2052,7 +2053,7 @@ async def test_t1_f8_05_ws_allowed_origins(test_env):
 
     ck, _ = employer_cookies_and_csrf(emp.id)
     await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(vac.id), "action": "like"}, headers=student_headers(cand.id))
-    match_id = (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck)).json()["match_id"]
+    match_id = (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck))).json()["match_id"]
     stud_tok = create_student_token(cand.id, cand.tg_username)
 
     def _check_origins():
@@ -2080,7 +2081,7 @@ async def test_t1_f8_06_chat_rejects_empty_text(test_env):
 
     ck, _ = employer_cookies_and_csrf(emp.id)
     await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(vac.id), "action": "like"}, headers=student_headers(cand.id))
-    match_id = (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck)).json()["match_id"]
+    match_id = (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck))).json()["match_id"]
 
     resp = await test_env.client.post(f"/api/vacancy-matches/{match_id}/messages", json={"text": "   "}, headers=student_headers(cand.id))
     assert resp.status_code in (400, 422)
@@ -2095,7 +2096,7 @@ async def test_t1_f9_01_new_hr_portal_pages_render_and_nav(test_env):
 
     ck, _ = employer_cookies_and_csrf(emp.id)
     for path in ("/employer/vacancies", "/employer/swipe", "/employer/chats", "/employer/requests"):
-        resp = await test_env.client.get(path, cookies=ck)
+        resp = await test_env.client.get(path, headers=cookie_headers(ck))
         assert resp.status_code == 200, f"{path} -> {resp.status_code}"
         html = resp.text
         for link in (
@@ -2132,18 +2133,18 @@ async def test_t1_f9_03_employer_profiles_vacancy_id_and_kanban(test_env):
 
     ck, _ = employer_cookies_and_csrf(emp.id)
     await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(v1.id), "action": "like"}, headers=student_headers(c1.id))
-    await test_env.client.post(f"/api/hr/vacancies/{v1.id}/swipe", json={"candidate_user_id": c1.id, "action": "like"}, cookies=ck)
+    await test_env.client.post(f"/api/hr/vacancies/{v1.id}/swipe", json={"candidate_user_id": c1.id, "action": "like"}, headers=cookie_headers(ck))
     await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(v2.id), "action": "like"}, headers=student_headers(c2.id))
-    await test_env.client.post(f"/api/hr/vacancies/{v2.id}/swipe", json={"candidate_user_id": c2.id, "action": "like"}, cookies=ck)
+    await test_env.client.post(f"/api/hr/vacancies/{v2.id}/swipe", json={"candidate_user_id": c2.id, "action": "like"}, headers=cookie_headers(ck))
 
-    r_list = await test_env.client.get(f"/employer/profiles?vacancy_id={v1.id}", cookies=ck)
+    r_list = await test_env.client.get(f"/employer/profiles?vacancy_id={v1.id}", headers=cookie_headers(ck))
     assert r_list.status_code == 200
     assert "Cand One" in r_list.text
     assert "Cand Two" not in r_list.text
     assert "Legacy Cand" not in r_list.text
     assert f"vacancy_id={v1.id}" in r_list.text
 
-    r_kanban = await test_env.client.get(f"/employer/profiles?vacancy_id={v1.id}&view=kanban", cookies=ck)
+    r_kanban = await test_env.client.get(f"/employer/profiles?vacancy_id={v1.id}&view=kanban", headers=cookie_headers(ck))
     assert r_kanban.status_code == 200
     assert "Cand One" in r_kanban.text
     assert "Cand Two" not in r_kanban.text
@@ -2161,9 +2162,9 @@ async def test_t1_f9_04_employer_dashboard_kpis(test_env):
     ck, _ = employer_cookies_and_csrf(emp.id)
     await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(v1.id), "action": "like"}, headers=student_headers(c1.id))
     await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(v1.id), "action": "like"}, headers=student_headers(c2.id))
-    await test_env.client.post(f"/api/hr/vacancies/{v1.id}/swipe", json={"candidate_user_id": c1.id, "action": "like"}, cookies=ck)
+    await test_env.client.post(f"/api/hr/vacancies/{v1.id}/swipe", json={"candidate_user_id": c1.id, "action": "like"}, headers=cookie_headers(ck))
 
-    dash = await test_env.client.get("/employer/dashboard", cookies=ck)
+    dash = await test_env.client.get("/employer/dashboard", headers=cookie_headers(ck))
     assert dash.status_code == 200
     visible_html = re.sub(r"<style\b[^>]*>.*?</style>", "", dash.text, flags=re.S | re.I)
     visible_html = re.sub(r"<script\b[^>]*>.*?</script>", "", visible_html, flags=re.S | re.I)
@@ -2186,7 +2187,7 @@ async def test_t1_f9_05_employer_settings_logo_upload_and_recruiter_revoke(test_
         rec = await link_recruiter_entity(db, emp.id, rec_u.id, display_name="Recruiter Revoke")
 
     ck, csrf_hdr = employer_cookies_and_csrf(emp.id)
-    page = await test_env.client.get("/employer/settings", cookies=ck)
+    page = await test_env.client.get("/employer/settings", headers=cookie_headers(ck))
     assert page.status_code == 200
     assert "Recruiter Revoke" in page.text
 
@@ -2199,8 +2200,7 @@ async def test_t1_f9_05_employer_settings_logo_upload_and_recruiter_revoke(test_
     up_resp = await test_env.client.post(
         logo_action,
         files={"logo": ("company_logo.png", png_bytes, "image/png")},
-        cookies=ck,
-        headers=csrf_hdr,
+        headers=cookie_headers(ck, csrf_hdr),
         follow_redirects=False,
     )
     assert up_resp.status_code in (200, 302, 303), up_resp.text
@@ -2209,7 +2209,7 @@ async def test_t1_f9_05_employer_settings_logo_upload_and_recruiter_revoke(test_
         emp_db = (await db.execute(select(Employer).where(Employer.id == emp.id))).scalar_one()
         assert emp_db.logo_url and emp_db.logo_url.startswith("/static/uploads/avatars/")
 
-    dash = await test_env.client.get("/employer/dashboard", cookies=ck)
+    dash = await test_env.client.get("/employer/dashboard", headers=cookie_headers(ck))
     assert emp_db.logo_url in dash.text
 
     # Отзыв рекрутера со страницы настроек
@@ -2221,8 +2221,7 @@ async def test_t1_f9_05_employer_settings_logo_upload_and_recruiter_revoke(test_
     rev_resp = await test_env.client.post(
         rev_action,
         data={"recruiter_id": str(rec.id), "csrf_token": csrf_hdr["X-CSRF-Token"]},
-        cookies=ck,
-        headers=csrf_hdr,
+        headers=cookie_headers(ck, csrf_hdr),
         follow_redirects=False,
     )
     assert rev_resp.status_code in (200, 302, 303)
@@ -2243,7 +2242,7 @@ async def test_t1_f9_06_kanban_stage_update_on_vacancy_match(test_env):
 
     ck, csrf_hdr = employer_cookies_and_csrf(emp.id)
     await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(vac.id), "action": "like"}, headers=student_headers(cand.id))
-    await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck)
+    await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck))
 
     async with test_env.session_factory() as db:
         acc = (await db.execute(select(EmployerProfileAccess).where(EmployerProfileAccess.employer_id == emp.id, EmployerProfileAccess.profile_id == prof.id))).scalar_one()
@@ -2251,8 +2250,7 @@ async def test_t1_f9_06_kanban_stage_update_on_vacancy_match(test_env):
     st_resp = await test_env.client.post(
         f"/employer/profiles/{acc.id}/status",
         json={"status": "interview"},
-        cookies=ck,
-        headers=csrf_hdr,
+        headers=cookie_headers(ck, csrf_hdr),
     )
     assert st_resp.status_code == 200
     assert st_resp.json().get("success") is True
@@ -2688,7 +2686,7 @@ async def test_t1_f12_01_admin_employer_tariff_and_quota_update(test_env):
         emp = await create_employer_entity(db)
 
     ck, csrf_hdr, csrf_val = admin_cookies_and_csrf(adm.id, adm.role.value)
-    detail = await test_env.client.get(f"/admin/employers/{emp.id}", cookies=ck)
+    detail = await test_env.client.get(f"/admin/employers/{emp.id}", headers=cookie_headers(ck))
     assert detail.status_code == 200
     form_match = re.search(rf'<form[^>]*action="(/admin/employers/{emp.id}/[^"]*(?:tariff|quota)[^"]*)"', detail.text, re.I)
     assert form_match is not None, "Tariff/quota form not found on /admin/employers/{id}"
@@ -2703,8 +2701,7 @@ async def test_t1_f12_01_admin_employer_tariff_and_quota_update(test_env):
             "daily_likes_limit": "100",
             "tariff_until": future_str,
         },
-        cookies=ck,
-        headers=csrf_hdr,
+        headers=cookie_headers(ck, csrf_hdr),
         follow_redirects=False,
     )
     assert resp.status_code in (200, 302, 303)
@@ -2730,7 +2727,7 @@ async def test_t1_f12_02_admin_employer_invite_gen_and_revoke(test_env):
         rec = await link_recruiter_entity(db, emp.id, rec_u.id, display_name="Admin Revoke Me")
 
     ck, csrf_hdr, csrf_val = admin_cookies_and_csrf(adm.id, adm.role.value)
-    detail = await test_env.client.get(f"/admin/employers/{emp.id}", cookies=ck)
+    detail = await test_env.client.get(f"/admin/employers/{emp.id}", headers=cookie_headers(ck))
     assert detail.status_code == 200
     inv_form = re.search(rf'<form[^>]*action="(/admin/employers/{emp.id}/[^"]*invite[^"]*)"', detail.text, re.I)
     assert inv_form is not None, "Invite generation form not found on /admin/employers/{id}"
@@ -2738,8 +2735,7 @@ async def test_t1_f12_02_admin_employer_invite_gen_and_revoke(test_env):
     inv_resp = await test_env.client.post(
         inv_form.group(1),
         data={"csrf_token": csrf_val, "max_uses": "1", "expires_hours": "48"},
-        cookies=ck,
-        headers=csrf_hdr,
+        headers=cookie_headers(ck, csrf_hdr),
         follow_redirects=False,
     )
     assert inv_resp.status_code in (200, 302, 303)
@@ -2748,7 +2744,7 @@ async def test_t1_f12_02_admin_employer_invite_gen_and_revoke(test_env):
         inv = (await db.execute(select(EmployerInviteToken).where(EmployerInviteToken.employer_id == emp.id))).scalar_one()
         assert inv.uses_count == 0 and inv.is_active is True
 
-    detail2 = await test_env.client.get(f"/admin/employers/{emp.id}", cookies=ck)
+    detail2 = await test_env.client.get(f"/admin/employers/{emp.id}", headers=cookie_headers(ck))
     assert f"hr_{inv.token}" in detail2.text or inv.token in detail2.text
 
     rev_form = re.search(rf'<form[^>]*action="(/admin/employers/{emp.id}/[^"]*(?:revoke|recruiter)[^"]*)"', detail2.text, re.I)
@@ -2756,8 +2752,7 @@ async def test_t1_f12_02_admin_employer_invite_gen_and_revoke(test_env):
     rev_resp = await test_env.client.post(
         rev_form.group(1),
         data={"csrf_token": csrf_val, "recruiter_id": str(rec.id)},
-        cookies=ck,
-        headers=csrf_hdr,
+        headers=cookie_headers(ck, csrf_hdr),
         follow_redirects=False,
     )
     assert rev_resp.status_code in (200, 302, 303)
@@ -2778,19 +2773,18 @@ async def test_t1_f12_03_admin_legacy_grant_coexistence(test_env):
     # Сначала создаём vacancy_match
     ck_emp, _ = employer_cookies_and_csrf(emp.id)
     await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(vac.id), "action": "like"}, headers=student_headers(cand.id))
-    await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck_emp)
+    await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck_emp))
 
     # Админ ищет кандидата и выдаёт legacy доступ (vacancy_id IS NULL)
     ck_adm, csrf_hdr, csrf_val = admin_cookies_and_csrf(adm.id, adm.role.value)
-    search_page = await test_env.client.get(f"/admin/employers/{emp.id}?q=Coexist", cookies=ck_adm)
+    search_page = await test_env.client.get(f"/admin/employers/{emp.id}?q=Coexist", headers=cookie_headers(ck_adm))
     assert search_page.status_code == 200
     assert "Coexist Student" in search_page.text
 
     grant_resp = await test_env.client.post(
         f"/admin/employers/{emp.id}/grant",
         data={"csrf_token": csrf_val, "profile_id": str(prof.id), "note": "Legacy VIP"},
-        cookies=ck_adm,
-        headers=csrf_hdr,
+        headers=cookie_headers(ck_adm, csrf_hdr),
         follow_redirects=False,
     )
     assert grant_resp.status_code == 302
@@ -2820,12 +2814,12 @@ async def test_t1_f12_04_admin_vacancies_list_and_filters(test_env):
         await create_vacancy_entity(db, emp.id, title="Paused Vac", status="paused")
 
     ck, _, _ = admin_cookies_and_csrf(adm.id, adm.role.value)
-    r_all = await test_env.client.get("/admin/vacancies", cookies=ck)
+    r_all = await test_env.client.get("/admin/vacancies", headers=cookie_headers(ck))
     assert r_all.status_code == 200
     assert "/admin/vacancies" in r_all.text
     assert "Pending Vac" in r_all.text and "Active Vac" in r_all.text
 
-    r_filt = await test_env.client.get("/admin/vacancies?status=pending_review", cookies=ck)
+    r_filt = await test_env.client.get("/admin/vacancies?status=pending_review", headers=cookie_headers(ck))
     assert r_filt.status_code == 200
     assert "Pending Vac" in r_filt.text
     assert "Active Vac" not in r_filt.text
@@ -2846,7 +2840,7 @@ async def test_t1_f12_05_admin_vacancies_moderation_and_report_audit(test_env):
         await db.commit()
 
     ck, csrf_hdr, csrf_val = admin_cookies_and_csrf(adm.id, adm.role.value)
-    page = await test_env.client.get("/admin/vacancies", cookies=ck)
+    page = await test_env.client.get("/admin/vacancies", headers=cookie_headers(ck))
     assert page.status_code == 200
 
     # Одобряем pending_review -> active
@@ -2854,8 +2848,7 @@ async def test_t1_f12_05_admin_vacancies_moderation_and_report_audit(test_env):
     r_app = await test_env.client.post(
         app_action,
         data={"csrf_token": csrf_val, "status": "active", "action": "approve"},
-        cookies=ck,
-        headers=csrf_hdr,
+        headers=cookie_headers(ck, csrf_hdr),
         follow_redirects=False,
     )
     assert r_app.status_code in (200, 302, 303)
@@ -2865,8 +2858,7 @@ async def test_t1_f12_05_admin_vacancies_moderation_and_report_audit(test_env):
     r_rep = await test_env.client.post(
         rep_action,
         data={"csrf_token": csrf_val, "status": "resolved", "action": "resolve"},
-        cookies=ck,
-        headers=csrf_hdr,
+        headers=cookie_headers(ck, csrf_hdr),
         follow_redirects=False,
     )
     assert r_rep.status_code in (200, 302, 303)
@@ -2891,8 +2883,7 @@ async def test_t1_f12_06_admin_settings_new_vacancy_keys(test_env):
     r_denied = await test_env.client.post(
         "/admin/settings",
         data={"csrf_token": val_mod, "vacancies_premoderation": "true"},
-        cookies=ck_mod,
-        headers=csrf_mod,
+        headers=cookie_headers(ck_mod, csrf_mod),
     )
     assert r_denied.status_code == 403
 
@@ -2906,8 +2897,7 @@ async def test_t1_f12_06_admin_settings_new_vacancy_keys(test_env):
             "default_hr_daily_likes_limit": "40",
             "student_daily_vacancy_likes_limit": "15",
         },
-        cookies=ck_sup,
-        headers=csrf_sup,
+        headers=cookie_headers(ck_sup, csrf_sup),
         follow_redirects=False,
     )
     assert r_ok.status_code == 302
@@ -3213,7 +3203,7 @@ async def test_t2_f2_05_inactive_employer_blocked_both_tokens(test_env):
         await link_recruiter_entity(db, emp.id, rec_u.id)
 
     ck, _ = employer_cookies_and_csrf(emp.id)
-    r_cookie = await test_env.client.get("/api/hr/vacancies", cookies=ck)
+    r_cookie = await test_env.client.get("/api/hr/vacancies", headers=cookie_headers(ck))
     assert r_cookie.status_code in (302, 401, 403)
     r_rec = await test_env.client.get("/api/hr/vacancies", headers=student_headers(rec_u.id))
     assert r_rec.status_code in (401, 403)
@@ -3252,10 +3242,10 @@ async def test_t2_f3_01_active_vacancy_quota_boundary(test_env):
 
     ck, _ = employer_cookies_and_csrf(emp.id)
     for idx in (1, 2, 3):
-        r = await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title=f"Vac {idx}"), cookies=ck)
+        r = await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title=f"Vac {idx}"), headers=cookie_headers(ck))
         assert r.status_code in (200, 201), r.text
 
-    r4 = await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="Vac 4"), cookies=ck)
+    r4 = await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="Vac 4"), headers=cookie_headers(ck))
     assert r4.status_code in (403, 429)
 
 
@@ -3269,17 +3259,17 @@ async def test_t2_f3_02_pending_review_counts_and_pause_close_free_slot(test_env
 
     ck, _ = employer_cookies_and_csrf(emp.id)
     # 2 active + 1 pending_review = 3 -> 4-я запрещена
-    assert (await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="V4_blocked"), cookies=ck)).status_code in (403, 429)
+    assert (await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="V4_blocked"), headers=cookie_headers(ck))).status_code in (403, 429)
 
     # Пауза V3 освобождает слот
-    assert (await test_env.client.post(f"/api/hr/vacancies/{v3.id}/status", json={"status": "paused"}, cookies=ck)).status_code == 200
-    r4 = await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="V4"), cookies=ck)
+    assert (await test_env.client.post(f"/api/hr/vacancies/{v3.id}/status", json={"status": "paused"}, headers=cookie_headers(ck))).status_code == 200
+    r4 = await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="V4"), headers=cookie_headers(ck))
     assert r4.status_code in (200, 201)
     v4_id = _extract_id(r4.json().get("vacancy", r4.json()))
 
     # Закрытие V4 снова освобождает слот
-    assert (await test_env.client.post(f"/api/hr/vacancies/{v4_id}/status", json={"status": "closed"}, cookies=ck)).status_code == 200
-    r5 = await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="V5"), cookies=ck)
+    assert (await test_env.client.post(f"/api/hr/vacancies/{v4_id}/status", json={"status": "closed"}, headers=cookie_headers(ck))).status_code == 200
+    r5 = await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="V5"), headers=cookie_headers(ck))
     assert r5.status_code in (200, 201)
 
 
@@ -3294,7 +3284,7 @@ async def test_t2_f3_03_cannot_reactivate_paused_over_quota(test_env):
         v_paused = await create_vacancy_entity(db, emp.id, title="Paused", status="paused")
 
     ck, _ = employer_cookies_and_csrf(emp.id)
-    r = await test_env.client.post(f"/api/hr/vacancies/{v_paused.id}/status", json={"status": "active"}, cookies=ck)
+    r = await test_env.client.post(f"/api/hr/vacancies/{v_paused.id}/status", json={"status": "active"}, headers=cookie_headers(ck))
     assert r.status_code in (403, 429)
     async with test_env.session_factory() as db:
         v_db = (await db.execute(select(Vacancy).where(Vacancy.id == v_paused.id))).scalar_one()
@@ -3322,12 +3312,12 @@ async def test_t2_f3_04_expired_tariff_until_rollback_naive_dt(test_env):
 
     ck, _ = employer_cookies_and_csrf(emp.id)
     # 3-я вакансия отклонена, т.к. tariff_until истёк -> откат к default 2
-    r_vac = await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="V3"), cookies=ck)
+    r_vac = await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="V3"), headers=cookie_headers(ck))
     assert r_vac.status_code in (403, 429)
 
     # Дневной лимит лайков также откатился к default 1
-    assert (await test_env.client.post(f"/api/hr/vacancies/{v1.id}/swipe", json={"candidate_user_id": c1.id, "action": "like"}, cookies=ck)).status_code == 200
-    r_like2 = await test_env.client.post(f"/api/hr/vacancies/{v1.id}/swipe", json={"candidate_user_id": c2.id, "action": "like"}, cookies=ck)
+    assert (await test_env.client.post(f"/api/hr/vacancies/{v1.id}/swipe", json={"candidate_user_id": c1.id, "action": "like"}, headers=cookie_headers(ck))).status_code == 200
+    r_like2 = await test_env.client.post(f"/api/hr/vacancies/{v1.id}/swipe", json={"candidate_user_id": c2.id, "action": "like"}, headers=cookie_headers(ck))
     assert r_like2.status_code == 429
 
 
@@ -3342,12 +3332,12 @@ async def test_t2_f3_05_vacancies_premoderation_on_create_and_edit(test_env):
         v2 = await create_vacancy_entity(db, emp.id, title="Already Active", status="active")
 
     ck, _ = employer_cookies_and_csrf(emp.id)
-    r_create = await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="Premod New"), cookies=ck)
+    r_create = await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="Premod New"), headers=cookie_headers(ck))
     assert r_create.status_code in (200, 201)
     v1_id = uuid.UUID(_extract_id(r_create.json().get("vacancy", r_create.json())))
 
     # Редактирование активной вакансии также отправляет её на премодерацию
-    r_edit = await test_env.client.put(f"/api/hr/vacancies/{v2.id}", json=_vacancy_payload(title="Edited Active"), cookies=ck)
+    r_edit = await test_env.client.put(f"/api/hr/vacancies/{v2.id}", json=_vacancy_payload(title="Edited Active"), headers=cookie_headers(ck))
     assert r_edit.status_code == 200
 
     async with test_env.session_factory() as db:
@@ -3373,7 +3363,7 @@ async def test_t2_f3_06_invalid_vacancy_salary_year_validation(test_env):
         _vacancy_payload(target_min_year=9),
     ]
     for p in bad_payloads:
-        r = await test_env.client.post("/api/hr/vacancies", json=p, cookies=ck)
+        r = await test_env.client.post("/api/hr/vacancies", json=p, headers=cookie_headers(ck))
         assert r.status_code in (400, 422), f"Expected validation error for {p}, got {r.status_code}"
 
 
@@ -3389,10 +3379,10 @@ async def test_t2_f4_01_hr_daily_likes_quota_boundary(test_env):
         c3, _ = await create_student_with_profile(db, user_id=22403, university_id=test_env.uni_id)
 
     ck, _ = employer_cookies_and_csrf(emp.id)
-    assert (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": c1.id, "action": "like"}, cookies=ck)).status_code == 200
-    assert (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": c2.id, "action": "like"}, cookies=ck)).status_code == 200
+    assert (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": c1.id, "action": "like"}, headers=cookie_headers(ck))).status_code == 200
+    assert (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": c2.id, "action": "like"}, headers=cookie_headers(ck))).status_code == 200
 
-    r3 = await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": c3.id, "action": "like"}, cookies=ck)
+    r3 = await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": c3.id, "action": "like"}, headers=cookie_headers(ck))
     assert r3.status_code == 429
     err_str = json.dumps(r3.json(), ensure_ascii=False)
     assert "QUOTA_EXCEEDED" in err_str or "лимит" in err_str.lower() or "квот" in err_str.lower()
@@ -3410,12 +3400,12 @@ async def test_t2_f4_02_hr_skip_does_not_consume_quota(test_env):
 
     ck, _ = employer_cookies_and_csrf(emp.id)
     for c in cands[:3]:
-        assert (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": c.id, "action": "skip"}, cookies=ck)).status_code == 200
+        assert (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": c.id, "action": "skip"}, headers=cookie_headers(ck))).status_code == 200
 
-    assert (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cands[3].id, "action": "like"}, cookies=ck)).status_code == 200
-    assert (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cands[4].id, "action": "like"}, cookies=ck)).status_code == 200
+    assert (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cands[3].id, "action": "like"}, headers=cookie_headers(ck))).status_code == 200
+    assert (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cands[4].id, "action": "like"}, headers=cookie_headers(ck))).status_code == 200
     # На 2/2 skip всё ещё разрешён, а 3-й like возвращает 429
-    assert (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cands[5].id, "action": "skip"}, cookies=ck)).status_code == 200
+    assert (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cands[5].id, "action": "skip"}, headers=cookie_headers(ck))).status_code == 200
 
 
 @pytest.mark.asyncio
@@ -3496,7 +3486,7 @@ async def test_t2_f4_06_student_response_to_incoming_invite_free_at_limit(test_e
         v_inv = await create_vacancy_entity(db, emp.id, title="Incoming Inv")
 
     ck, _ = employer_cookies_and_csrf(emp.id)
-    await test_env.client.post(f"/api/hr/vacancies/{v_inv.id}/swipe", json={"candidate_user_id": stud.id, "action": "like"}, cookies=ck)
+    await test_env.client.post(f"/api/hr/vacancies/{v_inv.id}/swipe", json={"candidate_user_id": stud.id, "action": "like"}, headers=cookie_headers(ck))
 
     h = student_headers(stud.id)
     assert (await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(v1.id), "action": "like"}, headers=h)).status_code == 200
@@ -3548,9 +3538,9 @@ async def test_t2_f4_08_skip_permanence_both_sides(test_env):
     h = student_headers(stud.id)
 
     # HR skip -> не возвращается в фид и нельзя перезаписать на like
-    assert (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": stud.id, "action": "skip"}, cookies=ck)).status_code == 200
-    assert _extract_items((await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed", cookies=ck)).json()) == []
-    r_hr_retry = await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": stud.id, "action": "like"}, cookies=ck)
+    assert (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": stud.id, "action": "skip"}, headers=cookie_headers(ck))).status_code == 200
+    assert _extract_items((await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed", headers=cookie_headers(ck))).json()) == []
+    r_hr_retry = await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": stud.id, "action": "like"}, headers=cookie_headers(ck))
     assert r_hr_retry.status_code in (400, 409)
 
     # Student skip -> не возвращается в фид и нельзя перезаписать на like
@@ -3576,7 +3566,7 @@ async def test_t2_f6_01_user_privacy_row_absent_defaults_open(test_env):
         )
 
     ck, _ = employer_cookies_and_csrf(emp.id)
-    items = _extract_items((await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed", cookies=ck)).json())
+    items = _extract_items((await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed", headers=cookie_headers(ck))).json())
     assert len(items) == 1 and int(items[0]["user_id"]) == cand.id
     assert items[0]["year"] == 2
     assert items[0]["age"] == 20
@@ -3590,9 +3580,9 @@ async def test_t2_f6_02_hide_course_single_min_or_max_year_filter(test_env):
         await create_student_with_profile(db, user_id=22602, year=3, hide_course=True, university_id=test_env.uni_id)
 
     ck, _ = employer_cookies_and_csrf(emp.id)
-    assert _extract_items((await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed?min_year=1", cookies=ck)).json()) == []
-    assert _extract_items((await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed?max_year=5", cookies=ck)).json()) == []
-    assert _extract_items((await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed?min_year=3&max_year=3", cookies=ck)).json()) == []
+    assert _extract_items((await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed?min_year=1", headers=cookie_headers(ck))).json()) == []
+    assert _extract_items((await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed?max_year=5", headers=cookie_headers(ck))).json()) == []
+    assert _extract_items((await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed?min_year=3&max_year=3", headers=cookie_headers(ck))).json()) == []
 
 
 @pytest.mark.asyncio
@@ -3606,17 +3596,17 @@ async def test_t2_f6_03_hide_email_respected_even_after_tg_unlock(test_env):
 
     ck, _ = employer_cookies_and_csrf(emp.id)
     await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(vac.id), "action": "like"}, headers=student_headers(cand.id))
-    match_id = (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck)).json()["match_id"]
+    match_id = (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck))).json()["match_id"]
     await test_env.client.post(f"/api/vacancy-matches/{match_id}/request-telegram", headers=student_headers(cand.id))
-    await test_env.client.post(f"/api/vacancy-matches/{match_id}/request-telegram", cookies=ck)
+    await test_env.client.post(f"/api/vacancy-matches/{match_id}/request-telegram", headers=cookie_headers(ck))
 
-    matches_json = json.dumps((await test_env.client.get("/api/vacancy-matches", cookies=ck)).json(), ensure_ascii=False)
+    matches_json = json.dumps((await test_env.client.get("/api/vacancy-matches", headers=cookie_headers(ck))).json(), ensure_ascii=False)
     assert "open_tg" in matches_json
     assert "private_mail@rudn.ru" not in matches_json
 
     async with test_env.session_factory() as db:
         acc = (await db.execute(select(EmployerProfileAccess).where(EmployerProfileAccess.employer_id == emp.id, EmployerProfileAccess.profile_id == prof.id))).scalar_one()
-    qv = (await test_env.client.get(f"/employer/profiles/{acc.id}/json", cookies=ck)).json()
+    qv = (await test_env.client.get(f"/employer/profiles/{acc.id}/json", headers=cookie_headers(ck))).json()
     assert qv["tg_username"] == "open_tg"
     assert qv["email"] is None
 
@@ -3634,7 +3624,7 @@ async def test_t2_f6_04_private_photos_index_0_masked_before_match(test_env):
         )
 
     ck, _ = employer_cookies_and_csrf(emp.id)
-    feed = await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed", cookies=ck)
+    feed = await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed", headers=cookie_headers(ck))
     assert feed.status_code == 200
     item = _extract_items(feed.json())[0]
     photos_json = json.dumps(item.get("photos") or [], ensure_ascii=False)
@@ -3665,9 +3655,9 @@ async def test_t2_f6_05_inactive_or_hidden_user_excluded_everywhere(test_env):
         await db.commit()
 
     ck, _ = employer_cookies_and_csrf(emp.id)
-    items = _extract_items((await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed", cookies=ck)).json())
+    items = _extract_items((await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed", headers=cookie_headers(ck))).json())
     assert items == []
-    qv = (await test_env.client.get(f"/employer/profiles/{acc.id}/json", cookies=ck)).json()
+    qv = (await test_env.client.get(f"/employer/profiles/{acc.id}/json", headers=cookie_headers(ck))).json()
     assert qv.get("success") is False
 
 
@@ -3715,7 +3705,7 @@ async def test_t2_f7_01_only_candidate_tg_approved_keeps_masked(test_env):
 
     ck, _ = employer_cookies_and_csrf(emp.id)
     assert (await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(vac.id), "action": "like"}, headers=student_headers(cand.id))).status_code == 200
-    m_r = await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck)
+    m_r = await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck))
     assert m_r.status_code == 200
     match_id = m_r.json()["match_id"]
     req_r = await test_env.client.post(f"/api/vacancy-matches/{match_id}/request-telegram", headers=student_headers(cand.id))
@@ -3731,7 +3721,7 @@ async def test_t2_f7_01_only_candidate_tg_approved_keeps_masked(test_env):
         f"/employer/profiles/{acc.id}",
         "/employer/profiles/export/csv",
     ):
-        resp = await test_env.client.get(url, cookies=ck)
+        resp = await test_env.client.get(url, headers=cookie_headers(ck))
         assert resp.status_code == 200, f"{url} -> {resp.status_code}"
         txt = resp.text
         assert "Masked Cand" in txt, f"Expected candidate name on {url}"
@@ -3750,18 +3740,18 @@ async def test_t2_f7_02_only_hr_tg_approved_keeps_masked(test_env):
 
     ck, _ = employer_cookies_and_csrf(emp.id)
     assert (await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(vac.id), "action": "like"}, headers=student_headers(cand.id))).status_code == 200
-    m_r = await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck)
+    m_r = await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck))
     assert m_r.status_code == 200
     match_id = m_r.json()["match_id"]
-    req_r = await test_env.client.post(f"/api/vacancy-matches/{match_id}/request-telegram", cookies=ck)
+    req_r = await test_env.client.post(f"/api/vacancy-matches/{match_id}/request-telegram", headers=cookie_headers(ck))
     assert req_r.status_code == 200
 
-    r_hr_m = await test_env.client.get("/api/vacancy-matches", cookies=ck)
+    r_hr_m = await test_env.client.get("/api/vacancy-matches", headers=cookie_headers(ck))
     assert r_hr_m.status_code == 200
     assert "Mask Cand Two" in r_hr_m.text
     assert "only_hr_cand_tg" not in r_hr_m.text and "only_hr@rudn.ru" not in r_hr_m.text
 
-    r_csv = await test_env.client.get("/employer/profiles/export/csv", cookies=ck)
+    r_csv = await test_env.client.get("/employer/profiles/export/csv", headers=cookie_headers(ck))
     assert r_csv.status_code == 200
     assert "Mask Cand Two" in r_csv.text
     assert "only_hr_cand_tg" not in r_csv.text and "only_hr@rudn.ru" not in r_csv.text
@@ -3788,10 +3778,10 @@ async def test_t2_f7_03_request_telegram_on_unmatched_rejected(test_env):
 
     ck, _ = employer_cookies_and_csrf(emp.id)
     await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(vac.id), "action": "like"}, headers=student_headers(cand.id))
-    match_id = (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck)).json()["match_id"]
+    match_id = (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck))).json()["match_id"]
 
     await test_env.client.post(f"/api/vacancy-matches/{match_id}/unmatch", headers=student_headers(cand.id))
-    r = await test_env.client.post(f"/api/vacancy-matches/{match_id}/request-telegram", cookies=ck)
+    r = await test_env.client.post(f"/api/vacancy-matches/{match_id}/request-telegram", headers=cookie_headers(ck))
     assert r.status_code in (400, 403, 404)
     async with test_env.session_factory() as db:
         m = (await db.execute(select(VacancyMatch).where(VacancyMatch.id == uuid.UUID(match_id)))).scalar_one()
@@ -3807,7 +3797,7 @@ async def test_t2_f8_01_send_message_on_unmatched_rejected_rest_and_ws(test_env)
 
     ck, _ = employer_cookies_and_csrf(emp.id)
     await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(vac.id), "action": "like"}, headers=student_headers(cand.id))
-    match_id = (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck)).json()["match_id"]
+    match_id = (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck))).json()["match_id"]
 
     await test_env.client.post(f"/api/vacancy-matches/{match_id}/unmatch", headers=student_headers(cand.id))
     assert (await test_env.client.post(f"/api/vacancy-matches/{match_id}/messages", json={"text": "hello"}, headers=student_headers(cand.id))).status_code in (400, 403)
@@ -3834,9 +3824,9 @@ async def test_t2_f8_02_malformed_uuid_path_params_no_500(test_env):
         cand, _ = await create_student_with_profile(db, user_id=22802, university_id=test_env.uni_id)
 
     ck, _ = employer_cookies_and_csrf(emp.id)
-    r1 = await test_env.client.get("/api/hr/vacancies/not-a-uuid/feed", cookies=ck)
+    r1 = await test_env.client.get("/api/hr/vacancies/not-a-uuid/feed", headers=cookie_headers(ck))
     r2 = await test_env.client.get("/api/vacancy-matches/bad-uuid/messages", headers=student_headers(cand.id))
-    r3 = await test_env.client.get("/employer/profiles/bad-uuid/json", cookies=ck)
+    r3 = await test_env.client.get("/employer/profiles/bad-uuid/json", headers=cookie_headers(ck))
     assert r1.status_code in (400, 404, 422)
     assert r2.status_code in (400, 404, 422)
     assert r3.status_code == 200 and r3.json().get("error")
@@ -3859,7 +3849,7 @@ async def test_t2_f8_03_yesterday_swipes_do_not_count_today(test_env):
         await db.commit()
 
     ck, _ = employer_cookies_and_csrf(emp.id)
-    assert (await test_env.client.post(f"/api/hr/vacancies/{v_today.id}/swipe", json={"candidate_user_id": stud.id, "action": "like"}, cookies=ck)).status_code == 200
+    assert (await test_env.client.post(f"/api/hr/vacancies/{v_today.id}/swipe", json={"candidate_user_id": stud.id, "action": "like"}, headers=cookie_headers(ck))).status_code == 200
     assert (await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(v_today.id), "action": "like"}, headers=student_headers(stud.id))).status_code == 200
 
 
@@ -3872,7 +3862,7 @@ async def test_t2_f8_04_ws_missing_or_revoked_token_rejected_1008(test_env):
 
     ck, _ = employer_cookies_and_csrf(emp.id)
     await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(vac.id), "action": "like"}, headers=student_headers(cand.id))
-    match_id = (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck)).json()["match_id"]
+    match_id = (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck))).json()["match_id"]
 
     await web_deps.revoke_jwt_token(ck["employer_token"])
 
@@ -3901,14 +3891,13 @@ async def test_t2_f12_01_admin_invalid_status_or_nonexistent_target(test_env):
         adm = await create_admin_entity(db, role=AdminRole.superadmin)
 
     ck, csrf_hdr, csrf_val = admin_cookies_and_csrf(adm.id, adm.role.value)
-    r_emp = await test_env.client.get("/admin/employers/999999", cookies=ck, follow_redirects=False)
+    r_emp = await test_env.client.get("/admin/employers/999999", headers=cookie_headers(ck), follow_redirects=False)
     assert r_emp.status_code in (302, 404)
 
     r_vac = await test_env.client.post(
         f"/admin/vacancies/{uuid.uuid4()}/status",
         data={"csrf_token": csrf_val, "status": "bogus_status"},
-        cookies=ck,
-        headers=csrf_hdr,
+        headers=cookie_headers(ck, csrf_hdr),
         follow_redirects=False,
     )
     assert r_vac.status_code in (302, 400, 404, 422)
@@ -3925,12 +3914,12 @@ async def test_t2_f12_02_premoderation_toggle_immediate_effect(test_env):
     ck_adm, csrf_adm, val_adm = admin_cookies_and_csrf(adm.id, adm.role.value)
     ck_emp, _ = employer_cookies_and_csrf(emp.id)
 
-    await test_env.client.post("/admin/settings", data={"csrf_token": val_adm, "vacancies_premoderation": "true"}, cookies=ck_adm, headers=csrf_adm)
-    r1 = await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="V_Pre"), cookies=ck_emp)
+    await test_env.client.post("/admin/settings", data={"csrf_token": val_adm, "vacancies_premoderation": "true"}, headers=cookie_headers(ck_adm, csrf_adm))
+    r1 = await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="V_Pre"), headers=cookie_headers(ck_emp))
     v1_id = uuid.UUID(_extract_id(r1.json().get("vacancy", r1.json())))
 
-    await test_env.client.post("/admin/settings", data={"csrf_token": val_adm, "vacancies_premoderation": "false"}, cookies=ck_adm, headers=csrf_adm)
-    r2 = await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="V_Act"), cookies=ck_emp)
+    await test_env.client.post("/admin/settings", data={"csrf_token": val_adm, "vacancies_premoderation": "false"}, headers=cookie_headers(ck_adm, csrf_adm))
+    r2 = await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="V_Act"), headers=cookie_headers(ck_emp))
     v2_id = uuid.UUID(_extract_id(r2.json().get("vacancy", r2.json())))
 
     async with test_env.session_factory() as db:
@@ -3951,15 +3940,14 @@ async def test_t2_f12_03_admin_reject_vacancy_with_moderation_note(test_env):
         vac = await create_vacancy_entity(db, emp.id, title="Reject Me", status="pending_review")
 
     ck, csrf_hdr, csrf_val = admin_cookies_and_csrf(adm.id, adm.role.value)
-    page = await test_env.client.get("/admin/vacancies", cookies=ck)
+    page = await test_env.client.get("/admin/vacancies", headers=cookie_headers(ck))
     assert page.status_code == 200
     rej_action = _find_vacancy_admin_form(page.text, vac.id, "reject")
 
     resp = await test_env.client.post(
         rej_action,
         data={"csrf_token": csrf_val, "status": "rejected", "action": "reject", "moderation_note": "Нарушение правил"},
-        cookies=ck,
-        headers=csrf_hdr,
+        headers=cookie_headers(ck, csrf_hdr),
         follow_redirects=False,
     )
     assert resp.status_code in (200, 302, 303)
@@ -3989,15 +3977,14 @@ async def test_t2_f12_04_admin_resolves_duplicate_reports_on_vacancy(test_env):
         await db.commit()
 
     ck, csrf_hdr, csrf_val = admin_cookies_and_csrf(adm.id, adm.role.value)
-    page = await test_env.client.get("/admin/vacancies", cookies=ck)
+    page = await test_env.client.get("/admin/vacancies", headers=cookie_headers(ck))
     assert page.status_code == 200
     for rep_id in (r1.id, r2.id):
         rep_action = _find_report_admin_form(page.text, rep_id, "resolve")
         resp = await test_env.client.post(
             rep_action,
             data={"csrf_token": csrf_val, "status": "resolved", "action": "resolve"},
-            cookies=ck,
-            headers=csrf_hdr,
+            headers=cookie_headers(ck, csrf_hdr),
             follow_redirects=False,
         )
         assert resp.status_code in (200, 302, 303)
@@ -4016,15 +4003,14 @@ async def test_t2_f12_05_admin_clears_tariff_until_to_none(test_env):
         )
 
     ck, csrf_hdr, csrf_val = admin_cookies_and_csrf(adm.id, adm.role.value)
-    detail = await test_env.client.get(f"/admin/employers/{emp.id}", cookies=ck)
+    detail = await test_env.client.get(f"/admin/employers/{emp.id}", headers=cookie_headers(ck))
     t_form = re.search(rf'<form[^>]*action="(/admin/employers/{emp.id}/[^"]*(?:tariff|quota)[^"]*)"', detail.text, re.I)
     assert t_form is not None
 
     resp = await test_env.client.post(
         t_form.group(1),
         data={"csrf_token": csrf_val, "tariff_name": "pro", "max_active_vacancies": "8", "daily_likes_limit": "30", "tariff_until": ""},
-        cookies=ck,
-        headers=csrf_hdr,
+        headers=cookie_headers(ck, csrf_hdr),
         follow_redirects=False,
     )
     assert resp.status_code in (200, 302, 303)
@@ -4043,8 +4029,7 @@ async def test_t2_f12_06_moderator_blocked_from_admin_settings_post(test_env):
     resp = await test_env.client.post(
         "/admin/settings",
         data={"csrf_token": csrf_val, "vacancies_premoderation": "true"},
-        cookies=ck,
-        headers=csrf_hdr,
+        headers=cookie_headers(ck, csrf_hdr),
     )
     assert resp.status_code == 403
 
@@ -4105,7 +4090,7 @@ async def test_t3_02_like_order_hr_then_candidate_zero_student_quota(test_env):
         v_other = await create_vacancy_entity(db, emp.id, title="Other")
 
     ck, _ = employer_cookies_and_csrf(emp.id)
-    r_hr_inv = await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like", "comment": "Invite"}, cookies=ck)
+    r_hr_inv = await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like", "comment": "Invite"}, headers=cookie_headers(ck))
     assert r_hr_inv.status_code == 200 and _extract_matched(r_hr_inv.json()) is False
     r_cand = await test_env.client.post(
         "/api/webapp/vacancies/swipe",
@@ -4140,7 +4125,7 @@ async def test_t3_03_concurrent_simultaneous_likes_atomic_single_match(test_env)
 
     r_stud, r_hr = await asyncio.gather(
         test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(vac.id), "action": "like"}, headers=h),
-        test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck),
+        test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck)),
     )
     assert r_stud.status_code == 200, r_stud.text
     assert r_hr.status_code == 200, r_hr.text
@@ -4193,7 +4178,7 @@ async def test_t3_05_strict_per_vacancy_separation(test_env):
     ck, _ = employer_cookies_and_csrf(emp.id)
     h = student_headers(cand.id)
     r_s = await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(v1.id), "action": "like"}, headers=h)
-    r_h = await test_env.client.post(f"/api/hr/vacancies/{v2.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck)
+    r_h = await test_env.client.post(f"/api/hr/vacancies/{v2.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck))
     assert r_s.status_code == 200 and _extract_matched(r_s.json()) is False
     assert r_h.status_code == 200 and _extract_matched(r_h.json()) is False
 
@@ -4204,7 +4189,7 @@ async def test_t3_05_strict_per_vacancy_separation(test_env):
     st_feed = _extract_items((await test_env.client.get("/api/webapp/vacancies/feed", headers=h)).json())
     assert [_extract_id(x) for x in st_feed] == [str(v2.id)] and st_feed[0]["has_hr_invite"] is True
 
-    hr_feed = _extract_items((await test_env.client.get(f"/api/hr/vacancies/{v1.id}/feed", cookies=ck)).json())
+    hr_feed = _extract_items((await test_env.client.get(f"/api/hr/vacancies/{v1.id}/feed", headers=cookie_headers(ck))).json())
     assert [int(x["user_id"]) for x in hr_feed] == [cand.id] and hr_feed[0]["has_candidate_response"] is True
 
 
@@ -4222,15 +4207,15 @@ async def test_t3_06_same_candidate_matched_on_two_vacancies_same_company(test_e
     h = student_headers(cand.id)
     for vac in (v1, v2):
         assert (await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(vac.id), "action": "like"}, headers=h)).status_code == 200
-        r_m = await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck)
+        r_m = await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck))
         assert r_m.status_code == 200 and _extract_matched(r_m.json()) is True
 
     async with test_env.session_factory() as db:
         assert (await db.execute(select(func.count()).select_from(VacancyMatch).where(VacancyMatch.candidate_user_id == cand.id))).scalar_one() == 2
         assert (await db.execute(select(func.count()).select_from(EmployerProfileAccess).where(EmployerProfileAccess.employer_id == emp.id, EmployerProfileAccess.profile_id == prof.id))).scalar_one() == 2
 
-    p1 = (await test_env.client.get(f"/employer/profiles?vacancy_id={v1.id}", cookies=ck)).text
-    p2 = (await test_env.client.get(f"/employer/profiles?vacancy_id={v2.id}", cookies=ck)).text
+    p1 = (await test_env.client.get(f"/employer/profiles?vacancy_id={v1.id}", headers=cookie_headers(ck))).text
+    p2 = (await test_env.client.get(f"/employer/profiles?vacancy_id={v2.id}", headers=cookie_headers(ck))).text
     assert "Dual Match Student" in p1 and "Backend Role" in p1
     assert "Dual Match Student" in p2 and "Data Role" in p2
 
@@ -4249,14 +4234,14 @@ async def test_t3_07_coexistence_legacy_admin_grant_and_vacancy_match(test_env):
 
     ck, _ = employer_cookies_and_csrf(emp.id)
     await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(vac.id), "action": "like"}, headers=student_headers(cand.id))
-    await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck)
+    await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck))
 
     async with test_env.session_factory() as db:
         match_acc = (await db.execute(select(EmployerProfileAccess).where(EmployerProfileAccess.employer_id == emp.id, EmployerProfileAccess.profile_id == prof.id, EmployerProfileAccess.vacancy_id == vac.id))).scalar_one()
 
     # Legacy grant видит контакты, а vacancy_match — маскирует до взаимного TG unlock
-    qv_legacy = (await test_env.client.get(f"/employer/profiles/{legacy_acc.id}/json", cookies=ck)).json()
-    qv_match = (await test_env.client.get(f"/employer/profiles/{match_acc.id}/json", cookies=ck)).json()
+    qv_legacy = (await test_env.client.get(f"/employer/profiles/{legacy_acc.id}/json", headers=cookie_headers(ck))).json()
+    qv_match = (await test_env.client.get(f"/employer/profiles/{match_acc.id}/json", headers=cookie_headers(ck))).json()
     assert qv_legacy["tg_username"] == "coexist_tg"
     assert qv_match["tg_username"] is None
     assert qv_match["email"] is None
@@ -4273,14 +4258,14 @@ async def test_t3_08_full_surface_contact_masking_matrix(test_env):
 
     ck, _ = employer_cookies_and_csrf(emp.id)
     # 1. До мэтча — в HR swipe feed контактов нет (статус 200 + кандидат присутствует)
-    r_feed = await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed", cookies=ck)
+    r_feed = await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed", headers=cookie_headers(ck))
     assert r_feed.status_code == 200
     assert "Secret Contact" in r_feed.text
     assert "secret_tg" not in r_feed.text and "secret@rudn.ru" not in r_feed.text
 
     # Создаём мэтч
     assert (await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(vac.id), "action": "like"}, headers=student_headers(cand.id))).status_code == 200
-    m_r = await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck)
+    m_r = await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck))
     assert m_r.status_code == 200
     match_id = m_r.json()["match_id"]
     async with test_env.session_factory() as db:
@@ -4298,7 +4283,7 @@ async def test_t3_08_full_surface_contact_masking_matrix(test_env):
         "/employer/profiles/export/csv",
     ]
     for idx, url in enumerate(surface_urls, start=1):
-        resp = await test_env.client.get(url, cookies=ck)
+        resp = await test_env.client.get(url, headers=cookie_headers(ck))
         assert resp.status_code == 200, f"Surface #{idx} ({url}) -> {resp.status_code}"
         body = resp.text
         assert "Secret Contact" in body, f"Candidate name missing on surface #{idx} ({url})"
@@ -4313,16 +4298,16 @@ async def test_t3_08_full_surface_contact_masking_matrix(test_env):
         assert "hr_matrix_tg" not in st_r.text
 
     # Вторая сторона одобряет -> контакты раскрываются обеим сторонам
-    assert (await test_env.client.post(f"/api/vacancy-matches/{match_id}/request-telegram", cookies=ck)).status_code == 200
-    r_m_after = await test_env.client.get("/api/vacancy-matches", cookies=ck)
+    assert (await test_env.client.post(f"/api/vacancy-matches/{match_id}/request-telegram", headers=cookie_headers(ck))).status_code == 200
+    r_m_after = await test_env.client.get("/api/vacancy-matches", headers=cookie_headers(ck))
     assert r_m_after.status_code == 200 and "secret_tg" in r_m_after.text
-    r_qv_after = await test_env.client.get(f"/employer/profiles/{acc.id}/json", cookies=ck)
+    r_qv_after = await test_env.client.get(f"/employer/profiles/{acc.id}/json", headers=cookie_headers(ck))
     assert r_qv_after.status_code == 200
     qv_after = r_qv_after.json()
     assert qv_after["tg_username"] == "secret_tg" and qv_after["email"] == "secret@rudn.ru"
-    r_det_after = await test_env.client.get(f"/employer/profiles/{acc.id}", cookies=ck)
+    r_det_after = await test_env.client.get(f"/employer/profiles/{acc.id}", headers=cookie_headers(ck))
     assert r_det_after.status_code == 200 and "secret_tg" in r_det_after.text
-    r_csv_after = await test_env.client.get("/employer/profiles/export/csv", cookies=ck)
+    r_csv_after = await test_env.client.get("/employer/profiles/export/csv", headers=cookie_headers(ck))
     assert r_csv_after.status_code == 200 and "secret_tg" in r_csv_after.text
     r_st_after = await test_env.client.get("/api/vacancy-matches", headers=student_headers(cand.id))
     assert r_st_after.status_code == 200 and "hr_matrix_tg" in r_st_after.text
@@ -4338,27 +4323,27 @@ async def test_t3_09_closing_vacancy_preserves_matches_chats_and_kanban(test_env
 
     ck, csrf_hdr = employer_cookies_and_csrf(emp.id)
     await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(vac.id), "action": "like"}, headers=student_headers(cand.id))
-    match_id = (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck)).json()["match_id"]
+    match_id = (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck))).json()["match_id"]
     await test_env.client.post(f"/api/vacancy-matches/{match_id}/messages", json={"text": "Важное сообщение"}, headers=student_headers(cand.id))
 
     async with test_env.session_factory() as db:
         acc = (await db.execute(select(EmployerProfileAccess).where(EmployerProfileAccess.employer_id == emp.id, EmployerProfileAccess.profile_id == prof.id))).scalar_one()
-    await test_env.client.post(f"/employer/profiles/{acc.id}/status", json={"status": "interview"}, cookies=ck, headers=csrf_hdr)
+    await test_env.client.post(f"/employer/profiles/{acc.id}/status", json={"status": "interview"}, headers=cookie_headers(ck, csrf_hdr))
 
     # Закрываем вакансию
-    assert (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/status", json={"status": "closed"}, cookies=ck)).status_code == 200
+    assert (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/status", json={"status": "closed"}, headers=cookie_headers(ck))).status_code == 200
 
     # 1) Пропадает из студенческого фида
     assert _extract_items((await test_env.client.get("/api/webapp/vacancies/feed", headers=student_headers(other_stud.id))).json()) == []
     # 2) Слот освобождён -> можно создать новую вакансию
-    assert (await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="Replacement Role"), cookies=ck)).status_code in (200, 201)
+    assert (await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="Replacement Role"), headers=cookie_headers(ck))).status_code in (200, 201)
     # 3) Мэтч, сообщения, отправка в чат и Канбан сохранены
     matches = _extract_items((await test_env.client.get("/api/vacancy-matches", headers=student_headers(cand.id))).json())
     assert len(matches) == 1
-    msgs_r = await test_env.client.get(f"/api/vacancy-matches/{match_id}/messages", cookies=ck)
+    msgs_r = await test_env.client.get(f"/api/vacancy-matches/{match_id}/messages", headers=cookie_headers(ck))
     assert "Важное сообщение" in msgs_r.text
-    assert (await test_env.client.post(f"/api/vacancy-matches/{match_id}/messages", json={"text": "После закрытия"}, cookies=ck)).status_code in (200, 201)
-    kanban_html = (await test_env.client.get("/employer/profiles?view=kanban", cookies=ck)).text
+    assert (await test_env.client.post(f"/api/vacancy-matches/{match_id}/messages", json={"text": "После закрытия"}, headers=cookie_headers(ck))).status_code in (200, 201)
+    kanban_html = (await test_env.client.get("/employer/profiles?view=kanban", headers=cookie_headers(ck))).text
     assert "Preserved Cand" in kanban_html
 
 
@@ -4373,18 +4358,18 @@ async def test_t3_10_premoderation_and_admin_approval_feed_visibility(test_env):
         stud, _ = await create_student_with_profile(db, user_id=23012, university_id=test_env.uni_id)
 
     ck_emp, _ = employer_cookies_and_csrf(emp.id)
-    r_create = await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="Moderated Role"), cookies=ck_emp)
+    r_create = await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="Moderated Role"), headers=cookie_headers(ck_emp))
     v_id = uuid.UUID(_extract_id(r_create.json().get("vacancy", r_create.json())))
 
     # До одобрения: pending_review, занимает слот, скрыта от студентов
     assert _extract_items((await test_env.client.get("/api/webapp/vacancies/feed", headers=student_headers(stud.id))).json()) == []
-    assert (await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="Over Quota"), cookies=ck_emp)).status_code in (403, 429)
+    assert (await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="Over Quota"), headers=cookie_headers(ck_emp))).status_code in (403, 429)
 
     ck_adm, csrf_adm, val_adm = admin_cookies_and_csrf(adm.id, adm.role.value)
-    page = await test_env.client.get("/admin/vacancies", cookies=ck_adm)
+    page = await test_env.client.get("/admin/vacancies", headers=cookie_headers(ck_adm))
     assert page.status_code == 200
     app_action = _find_vacancy_admin_form(page.text, v_id, "approve")
-    r_app = await test_env.client.post(app_action, data={"csrf_token": val_adm, "status": "active", "action": "approve"}, cookies=ck_adm, headers=csrf_adm)
+    r_app = await test_env.client.post(app_action, data={"csrf_token": val_adm, "status": "active", "action": "approve"}, headers=cookie_headers(ck_adm, csrf_adm))
     assert r_app.status_code in (200, 302, 303)
 
     async with test_env.session_factory() as db:
@@ -4407,7 +4392,7 @@ async def test_t3_11_vacancy_report_admin_resolution_and_audit(test_env):
     await test_env.client.post(f"/api/webapp/vacancies/{vac.id}/report", json={"reason": "Мошенничество"}, headers=student_headers(stud.id))
 
     ck_adm, csrf_adm, val_adm = admin_cookies_and_csrf(adm.id, adm.role.value)
-    page = await test_env.client.get("/admin/vacancies", cookies=ck_adm)
+    page = await test_env.client.get("/admin/vacancies", headers=cookie_headers(ck_adm))
     assert "Мошенничество" in page.text
 
     async with test_env.session_factory() as db:
@@ -4416,8 +4401,8 @@ async def test_t3_11_vacancy_report_admin_resolution_and_audit(test_env):
     rep_action = _find_report_admin_form(page.text, rep.id, "resolve")
     vac_action = _find_vacancy_admin_form(page.text, vac.id, "pause")
 
-    assert (await test_env.client.post(rep_action, data={"csrf_token": val_adm, "status": "resolved", "action": "resolve"}, cookies=ck_adm, headers=csrf_adm)).status_code in (200, 302, 303)
-    assert (await test_env.client.post(vac_action, data={"csrf_token": val_adm, "status": "paused", "action": "pause"}, cookies=ck_adm, headers=csrf_adm)).status_code in (200, 302, 303)
+    assert (await test_env.client.post(rep_action, data={"csrf_token": val_adm, "status": "resolved", "action": "resolve"}, headers=cookie_headers(ck_adm, csrf_adm))).status_code in (200, 302, 303)
+    assert (await test_env.client.post(vac_action, data={"csrf_token": val_adm, "status": "paused", "action": "pause"}, headers=cookie_headers(ck_adm, csrf_adm))).status_code in (200, 302, 303)
 
     async with test_env.session_factory() as db:
         assert (await db.execute(select(VacancyReport).where(VacancyReport.id == rep.id))).scalar_one().status == ReportStatus.resolved
@@ -4436,7 +4421,7 @@ async def test_t3_12_live_cross_surface_ws_sync_and_tg_unlock(test_env):
 
     ck, csrf_hdr = employer_cookies_and_csrf(emp.id)
     await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(vac.id), "action": "like"}, headers=student_headers(cand.id))
-    match_id = (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck)).json()["match_id"]
+    match_id = (await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck))).json()["match_id"]
     stud_tok = create_student_token(cand.id, cand.tg_username)
 
     def _run_sync():
@@ -4478,9 +4463,9 @@ async def test_t3_12_live_cross_surface_ws_sync_and_tg_unlock(test_env):
     await asyncio.to_thread(_run_sync)
 
     await test_env.client.post(f"/api/vacancy-matches/{match_id}/request-telegram", headers=student_headers(cand.id))
-    await test_env.client.post(f"/api/vacancy-matches/{match_id}/request-telegram", cookies=ck)
+    await test_env.client.post(f"/api/vacancy-matches/{match_id}/request-telegram", headers=cookie_headers(ck))
     msgs = (await test_env.client.get(f"/api/vacancy-matches/{match_id}/messages", headers=student_headers(cand.id))).text
-    assert "От студента в WS" in msgs and "От HR в WS" in msgs and "ws_sync_tg" in (await test_env.client.get("/api/vacancy-matches", cookies=ck)).text
+    assert "От студента в WS" in msgs and "От HR в WS" in msgs and "ws_sync_tg" in (await test_env.client.get("/api/vacancy-matches", headers=cookie_headers(ck))).text
 
 
 @pytest.mark.asyncio
@@ -4521,10 +4506,10 @@ async def test_t3_14_privacy_filter_stack_combination(test_env):
         cand_d, _ = await create_student_with_profile(db, user_id=23023, name="Cand D", hide_course=False, year=3, email_verified=True, university_id=test_env.uni_id)
 
     ck, _ = employer_cookies_and_csrf(emp.id)
-    filtered = _extract_items((await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed?min_year=2&max_year=4&only_verified=true", cookies=ck)).json())
+    filtered = _extract_items((await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed?min_year=2&max_year=4&only_verified=true", headers=cookie_headers(ck))).json())
     assert [int(x["user_id"]) for x in filtered] == [cand_d.id]
 
-    unfiltered = _extract_items((await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed", cookies=ck)).json())
+    unfiltered = _extract_items((await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed", headers=cookie_headers(ck))).json())
     assert {int(x["user_id"]) for x in unfiltered} == {cand_a.id, cand_d.id}
     a_item = next(x for x in unfiltered if int(x["user_id"]) == cand_a.id)
     assert a_item.get("year") is None and a_item.get("age") is None
@@ -4563,10 +4548,10 @@ async def test_t3_15_bot_miniapp_and_hr_portal_shared_state(test_env):
 
     # 2. HR видит отклик в фиде веб-кабинета и лайкает в ответ
     ck, csrf_hdr = employer_cookies_and_csrf(emp.id)
-    hr_feed = _extract_items((await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed", cookies=ck)).json())
+    hr_feed = _extract_items((await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed", headers=cookie_headers(ck))).json())
     assert len(hr_feed) == 1 and hr_feed[0]["has_candidate_response"] is True
 
-    m_resp = await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck)
+    m_resp = await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck))
     match_id = m_resp.json()["match_id"]
 
     # 3. Студент и рекрутер общаются в Mini App API, рекрутер меняет этап воронки
@@ -4575,7 +4560,7 @@ async def test_t3_15_bot_miniapp_and_hr_portal_shared_state(test_env):
 
     async with test_env.session_factory() as db:
         acc = (await db.execute(select(EmployerProfileAccess).where(EmployerProfileAccess.employer_id == emp.id, EmployerProfileAccess.profile_id == prof.id))).scalar_one()
-    assert (await test_env.client.post(f"/employer/profiles/{acc.id}/status", json={"status": "offer"}, cookies=ck, headers=csrf_hdr)).json()["success"] is True
+    assert (await test_env.client.post(f"/employer/profiles/{acc.id}/status", json={"status": "offer"}, headers=cookie_headers(ck, csrf_hdr))).json()["success"] is True
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -4604,14 +4589,14 @@ async def test_t4_01_full_lifecycle_admin_bot_portal_miniapp_ws_tg_kanban(test_e
 
     # 1. Админ обновляет тариф и генерирует инвайт
     ck_adm, csrf_adm, val_adm = admin_cookies_and_csrf(adm.id, adm.role.value)
-    det = await test_env.client.get(f"/admin/employers/{emp.id}", cookies=ck_adm)
+    det = await test_env.client.get(f"/admin/employers/{emp.id}", headers=cookie_headers(ck_adm))
     assert det.status_code == 200
     t_match = re.search(rf'<form[^>]*action="(/admin/employers/{emp.id}/[^"]*(?:tariff|quota)[^"]*)"', det.text, re.I)
     i_match = re.search(rf'<form[^>]*action="(/admin/employers/{emp.id}/[^"]*invite[^"]*)"', det.text, re.I)
     assert t_match is not None and i_match is not None
     t_form, i_form = t_match.group(1), i_match.group(1)
-    await test_env.client.post(t_form, data={"csrf_token": val_adm, "tariff_name": "pro", "max_active_vacancies": "5", "daily_likes_limit": "50"}, cookies=ck_adm, headers=csrf_adm)
-    await test_env.client.post(i_form, data={"csrf_token": val_adm, "max_uses": "1", "expires_hours": "48"}, cookies=ck_adm, headers=csrf_adm)
+    await test_env.client.post(t_form, data={"csrf_token": val_adm, "tariff_name": "pro", "max_active_vacancies": "5", "daily_likes_limit": "50"}, headers=cookie_headers(ck_adm, csrf_adm))
+    await test_env.client.post(i_form, data={"csrf_token": val_adm, "max_uses": "1", "expires_hours": "48"}, headers=cookie_headers(ck_adm, csrf_adm))
 
     async with test_env.session_factory() as db:
         inv = (await db.execute(select(EmployerInviteToken).where(EmployerInviteToken.employer_id == emp.id))).scalar_one()
@@ -4628,12 +4613,12 @@ async def test_t4_01_full_lifecycle_admin_bot_portal_miniapp_ws_tg_kanban(test_e
 
     # 3. Компания загружает логотип в /employer/settings и создаёт вакансию V1
     ck_emp, csrf_emp = employer_cookies_and_csrf(emp.id)
-    set_page = await test_env.client.get("/employer/settings", cookies=ck_emp)
+    set_page = await test_env.client.get("/employer/settings", headers=cookie_headers(ck_emp))
     assert set_page.status_code == 200
     logo_match = re.search(r'<form[^>]*action="(/employer/settings/[^"]*logo[^"]*)"', set_page.text, re.I)
     assert logo_match is not None
     logo_action = logo_match.group(1)
-    await test_env.client.post(logo_action, files={"logo": ("logo.png", make_test_png_bytes(), "image/png")}, cookies=ck_emp, headers=csrf_emp)
+    await test_env.client.post(logo_action, files={"logo": ("logo.png", make_test_png_bytes(), "image/png")}, headers=cookie_headers(ck_emp, csrf_emp))
 
     v_resp = await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="Python Intern E2E"), headers=student_headers(rec_u.id))
     assert v_resp.status_code in (200, 201)
@@ -4681,15 +4666,15 @@ async def test_t4_01_full_lifecycle_admin_bot_portal_miniapp_ws_tg_kanban(test_e
     # 7. Обоюдное раскрытие Telegram -> проверка Quick View, detail, CSV
     async with test_env.session_factory() as db:
         acc = (await db.execute(select(EmployerProfileAccess).where(EmployerProfileAccess.employer_id == emp.id, EmployerProfileAccess.profile_id == prof.id))).scalar_one()
-    assert "e2e_cand_tg" not in (await test_env.client.get(f"/employer/profiles/{acc.id}/json", cookies=ck_emp)).text
+    assert "e2e_cand_tg" not in (await test_env.client.get(f"/employer/profiles/{acc.id}/json", headers=cookie_headers(ck_emp))).text
     await test_env.client.post(f"/api/vacancy-matches/{match_id}/request-telegram", headers=s_hdr)
-    await test_env.client.post(f"/api/vacancy-matches/{match_id}/request-telegram", cookies=ck_emp)
-    assert "e2e_cand_tg" in (await test_env.client.get(f"/employer/profiles/{acc.id}/json", cookies=ck_emp)).text
-    assert "e2e_cand_tg" in (await test_env.client.get("/employer/profiles/export/csv", cookies=ck_emp)).text
+    await test_env.client.post(f"/api/vacancy-matches/{match_id}/request-telegram", headers=cookie_headers(ck_emp))
+    assert "e2e_cand_tg" in (await test_env.client.get(f"/employer/profiles/{acc.id}/json", headers=cookie_headers(ck_emp))).text
+    assert "e2e_cand_tg" in (await test_env.client.get("/employer/profiles/export/csv", headers=cookie_headers(ck_emp))).text
 
     # 8. Канбан: new -> interview -> hired
     for st in ("interview", "hired"):
-        assert (await test_env.client.post(f"/employer/profiles/{acc.id}/status", json={"status": st}, cookies=ck_emp, headers=csrf_emp)).json()["success"] is True
+        assert (await test_env.client.post(f"/employer/profiles/{acc.id}/status", json={"status": st}, headers=cookie_headers(ck_emp, csrf_emp))).json()["success"] is True
     async with test_env.session_factory() as db:
         assert (await db.execute(select(EmployerProfileAccess).where(EmployerProfileAccess.id == acc.id))).scalar_one().status == "hired"
 
@@ -4754,31 +4739,31 @@ async def test_t4_03_premoderation_and_post_moderation_abuse_flow(test_env):
     ck_adm, csrf_adm, val_adm = admin_cookies_and_csrf(adm.id, adm.role.value)
     ck_emp, _ = employer_cookies_and_csrf(emp.id)
 
-    await test_env.client.post("/admin/settings", data={"csrf_token": val_adm, "vacancies_premoderation": "true"}, cookies=ck_adm, headers=csrf_adm)
-    v_r = await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="Suspect Role"), cookies=ck_emp)
+    await test_env.client.post("/admin/settings", data={"csrf_token": val_adm, "vacancies_premoderation": "true"}, headers=cookie_headers(ck_adm, csrf_adm))
+    v_r = await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="Suspect Role"), headers=cookie_headers(ck_emp))
     v_id = uuid.UUID(_extract_id(v_r.json().get("vacancy", v_r.json())))
     assert _extract_items((await test_env.client.get("/api/webapp/vacancies/feed", headers=student_headers(stud.id))).json()) == []
 
     # Одобряем -> появляется -> жалоба -> админ снимает с публикации -> слот освобождается
-    p1 = await test_env.client.get("/admin/vacancies", cookies=ck_adm)
+    p1 = await test_env.client.get("/admin/vacancies", headers=cookie_headers(ck_adm))
     assert p1.status_code == 200
     v_app_action = _find_vacancy_admin_form(p1.text, v_id, "approve")
-    await test_env.client.post(v_app_action, data={"csrf_token": val_adm, "status": "active", "action": "approve"}, cookies=ck_adm, headers=csrf_adm)
+    await test_env.client.post(v_app_action, data={"csrf_token": val_adm, "status": "active", "action": "approve"}, headers=cookie_headers(ck_adm, csrf_adm))
     assert len(_extract_items((await test_env.client.get("/api/webapp/vacancies/feed", headers=student_headers(stud.id))).json())) == 1
 
     await test_env.client.post(f"/api/webapp/vacancies/{v_id}/report", json={"reason": "Подозрительная вакансия"}, headers=student_headers(stud.id))
-    p2 = await test_env.client.get("/admin/vacancies", cookies=ck_adm)
+    p2 = await test_env.client.get("/admin/vacancies", headers=cookie_headers(ck_adm))
     assert p2.status_code == 200
     async with test_env.session_factory() as db:
         rep = (await db.execute(select(VacancyReport).where(VacancyReport.vacancy_id == v_id))).scalar_one()
     rep_action = _find_report_admin_form(p2.text, rep.id, "resolve")
     v_pause_action = _find_vacancy_admin_form(p2.text, v_id, "pause")
-    await test_env.client.post(rep_action, data={"csrf_token": val_adm, "status": "resolved", "action": "resolve"}, cookies=ck_adm, headers=csrf_adm)
-    await test_env.client.post(v_pause_action, data={"csrf_token": val_adm, "status": "paused", "action": "pause"}, cookies=ck_adm, headers=csrf_adm)
+    await test_env.client.post(rep_action, data={"csrf_token": val_adm, "status": "resolved", "action": "resolve"}, headers=cookie_headers(ck_adm, csrf_adm))
+    await test_env.client.post(v_pause_action, data={"csrf_token": val_adm, "status": "paused", "action": "pause"}, headers=cookie_headers(ck_adm, csrf_adm))
 
     async with test_env.session_factory() as db:
         assert (await db.execute(select(Vacancy).where(Vacancy.id == v_id))).scalar_one().status == "paused"
-    assert (await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="Clean Replacement"), cookies=ck_emp)).status_code in (200, 201)
+    assert (await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="Clean Replacement"), headers=cookie_headers(ck_emp))).status_code in (200, 201)
 
 
 @pytest.mark.asyncio
@@ -4826,12 +4811,12 @@ async def test_t4_04_multi_recruiter_and_multi_company_context_switching(test_en
 
     # Админ отзывает R1 из Alpha, но Beta у R1 остаётся активной
     ck_adm, csrf_adm, val_adm = admin_cookies_and_csrf(adm.id, adm.role.value)
-    det = await test_env.client.get(f"/admin/employers/{emp_a.id}", cookies=ck_adm)
+    det = await test_env.client.get(f"/admin/employers/{emp_a.id}", headers=cookie_headers(ck_adm))
     assert det.status_code == 200
     rev_match = re.search(rf'<form[^>]*action="(/admin/employers/{emp_a.id}/[^"]*(?:revoke|recruiter)[^"]*)"', det.text, re.I)
     assert rev_match is not None
     rev_form = rev_match.group(1)
-    await test_env.client.post(rev_form, data={"csrf_token": val_adm, "recruiter_id": str(r1_rec_a.id)}, cookies=ck_adm, headers=csrf_adm)
+    await test_env.client.post(rev_form, data={"csrf_token": val_adm, "recruiter_id": str(r1_rec_a.id)}, headers=cookie_headers(ck_adm, csrf_adm))
 
     assert (await test_env.client.get("/api/hr/vacancies", headers={**student_headers(r1_u.id), "X-Employer-Id": str(emp_a.id)})).status_code == 403
     assert (await test_env.client.get("/api/hr/vacancies", headers={**student_headers(r1_u.id), "X-Employer-Id": str(emp_b.id)})).status_code == 200
@@ -4850,7 +4835,7 @@ async def test_t4_05_tariff_expiry_rollback_and_quota_request_recovery(test_env,
     ck_emp, _ = employer_cookies_and_csrf(emp.id)
     v_ids = []
     for i in range(4):
-        r = await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title=f"Pro Vac {i}"), cookies=ck_emp)
+        r = await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title=f"Pro Vac {i}"), headers=cookie_headers(ck_emp))
         assert r.status_code in (200, 201)
         v_ids.append(_extract_id(r.json().get("vacancy", r.json())))
 
@@ -4861,27 +4846,27 @@ async def test_t4_05_tariff_expiry_rollback_and_quota_request_recovery(test_env,
         await db.commit()
 
     # 5-я вакансия отклонена (4 >= default 3); закрываем 2 -> остаётся 2 < 3 -> создаём 1
-    assert (await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="Blocked 5"), cookies=ck_emp)).status_code in (403, 429)
-    await test_env.client.post(f"/api/hr/vacancies/{v_ids[0]}/status", json={"status": "closed"}, cookies=ck_emp)
-    await test_env.client.post(f"/api/hr/vacancies/{v_ids[1]}/status", json={"status": "closed"}, cookies=ck_emp)
-    assert (await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="Slot 3"), cookies=ck_emp)).status_code in (200, 201)
+    assert (await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="Blocked 5"), headers=cookie_headers(ck_emp))).status_code in (403, 429)
+    await test_env.client.post(f"/api/hr/vacancies/{v_ids[0]}/status", json={"status": "closed"}, headers=cookie_headers(ck_emp))
+    await test_env.client.post(f"/api/hr/vacancies/{v_ids[1]}/status", json={"status": "closed"}, headers=cookie_headers(ck_emp))
+    assert (await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="Slot 3"), headers=cookie_headers(ck_emp))).status_code in (200, 201)
 
     # Запрос расширения + продление админом -> 4-я (сверх дефолта 3) снова разрешена
     test_env.mock_push.reset_mock()
-    assert (await test_env.client.post("/api/hr/quota-request", json={"message": "Продлите Pro"}, cookies=ck_emp)).status_code == 200
+    assert (await test_env.client.post("/api/hr/quota-request", json={"message": "Продлите Pro"}, headers=cookie_headers(ck_emp))).status_code == 200
     assert test_env.mock_push.await_count >= 1
     notified_ids = [c.args[0] if c.args else c.kwargs.get("user_id") for c in test_env.mock_push.await_args_list]
     assert adm.tg_user_id in notified_ids
 
     ck_adm, csrf_adm, val_adm = admin_cookies_and_csrf(adm.id, adm.role.value)
-    det = await test_env.client.get(f"/admin/employers/{emp.id}", cookies=ck_adm)
+    det = await test_env.client.get(f"/admin/employers/{emp.id}", headers=cookie_headers(ck_adm))
     assert det.status_code == 200
     t_match = re.search(rf'<form[^>]*action="(/admin/employers/{emp.id}/[^"]*(?:tariff|quota)[^"]*)"', det.text, re.I)
     assert t_match is not None
     t_form = t_match.group(1)
     future_str = (datetime.now(timezone.utc) + timedelta(days=30)).strftime("%Y-%m-%d")
-    await test_env.client.post(t_form, data={"csrf_token": val_adm, "tariff_name": "pro", "max_active_vacancies": "5", "daily_likes_limit": "50", "tariff_until": future_str}, cookies=ck_adm, headers=csrf_adm)
-    assert (await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="Renewed Vac"), cookies=ck_emp)).status_code in (200, 201)
+    await test_env.client.post(t_form, data={"csrf_token": val_adm, "tariff_name": "pro", "max_active_vacancies": "5", "daily_likes_limit": "50", "tariff_until": future_str}, headers=cookie_headers(ck_adm, csrf_adm))
+    assert (await test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title="Renewed Vac"), headers=cookie_headers(ck_emp))).status_code in (200, 201)
 
 
 @pytest.mark.asyncio
@@ -4896,18 +4881,18 @@ async def test_t4_06_unmatch_vacancy_closure_and_reswipe_prevention(test_env):
     h = student_headers(cand.id)
     for v in (v1, v2):
         await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(v.id), "action": "like"}, headers=h)
-    m1 = (await test_env.client.post(f"/api/hr/vacancies/{v1.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck)).json()["match_id"]
-    m2 = (await test_env.client.post(f"/api/hr/vacancies/{v2.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck)).json()["match_id"]
+    m1 = (await test_env.client.post(f"/api/hr/vacancies/{v1.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck))).json()["match_id"]
+    m2 = (await test_env.client.post(f"/api/hr/vacancies/{v2.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck))).json()["match_id"]
 
     await test_env.client.post(f"/api/vacancy-matches/{m1}/request-telegram", headers=h)
     await test_env.client.post(f"/api/vacancy-matches/{m1}/unmatch", headers=h)
-    assert "never_leak_tg" not in (await test_env.client.get("/api/vacancy-matches", cookies=ck)).text
-    assert (await test_env.client.post(f"/api/vacancy-matches/{m1}/messages", json={"text": "blocked"}, cookies=ck)).status_code in (400, 403)
+    assert "never_leak_tg" not in (await test_env.client.get("/api/vacancy-matches", headers=cookie_headers(ck))).text
+    assert (await test_env.client.post(f"/api/vacancy-matches/{m1}/messages", json={"text": "blocked"}, headers=cookie_headers(ck))).status_code in (400, 403)
 
-    await test_env.client.post(f"/api/hr/vacancies/{v2.id}/status", json={"status": "closed"}, cookies=ck)
+    await test_env.client.post(f"/api/hr/vacancies/{v2.id}/status", json={"status": "closed"}, headers=cookie_headers(ck))
     assert (await test_env.client.post(f"/api/vacancy-matches/{m2}/messages", json={"text": "still works"}, headers=h)).status_code in (200, 201)
-    assert "still works" in (await test_env.client.get(f"/api/vacancy-matches/{m2}/messages", cookies=ck)).text
-    assert "Close Vac" in (await test_env.client.get(f"/employer/profiles?vacancy_id={v2.id}", cookies=ck)).text
+    assert "still works" in (await test_env.client.get(f"/api/vacancy-matches/{m2}/messages", headers=cookie_headers(ck))).text
+    assert "Close Vac" in (await test_env.client.get(f"/employer/profiles?vacancy_id={v2.id}", headers=cookie_headers(ck))).text
 
 
 @pytest.mark.asyncio
@@ -4942,9 +4927,9 @@ async def test_t4_07_bot_to_miniapp_deeplink_continuity_and_surface_integrity(te
 
     # 3. HR-портал сохраняет vacancy_id across table, kanban & CSV
     ck_emp, _ = employer_cookies_and_csrf(emp.id)
-    assert f"vacancy_id={vac.id}" in (await test_env.client.get(f"/employer/profiles?vacancy_id={vac.id}", cookies=ck_emp)).text
-    assert "DeepLink Cand" in (await test_env.client.get(f"/employer/profiles?vacancy_id={vac.id}&view=kanban", cookies=ck_emp)).text
-    assert "DeepLink Cand" in (await test_env.client.get(f"/employer/profiles/export/csv?vacancy_id={vac.id}", cookies=ck_emp)).text
+    assert f"vacancy_id={vac.id}" in (await test_env.client.get(f"/employer/profiles?vacancy_id={vac.id}", headers=cookie_headers(ck_emp))).text
+    assert "DeepLink Cand" in (await test_env.client.get(f"/employer/profiles?vacancy_id={vac.id}&view=kanban", headers=cookie_headers(ck_emp))).text
+    assert "DeepLink Cand" in (await test_env.client.get(f"/employer/profiles/export/csv?vacancy_id={vac.id}", headers=cookie_headers(ck_emp))).text
 
 
 
@@ -4972,7 +4957,7 @@ async def test_t5_01_own_recruiter_self_swipe_blocked_both_sides(test_env):
 
     # 2. Сам рекрутер отсутствует в HR-фиде своей компании
     ck_emp, _ = employer_cookies_and_csrf(emp.id)
-    hr_feed = await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed", cookies=ck_emp)
+    hr_feed = await test_env.client.get(f"/api/hr/vacancies/{vac.id}/feed", headers=cookie_headers(ck_emp))
     assert hr_feed.status_code == 200
     assert _extract_items(hr_feed.json()) == []
 
@@ -4980,7 +4965,7 @@ async def test_t5_01_own_recruiter_self_swipe_blocked_both_sides(test_env):
     r_hr_craft = await test_env.client.post(
         f"/api/hr/vacancies/{vac.id}/swipe",
         json={"candidate_user_id": rec_u.id, "action": "like"},
-        cookies=ck_emp,
+        headers=cookie_headers(ck_emp),
     )
     assert r_hr_craft.status_code == 403, r_hr_craft.text
 
@@ -5142,11 +5127,11 @@ async def test_t5_03_delete_matched_vacancy_with_legacy_grant_no_500(test_env):
 
     ck, _ = employer_cookies_and_csrf(emp.id)
     assert (await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(vac.id), "action": "like"}, headers=student_headers(cand.id))).status_code == 200
-    m_res = await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck)
+    m_res = await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck))
     assert m_res.status_code == 200 and _extract_matched(m_res.json())
 
     # Попытка DELETE вакансии с мэтчем не должна падать с 500 IntegrityError (uq_epa_legacy_pair)
-    r_del = await test_env.client.delete(f"/api/hr/vacancies/{vac.id}", cookies=ck)
+    r_del = await test_env.client.delete(f"/api/hr/vacancies/{vac.id}", headers=cookie_headers(ck))
     assert r_del.status_code == 409, f"Expected 409 Conflict instead of 500: {r_del.status_code} {r_del.text}"
     assert r_del.json().get("code") == "VACANCY_HAS_MATCHES"
 
@@ -5157,11 +5142,11 @@ async def test_t5_03_delete_matched_vacancy_with_legacy_grant_no_500(test_env):
         assert (await db.execute(select(func.count()).select_from(VacancyChatMessage))).scalar_one() >= 1
 
     # Закрытие вакансии освобождает слот и сохраняет legacy grant + match/Kanban
-    r_close = await test_env.client.post(f"/api/hr/vacancies/{vac.id}/status", json={"status": "closed"}, cookies=ck)
+    r_close = await test_env.client.post(f"/api/hr/vacancies/{vac.id}/status", json={"status": "closed"}, headers=cookie_headers(ck))
     assert r_close.status_code == 200
 
     # Вакансия без мэтчей удаляется cleanly (200)
-    r_del_unmatched = await test_env.client.delete(f"/api/hr/vacancies/{vac_unmatched.id}", cookies=ck)
+    r_del_unmatched = await test_env.client.delete(f"/api/hr/vacancies/{vac_unmatched.id}", headers=cookie_headers(ck))
     assert r_del_unmatched.status_code == 200, r_del_unmatched.text
 
 
@@ -5197,7 +5182,7 @@ async def test_t5_04_concurrent_quota_race_active_vacancies_and_daily_likes(test
     # 1. Гонка POST /api/hr/vacancies при remaining=1 (5 одновременных запросов)
     create_resps = await asyncio.gather(
         *[
-            test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title=f"Race Create {i}"), cookies=ck)
+            test_env.client.post("/api/hr/vacancies", json=_vacancy_payload(title=f"Race Create {i}"), headers=cookie_headers(ck))
             for i in range(5)
         ]
     )
@@ -5219,11 +5204,11 @@ async def test_t5_04_concurrent_quota_race_active_vacancies_and_daily_likes(test
         # Освобождаем 1 слот, чтобы проверить гонку реактивации paused -> active
         created_id = uuid.UUID(_extract_id(next(r for r in create_resps if r.status_code == 200).json()["vacancy"]))
 
-    assert (await test_env.client.post(f"/api/hr/vacancies/{created_id}/status", json={"status": "closed"}, cookies=ck)).status_code == 200
+    assert (await test_env.client.post(f"/api/hr/vacancies/{created_id}/status", json={"status": "closed"}, headers=cookie_headers(ck))).status_code == 200
 
     react_resps = await asyncio.gather(
         *[
-            test_env.client.post(f"/api/hr/vacancies/{pv.id}/status", json={"status": "active"}, cookies=ck)
+            test_env.client.post(f"/api/hr/vacancies/{pv.id}/status", json={"status": "active"}, headers=cookie_headers(ck))
             for pv in paused_vacs
         ]
     )
@@ -5245,10 +5230,10 @@ async def test_t5_04_concurrent_quota_race_active_vacancies_and_daily_likes(test
 
     # 3. Гонка HR daily likes при remaining=1 (1 уже использован, 5 одновременных)
     active_vac_id = next(pv.id for pv, r in zip(paused_vacs, react_resps) if r.status_code == 200)
-    assert (await test_env.client.post(f"/api/hr/vacancies/{active_vac_id}/swipe", json={"candidate_user_id": cands[0].id, "action": "like"}, cookies=ck)).status_code == 200
+    assert (await test_env.client.post(f"/api/hr/vacancies/{active_vac_id}/swipe", json={"candidate_user_id": cands[0].id, "action": "like"}, headers=cookie_headers(ck))).status_code == 200
     hr_race = await asyncio.gather(
         *[
-            test_env.client.post(f"/api/hr/vacancies/{active_vac_id}/swipe", json={"candidate_user_id": c.id, "action": "like"}, cookies=ck)
+            test_env.client.post(f"/api/hr/vacancies/{active_vac_id}/swipe", json={"candidate_user_id": c.id, "action": "like"}, headers=cookie_headers(ck))
             for c in cands[1:]
         ]
     )
@@ -5293,7 +5278,7 @@ async def test_t5_05_premoderation_bypass_paused_edit_reactivate_blocked(test_en
     ck, _ = employer_cookies_and_csrf(emp.id)
 
     # 1. Ставим одобренную вакансию на паузу
-    r_pause = await test_env.client.post(f"/api/hr/vacancies/{vac.id}/status", json={"status": "paused"}, cookies=ck)
+    r_pause = await test_env.client.post(f"/api/hr/vacancies/{vac.id}/status", json={"status": "paused"}, headers=cookie_headers(ck))
     assert r_pause.status_code == 200
     assert r_pause.json()["vacancy"]["status"] == "paused"
 
@@ -5301,13 +5286,13 @@ async def test_t5_05_premoderation_bypass_paused_edit_reactivate_blocked(test_en
     r_edit = await test_env.client.put(
         f"/api/hr/vacancies/{vac.id}",
         json={"title": "Sneaky Edited Title", "description": "Unmoderated scam text"},
-        cookies=ck,
+        headers=cookie_headers(ck),
     )
     assert r_edit.status_code == 200
     assert r_edit.json()["vacancy"]["status"] == "paused"
 
     # 3. Попытка реактивировать должна отправить вакансию на pending_review, а не в active!
-    r_react = await test_env.client.post(f"/api/hr/vacancies/{vac.id}/status", json={"status": "active"}, cookies=ck)
+    r_react = await test_env.client.post(f"/api/hr/vacancies/{vac.id}/status", json={"status": "active"}, headers=cookie_headers(ck))
     assert r_react.status_code == 200
     assert r_react.json()["vacancy"]["status"] == "pending_review"
 
@@ -5319,9 +5304,9 @@ async def test_t5_05_premoderation_bypass_paused_edit_reactivate_blocked(test_en
     assert _extract_items((await test_env.client.get("/api/webapp/vacancies/feed", headers=student_headers(stud.id))).json()) == []
 
     ck_adm, csrf_adm, val_adm = admin_cookies_and_csrf(adm.id, adm.role.value)
-    page = await test_env.client.get("/admin/vacancies", cookies=ck_adm)
+    page = await test_env.client.get("/admin/vacancies", headers=cookie_headers(ck_adm))
     app_action = _find_vacancy_admin_form(page.text, vac.id, "approve")
-    assert (await test_env.client.post(app_action, data={"csrf_token": val_adm, "status": "active", "action": "approve"}, cookies=ck_adm, headers=csrf_adm)).status_code in (200, 302, 303)
+    assert (await test_env.client.post(app_action, data={"csrf_token": val_adm, "status": "active", "action": "approve"}, headers=cookie_headers(ck_adm, csrf_adm))).status_code in (200, 302, 303)
     assert [x["id"] for x in _extract_items((await test_env.client.get("/api/webapp/vacancies/feed", headers=student_headers(stud.id))).json())] == [str(vac.id)]
 
 
@@ -5345,18 +5330,18 @@ async def test_t5_06_partial_vacancy_update_cross_field_and_int32_bounds(test_en
         {"salary_max": 3_000_000_000},
         {"salary_min": 2_147_483_648},
     ):
-        r_put = await test_env.client.put(f"/api/hr/vacancies/{vac.id}", json=bad_patch, cookies=ck)
+        r_put = await test_env.client.put(f"/api/hr/vacancies/{vac.id}", json=bad_patch, headers=cookie_headers(ck))
         assert r_put.status_code == 400, f"Expected 400 for partial PUT {bad_patch!r}, got {r_put.status_code}: {r_put.text}"
 
     r_post_overflow = await test_env.client.post(
         "/api/hr/vacancies",
         json=_vacancy_payload(salary_min=10**12, salary_max=10**12 + 1),
-        cookies=ck,
+        headers=cookie_headers(ck),
     )
     assert r_post_overflow.status_code == 400
 
     # Валидный partial PUT проходит и не ломает границы
-    r_ok = await test_env.client.put(f"/api/hr/vacancies/{vac.id}", json={"salary_min": 70000}, cookies=ck)
+    r_ok = await test_env.client.put(f"/api/hr/vacancies/{vac.id}", json={"salary_min": 70000}, headers=cookie_headers(ck))
     assert r_ok.status_code == 200, r_ok.text
 
     async with test_env.session_factory() as db:
@@ -5379,7 +5364,7 @@ async def test_t5_07_ws_cookie_precedence_with_dual_cookies_as_role_hr(test_env)
     ck_emp, _ = employer_cookies_and_csrf(emp.id)
     ck_other_emp, _ = employer_cookies_and_csrf(emp_other.id)
     await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(vac.id), "action": "like"}, headers=student_headers(cand.id))
-    m_res = await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck_emp)
+    m_res = await test_env.client.post(f"/api/hr/vacancies/{vac.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck_emp))
     match_id = m_res.json()["match_id"]
 
     unrelated_student_tok = create_student_token(user_id=unrelated_stud.id, tg_username=unrelated_stud.tg_username)
@@ -5390,8 +5375,7 @@ async def test_t5_07_ws_cookie_precedence_with_dual_cookies_as_role_hr(test_env)
         # 1. Оба cookie (нерелевантный student_token + валидный employer_token) с ?as_role=hr -> подключается как HR
         with client.websocket_connect(
             f"/api/ws/vacancy-chat/{match_id}?as_role=hr",
-            headers={"Origin": "https://hr.stud-match.ru"},
-            cookies={"student_token": unrelated_student_tok, "employer_token": ck_emp["employer_token"]},
+            headers=cookie_headers({"student_token": unrelated_student_tok, "employer_token": ck_emp["employer_token"]}, {"Origin": "https://hr.stud-match.ru"}),
         ) as ws_hr:
             frame, _ = _recv_until_type(ws_hr, "user_online")
             assert frame["actor_side"] == "hr"
@@ -5399,8 +5383,7 @@ async def test_t5_07_ws_cookie_precedence_with_dual_cookies_as_role_hr(test_env)
         # 2. Оба cookie (валидный cand student_token + чужой employer_token) с ?as_role=candidate -> подключается как candidate
         with client.websocket_connect(
             f"/api/ws/vacancy-chat/{match_id}?as_role=candidate",
-            headers={"Origin": "https://stud-match.ru"},
-            cookies={"student_token": cand_tok, "employer_token": ck_other_emp["employer_token"]},
+            headers=cookie_headers({"student_token": cand_tok, "employer_token": ck_other_emp["employer_token"]}, {"Origin": "https://stud-match.ru"}),
         ) as ws_cand:
             frame_c, _ = _recv_until_type(ws_cand, "user_online")
             assert frame_c["actor_side"] == "candidate"
@@ -5409,8 +5392,7 @@ async def test_t5_07_ws_cookie_precedence_with_dual_cookies_as_role_hr(test_env)
         with pytest.raises(WebSocketDisconnect) as exc_info:
             with client.websocket_connect(
                 f"/api/ws/vacancy-chat/{match_id}?as_role=candidate",
-                headers={"Origin": "https://stud-match.ru"},
-                cookies={"employer_token": ck_emp["employer_token"]},
+                headers=cookie_headers({"employer_token": ck_emp["employer_token"]}, {"Origin": "https://stud-match.ru"}),
             ):
                 pass
         assert exc_info.value.code == 1008
@@ -5432,7 +5414,7 @@ async def test_t5_08_employer_profiles_status_json_validation_idor_and_unmatched
     ck_b, csrf_b = employer_cookies_and_csrf(emp_b.id)
 
     await test_env.client.post("/api/webapp/vacancies/swipe", json={"vacancy_id": str(vac_a.id), "action": "like"}, headers=student_headers(cand.id))
-    m_res = await test_env.client.post(f"/api/hr/vacancies/{vac_a.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, cookies=ck_a)
+    m_res = await test_env.client.post(f"/api/hr/vacancies/{vac_a.id}/swipe", json={"candidate_user_id": cand.id, "action": "like"}, headers=cookie_headers(ck_a))
     match_id = uuid.UUID(m_res.json()["match_id"])
 
     async with test_env.session_factory() as db:
@@ -5442,8 +5424,7 @@ async def test_t5_08_employer_profiles_status_json_validation_idor_and_unmatched
     r_bad = await test_env.client.post(
         f"/employer/profiles/{acc_a.id}/status",
         json={"status": "<script>xss</script>"},
-        cookies=ck_a,
-        headers=csrf_a,
+        headers=cookie_headers(ck_a, csrf_a),
     )
     assert r_bad.status_code == 400, r_bad.text
     assert r_bad.json().get("success") is False
@@ -5452,8 +5433,7 @@ async def test_t5_08_employer_profiles_status_json_validation_idor_and_unmatched
     r_idor = await test_env.client.post(
         f"/employer/profiles/{acc_a.id}/status",
         json={"status": "hired"},
-        cookies=ck_b,
-        headers=csrf_b,
+        headers=cookie_headers(ck_b, csrf_b),
     )
     assert r_idor.status_code == 404, r_idor.text
     assert r_idor.json().get("success") is False
@@ -5462,8 +5442,7 @@ async def test_t5_08_employer_profiles_status_json_validation_idor_and_unmatched
     r_missing = await test_env.client.post(
         f"/employer/profiles/{uuid.uuid4()}/status",
         json={"status": "hired"},
-        cookies=ck_a,
-        headers=csrf_a,
+        headers=cookie_headers(ck_a, csrf_a),
     )
     assert r_missing.status_code == 404
     assert r_missing.json().get("success") is False
@@ -5473,15 +5452,14 @@ async def test_t5_08_employer_profiles_status_json_validation_idor_and_unmatched
         assert acc_db.status == "new"
 
     # 4. После unmatch смена этапа через /employer/profiles/{id}/status не пишет сообщения в разорванный чат
-    assert (await test_env.client.post(f"/api/vacancy-matches/{match_id}/unmatch", cookies=ck_a)).status_code == 200
+    assert (await test_env.client.post(f"/api/vacancy-matches/{match_id}/unmatch", headers=cookie_headers(ck_a))).status_code == 200
     async with test_env.session_factory() as db:
         msg_cnt_before = (await db.execute(select(func.count()).select_from(VacancyChatMessage).where(VacancyChatMessage.match_id == match_id))).scalar_one()
 
     r_unmatched_stage = await test_env.client.post(
         f"/employer/profiles/{acc_a.id}/status",
         json={"status": "offer"},
-        cookies=ck_a,
-        headers=csrf_a,
+        headers=cookie_headers(ck_a, csrf_a),
     )
     assert r_unmatched_stage.status_code == 200, r_unmatched_stage.text
     assert r_unmatched_stage.json().get("success") is True
@@ -5507,7 +5485,7 @@ async def test_t5_09_hr_feed_rejects_or_blocks_non_active_vacancy(test_env):
 
     ck, _ = employer_cookies_and_csrf(emp.id)
     for bad_vac in (vac_paused, vac_closed):
-        r_feed = await test_env.client.get(f"/api/hr/vacancies/{bad_vac.id}/feed", cookies=ck)
+        r_feed = await test_env.client.get(f"/api/hr/vacancies/{bad_vac.id}/feed", headers=cookie_headers(ck))
         assert r_feed.status_code == 400, f"Expected 400 for non-active vacancy {bad_vac.status}, got {r_feed.status_code}"
         assert r_feed.json().get("code") == "VALIDATION_ERROR"
 
@@ -5561,7 +5539,7 @@ async def test_t5_10_concurrent_request_telegram_atomic_unlock(test_env):
     m_res = await test_env.client.post(
         f"/api/hr/vacancies/{vac.id}/swipe",
         json={"candidate_user_id": cand.id, "action": "like"},
-        cookies=ck,
+        headers=cookie_headers(ck),
     )
     assert m_res.status_code == 200
     match_id = m_res.json()["match_id"]
@@ -5569,7 +5547,7 @@ async def test_t5_10_concurrent_request_telegram_atomic_unlock(test_env):
 
     r_cand, r_hr = await asyncio.gather(
         test_env.client.post(f"/api/vacancy-matches/{match_id}/request-telegram", headers=h_cand),
-        test_env.client.post(f"/api/vacancy-matches/{match_id}/request-telegram", cookies=ck),
+        test_env.client.post(f"/api/vacancy-matches/{match_id}/request-telegram", headers=cookie_headers(ck)),
     )
     assert r_cand.status_code == 200, r_cand.text
     assert r_hr.status_code == 200, r_hr.text
@@ -5610,7 +5588,7 @@ async def test_t5_10_concurrent_request_telegram_atomic_unlock(test_env):
 
     # После гонки оба участника видят раскрытый мэтч в GET /api/vacancy-matches
     r_list_cand = await test_env.client.get("/api/vacancy-matches", headers=h_cand)
-    r_list_hr = await test_env.client.get("/api/vacancy-matches", cookies=ck)
+    r_list_hr = await test_env.client.get("/api/vacancy-matches", headers=cookie_headers(ck))
     assert r_list_cand.json()["items"][0]["is_tg_unlocked"] is True
     assert r_list_hr.json()["items"][0]["is_tg_unlocked"] is True
 
@@ -5639,7 +5617,7 @@ async def test_t5_11_rejected_vacancy_moderation_bypass_blocked(test_env):
     ck_emp, _ = employer_cookies_and_csrf(emp.id)
     ck_adm, csrf_adm, val_adm = admin_cookies_and_csrf(adm.id, adm.role.value)
 
-    page = await test_env.client.get("/admin/vacancies", cookies=ck_adm)
+    page = await test_env.client.get("/admin/vacancies", headers=cookie_headers(ck_adm))
     assert page.status_code == 200
     for target_vac in (vac, vac_closable):
         rej_action = _find_vacancy_admin_form(page.text, target_vac.id, "reject")
@@ -5651,8 +5629,7 @@ async def test_t5_11_rejected_vacancy_moderation_bypass_blocked(test_env):
                 "action": "reject",
                 "moderation_note": "Нарушение правил платформы",
             },
-            cookies=ck_adm,
-            headers=csrf_adm,
+            headers=cookie_headers(ck_adm, csrf_adm),
             follow_redirects=False,
         )
         assert r_rej.status_code in (200, 302, 303)
@@ -5668,7 +5645,7 @@ async def test_t5_11_rejected_vacancy_moderation_bypass_blocked(test_env):
         r_try = await test_env.client.post(
             f"/api/hr/vacancies/{vac.id}/status",
             json={"status": attempt_status},
-            cookies=ck_emp,
+            headers=cookie_headers(ck_emp),
         )
         assert r_try.status_code == 403, f"Bypass {attempt_status} must be 403, got {r_try.status_code}: {r_try.text}"
         assert r_try.json().get("code") == "FORBIDDEN"
@@ -5677,7 +5654,7 @@ async def test_t5_11_rejected_vacancy_moderation_bypass_blocked(test_env):
     r_put = await test_env.client.put(
         f"/api/hr/vacancies/{vac.id}",
         json={"title": "Edited Rejected Role"},
-        cookies=ck_emp,
+        headers=cookie_headers(ck_emp),
     )
     assert r_put.status_code == 200
     assert r_put.json()["vacancy"]["status"] == "rejected"
@@ -5689,14 +5666,14 @@ async def test_t5_11_rejected_vacancy_moderation_bypass_blocked(test_env):
         r_try = await test_env.client.post(
             f"/api/hr/vacancies/{vac.id}/status",
             json={"status": attempt_status},
-            cookies=ck_emp,
+            headers=cookie_headers(ck_emp),
         )
         assert r_try.status_code == 403, f"Bypass {attempt_status} with premod=true must be 403, got {r_try.status_code}"
 
     r_resubmit = await test_env.client.post(
         f"/api/hr/vacancies/{vac.id}/status",
         json={"status": "active"},
-        cookies=ck_emp,
+        headers=cookie_headers(ck_emp),
     )
     assert r_resubmit.status_code == 200, r_resubmit.text
     assert r_resubmit.json()["vacancy"]["status"] == "pending_review"
@@ -5707,7 +5684,7 @@ async def test_t5_11_rejected_vacancy_moderation_bypass_blocked(test_env):
     r_close = await test_env.client.post(
         f"/api/hr/vacancies/{vac_closable.id}/status",
         json={"status": "closed"},
-        cookies=ck_emp,
+        headers=cookie_headers(ck_emp),
     )
     assert r_close.status_code == 200, r_close.text
     assert r_close.json()["vacancy"]["status"] == "closed"
@@ -5733,7 +5710,7 @@ async def test_t5_12_employer_profiles_scorecard_validation_no_500_or_dos(test_e
     m_res = await test_env.client.post(
         f"/api/hr/vacancies/{vac.id}/swipe",
         json={"candidate_user_id": cand.id, "action": "like"},
-        cookies=ck,
+        headers=cookie_headers(ck),
     )
     match_id = uuid.UUID(m_res.json()["match_id"])
 
@@ -5761,8 +5738,7 @@ async def test_t5_12_employer_profiles_scorecard_validation_no_500_or_dos(test_e
         r_bad = await test_env.client.post(
             f"/employer/profiles/{acc.id}/status",
             json=bad,
-            cookies=ck,
-            headers=csrf_hdr,
+            headers=cookie_headers(ck, csrf_hdr),
         )
         assert r_bad.status_code == 400, f"Expected 400 for {bad!r}, got {r_bad.status_code}: {r_bad.text}"
         assert r_bad.json().get("success") is False
@@ -5778,8 +5754,7 @@ async def test_t5_12_employer_profiles_scorecard_validation_no_500_or_dos(test_e
         r_form_bad = await test_env.client.post(
             f"/employer/profiles/{acc.id}/comment",
             data=bad_form,
-            cookies=ck,
-            headers=csrf_hdr,
+            headers=cookie_headers(ck, csrf_hdr),
         )
         assert r_form_bad.status_code == 400, f"Expected 400 for form {bad_form!r}, got {r_form_bad.status_code}"
 
@@ -5793,8 +5768,7 @@ async def test_t5_12_employer_profiles_scorecard_validation_no_500_or_dos(test_e
             "hr_tags": ["+ Сильный стек", "+ Высокий GPA"],
             "hr_comment": "Сильный кандидат",
         },
-        cookies=ck,
-        headers=csrf_hdr,
+        headers=cookie_headers(ck, csrf_hdr),
     )
     assert r_ok.status_code == 200, r_ok.text
     assert r_ok.json().get("success") is True
@@ -5813,7 +5787,7 @@ async def test_t5_12_employer_profiles_scorecard_validation_no_500_or_dos(test_e
         "/employer/profiles?view=kanban",
         f"/employer/profiles/{acc.id}",
     ):
-        r_page = await test_env.client.get(view_url, cookies=ck)
+        r_page = await test_env.client.get(view_url, headers=cookie_headers(ck))
         assert r_page.status_code == 200, f"{view_url} failed: {r_page.status_code}"
         assert len(r_page.text) < 200_000, f"Template DoS detected on {view_url}: len={len(r_page.text)}"
 
@@ -5924,7 +5898,7 @@ async def test_t5_14_rejected_vacancy_closed_reactivate_blocked_when_premod_fals
     r_create = await test_env.client.post(
         "/api/hr/vacancies",
         json=_vacancy_payload(title="Scammy Job"),
-        cookies=ck_emp,
+        headers=cookie_headers(ck_emp),
     )
     assert r_create.status_code == 200, r_create.text
     vac_dto = r_create.json()["vacancy"]
@@ -5937,14 +5911,13 @@ async def test_t5_14_rejected_vacancy_closed_reactivate_blocked_when_premod_fals
     assert [_extract_id(x) for x in feed_before] == [str(vac_id)]
 
     # 2. Модератор отклоняет вакансию даже без явного moderation_note -> ставится маркер, published_at=None
-    page = await test_env.client.get("/admin/vacancies", cookies=ck_adm)
+    page = await test_env.client.get("/admin/vacancies", headers=cookie_headers(ck_adm))
     assert page.status_code == 200
     rej_action = _find_vacancy_admin_form(page.text, vac_id, "reject")
     r_rej = await test_env.client.post(
         rej_action,
         data={"csrf_token": val_adm, "status": "rejected", "action": "reject"},
-        cookies=ck_adm,
-        headers=csrf_adm,
+        headers=cookie_headers(ck_adm, csrf_adm),
         follow_redirects=False,
     )
     assert r_rej.status_code in (200, 302, 303)
@@ -5964,7 +5937,7 @@ async def test_t5_14_rejected_vacancy_closed_reactivate_blocked_when_premod_fals
         r_try = await test_env.client.post(
             f"/api/hr/vacancies/{vac_id}/status",
             json={"status": attempt_status},
-            cookies=ck_emp,
+            headers=cookie_headers(ck_emp),
         )
         assert r_try.status_code == 403, f"Expected 403 for rejected -> {attempt_status}, got {r_try.status_code}: {r_try.text}"
         assert r_try.json().get("code") == "FORBIDDEN"
@@ -5973,7 +5946,7 @@ async def test_t5_14_rejected_vacancy_closed_reactivate_blocked_when_premod_fals
     r_close = await test_env.client.post(
         f"/api/hr/vacancies/{vac_id}/status",
         json={"status": "closed"},
-        cookies=ck_emp,
+        headers=cookie_headers(ck_emp),
     )
     assert r_close.status_code == 200, r_close.text
     assert r_close.json()["vacancy"]["status"] == "closed"
@@ -5982,7 +5955,7 @@ async def test_t5_14_rejected_vacancy_closed_reactivate_blocked_when_premod_fals
     r_react = await test_env.client.post(
         f"/api/hr/vacancies/{vac_id}/status",
         json={"status": "active"},
-        cookies=ck_emp,
+        headers=cookie_headers(ck_emp),
     )
     assert r_react.status_code == 200, r_react.text
     assert r_react.json()["vacancy"]["status"] == "pending_review"
@@ -6000,14 +5973,13 @@ async def test_t5_14_rejected_vacancy_closed_reactivate_blocked_when_premod_fals
     ) == []
 
     # 5. Повторное одобрение модератором возвращает active и очищает moderation_note
-    page2 = await test_env.client.get("/admin/vacancies", cookies=ck_adm)
+    page2 = await test_env.client.get("/admin/vacancies", headers=cookie_headers(ck_adm))
     assert page2.status_code == 200
     app_action = _find_vacancy_admin_form(page2.text, vac_id, "approve")
     r_app = await test_env.client.post(
         app_action,
         data={"csrf_token": val_adm, "status": "active", "action": "approve"},
-        cookies=ck_adm,
-        headers=csrf_adm,
+        headers=cookie_headers(ck_adm, csrf_adm),
         follow_redirects=False,
     )
     assert r_app.status_code in (200, 302, 303)
@@ -6027,7 +5999,7 @@ async def test_t5_14_rejected_vacancy_closed_reactivate_blocked_when_premod_fals
     r_close2 = await test_env.client.post(
         f"/api/hr/vacancies/{vac_id}/status",
         json={"status": "closed"},
-        cookies=ck_emp,
+        headers=cookie_headers(ck_emp),
     )
     assert r_close2.status_code == 200, r_close2.text
     assert r_close2.json()["vacancy"]["status"] == "closed"
@@ -6035,7 +6007,7 @@ async def test_t5_14_rejected_vacancy_closed_reactivate_blocked_when_premod_fals
     r_react2 = await test_env.client.post(
         f"/api/hr/vacancies/{vac_id}/status",
         json={"status": "active"},
-        cookies=ck_emp,
+        headers=cookie_headers(ck_emp),
     )
     assert r_react2.status_code == 200, r_react2.text
     assert r_react2.json()["vacancy"]["status"] == "active"

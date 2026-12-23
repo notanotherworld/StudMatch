@@ -187,6 +187,8 @@ async def test_yookassa_webhook_refund_revokes_perks():
     mock_res.scalar_one_or_none.return_value = dummy_payment
     dummy_db.execute.return_value = mock_res
 
+    # Payment lock, then no simulated growth settlement.
+    dummy_db.scalar.side_effect = [dummy_payment, None]
     catalog = [{"id": "credits_300", "bonus_type": "credits", "bonus_value": 300}]
     with patch("bot.utils.dynamic_settings.get_payment_products_catalog", AsyncMock(return_value=catalog)), \
          patch("database.crud.get_user", AsyncMock(return_value=dummy_user)), \

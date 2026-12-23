@@ -13324,7 +13324,17 @@
         if (control) control.disabled = value;
       }
     }
+    let submissionKey;
+    const check = document.createElement('button');
+    check.type = 'button';
+    check.textContent = 'Проверить статус';
+    check.hidden = true;
+    status.after(check);
+
     function resetDiploma() {
+      if (!busy) setBusy(false);
+      submissionKey = null;
+      check.hidden = true;
       delete submit.dataset.uncertain;
       submit.textContent = 'Отправить на проверку';
       submit.disabled = false;
@@ -13358,11 +13368,50 @@
         return;
       }
       filename.textContent = doc.name;
+      submissionKey = null;
+      check.hidden = true;
       delete submit.dataset.uncertain;
       submit.textContent = 'Отправить на проверку';
       submit.disabled = false;
       showEditor(true);
     });
+    const uploadUrl = "/api/webapp/achievements/upload";
+    function confirmed(result) {
+      if (!result?._httpOk || !result.id || !['pending','approved','rejected'].includes(result.status)) return false;
+      resetDiploma();
+      status.textContent = {pending: 'Диплом отправлен на проверку.', approved: 'Диплом подтверждён.',
+        rejected: 'Заявка отклонена.'}[result.status];
+      if (result.status !== 'rejected') triggerHaptic('success');
+      return true;
+    }
+    async function reconcile(failure) {
+      status.textContent = 'Проверяем статус заявки…';
+      const saved = await apiFetch(`${uploadUrl}/${submissionKey}`, {cache:'no-store'}).catch(() => null);
+      if (confirmed(saved)) return;
+      if (saved?._httpOk && saved.status === 'missing' && !saved.id) {
+        check.hidden = true;
+        delete submit.dataset.uncertain;
+        submit.textContent = 'Повторить отправку';
+        status.textContent = typeof failure?.detail === 'string' ? failure.detail : 'Заявка не найдена. Повторите отправку.';
+        return;
+      }
+      documentFailure(submit,status,null,'Проверьте статус заявки.');
+      check.hidden = false;
+    }
+    function finishUpload() {
+      setBusy(false);
+      submit.disabled = submit.dataset.uncertain === 'true';
+      if (submit.disabled) {
+        for (const control of form.elements) control.disabled = true;
+        replace.disabled = true;
+      }
+      check.disabled = false;
+    }
+    check.onclick = async () => {
+      if (busy || !submissionKey) return;
+      setBusy(true);
+      try { await reconcile(); } finally { finishUpload(); }
+    };
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       if (busy || submit.disabled) return;
@@ -13380,20 +13429,15 @@
       setBusy(true);
       status.textContent = "Загружаем документ…";
       try {
-        const result = await apiFetch("/api/webapp/achievements/upload", { method: "POST", body });
-        if (selected !== file.files[0]) return;
-        if (!result?._httpOk || result.status !== "pending" || !result.id) {
-          documentFailure(submit,status,result,'Проверьте «Мои достижения» в боте.');
-          return;
-        }
-        resetDiploma();
-        status.textContent = "Диплом отправлен на проверку.";
-        triggerHaptic("success");
-      } catch {
-        if (selected === file.files[0]) documentFailure(submit,status,null,'Проверьте «Мои достижения» в боте.');
+        submissionKey ||= crypto.randomUUID();
+        const result = await apiFetch(uploadUrl, {
+          method: 'POST', body, headers: {'X-Submission-ID': submissionKey}
+        }).catch(() => null);
+        if (selected !== file.files[0] || confirmed(result)) return;
+        documentFailure(submit,status,result,'');
+        if (submit.dataset.uncertain === 'true') await reconcile(result);
       } finally {
-        setBusy(false);
-        submit.disabled = submit.dataset.uncertain === 'true';
+        finishUpload();
       }
     });
 

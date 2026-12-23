@@ -56,7 +56,19 @@ async def test_diploma_upload_requires_real_file_and_saved_application(tmp_path,
         with monkeypatch.context() as broken:
             broken.setattr(sessions.class_, "commit", AsyncMock(side_effect=OSError("offline")))
             assert (await submit()).status_code == 503
+        key = "97963cba-8174-4159-8292-e616fa5a4323"
+        status_url = f"{url}/{key}"
+        assert (await client.get(status_url)).json() == {"status": "missing"}
+        client.headers["X-Submission-ID"] = key
         response = await submit()
+        assert (await client.get(status_url)).json() == response.json()
+        before = store.await_count
+        assert (await submit()).json() == response.json()
+        assert store.await_count == before
+        app.dependency_overrides[webapp.get_current_student] = lambda: User(id=456)
+        assert (await client.get(status_url)).json() == {"status": "missing"}
+        app.dependency_overrides[webapp.get_current_student] = lambda: user
+        del client.headers["X-Submission-ID"]
         assert response.status_code == 200 and response.json()["status"] == "pending"
         store.assert_awaited_with(body, "diploma.jpg", user.id)
         async with sessions() as db:

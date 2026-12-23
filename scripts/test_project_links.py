@@ -180,8 +180,21 @@ async def test_bot_reward_rollback(deck, monkeypatch):
         "reward_referral",
         AsyncMock(side_effect=RuntimeError("offline")),
     )
-    with pytest.raises(RuntimeError):
-        await start.consent_accepted(cb, state, await db.get(User, 3), db)
+    from services.invites import complete_signup
+    from database.models import Profile
+    student = await db.get(User, 3)
+    await start.consent_accepted(cb, state, student, db)
+    economy_service.reward_referral.assert_not_awaited()
+    assert student.referrer_id == 2 and not student.referral_rewarded
+    from sqlalchemy import select
+    profile = await db.scalar(select(Profile).where(Profile.user_id == 3))
+    if profile is None:
+        profile = Profile(user_id=3)
+        db.add(profile)
+    profile.is_complete = True
+    with pytest.raises(RuntimeError, match='offline'):
+        await complete_signup(db, 3)
+    economy_service.reward_referral.assert_awaited_once()
     await db.rollback()
     await db.refresh(owner)
     assert not owner.superlike_balance and not (await db.get(User, 3)).referral_rewarded

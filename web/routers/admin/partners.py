@@ -57,6 +57,7 @@ async def review(
     reason: str = Form("", max_length=300),
     admin=Depends(require_superadmin),
     db=Depends(get_db),
+    revision: str = Form("", max_length=64),
 ):
     approved = decision == "approved"
     if not approved and not reason.strip():
@@ -65,6 +66,22 @@ async def review(
     if approved and not school:
         raise HTTPException(409, "Аккаунт или вуз недоступен")
     now = datetime.now(timezone.utc)
+    current = await db.get(App, uid, populate_existing=True, with_for_update=True)
+    if not current or current.status != "pending":
+        raise HTTPException(409, "Заявка уже обработана")
+    if isinstance(revision, str) and revision:
+        if current.submitted.isoformat() != revision:
+            raise HTTPException(409, "Заявка обновлена")
+    elif await db.scalar(
+        select(AdminAuditLog.id)
+        .where(
+            AdminAuditLog.target_type == "partner_application",
+            AdminAuditLog.target_id == str(uid),
+            AdminAuditLog.action == "partner_rejected",
+        )
+        .limit(1)
+    ):
+        raise HTTPException(409, "Обновите список заявок")
     guard = [App.user_id == uid, App.status == "pending"]
     if approved:
         guard.append(App.campus == school)

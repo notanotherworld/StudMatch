@@ -90,7 +90,13 @@ async def append(db, pid, snap, returned, delta):
     return delta
 
 
-async def activity(db, uid, when):
+async def recheck(db, uid):
+    from datetime import datetime
+    await db.flush()
+    await activity(db, uid, datetime.now(UTC), record=False)
+
+
+async def activity(db, uid, when, *, record=True):
     """Record only accepted actions; keep at most three distinct Moscow dates."""
     from database.models import GrowthDay
     from database.crud import MSK_TZ
@@ -117,7 +123,7 @@ async def activity(db, uid, when):
         (await db.scalars(select(GrowthDay.day).where(GrowthDay.buyer_id == uid))).all()
     )
     day = when.astimezone(MSK_TZ).date().isoformat()
-    if day not in days and len(days) < 3:
+    if record and day not in days and len(days) < 3:
         if db.get_bind().dialect.name == "sqlite":
             from sqlalchemy.dialects.sqlite import insert
         else:

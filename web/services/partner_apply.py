@@ -1,6 +1,7 @@
 from fastapi import Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
-from sqlalchemy import select
+from datetime import datetime, timezone
+from sqlalchemy import select, update
 from database.models import PartnerApplication as App, User, University, GrowthPartner
 from database.project_notices import insert
 
@@ -9,6 +10,7 @@ class Submission(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     plan: str = Field(min_length=10, max_length=600)
     accepted: StrictBool
+    revision: str | None = Field(default=None, max_length=64)
 
 
 async def campus(db, uid, lock=False):
@@ -61,6 +63,13 @@ def install(router, student, session):
         if partner:
             return {"status": "approved" if partner.enabled else "disabled"}
         app = await db.get(App, user.id)
+        if app and app.status == "rejected":
+            return {
+                "status": app.status,
+                "reason": app.reason,
+                "plan": app.plan,
+                "revision": app.submitted.isoformat(),
+            }
         if app:
             return {"status": app.status, "reason": app.reason}
         return {"status": "new" if await campus(db, user.id) else "ineligible"}
@@ -76,6 +85,40 @@ def install(router, student, session):
             raise HTTPException(403, "Проверь данные вуза и статус аккаунта")
         if await db.get(GrowthPartner, user.id):
             raise HTTPException(409, "Статус изменился")
+        if data.revision:
+            previous = await db.get(
+                App, user.id, populate_existing=True, with_for_update=True
+            )
+            if (
+                not previous
+                or previous.status != "rejected"
+                or previous.submitted.isoformat() != data.revision
+            ):
+                raise HTTPException(409, "Статус изменился")
+            if previous.plan.strip() == data.plan:
+                raise HTTPException(422, "Обновите план с учётом замечаний")
+            changed = await db.scalar(
+                update(App)
+                .where(
+                    App.user_id == user.id,
+                    App.status == "rejected",
+                    App.decided == previous.decided,
+                )
+                .values(
+                    plan=data.plan,
+                    campus=school,
+                    status="pending",
+                    submitted=datetime.now(timezone.utc),
+                    reason=None,
+                    reviewer=None,
+                    decided=None,
+                )
+                .returning(App.user_id)
+            )
+            if changed is None:
+                raise HTTPException(409, "Статус изменился")
+            await db.commit()
+            return {"status": "pending"}
         created = await db.scalar(
             insert(db)(App)
             .values(user_id=user.id, campus=school, plan=data.plan)

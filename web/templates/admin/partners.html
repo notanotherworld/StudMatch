@@ -9,6 +9,7 @@
 <p style="white-space:pre-wrap">{{ a.plan }}</p>
 {% if a.status=='pending' %}
 <form action="/admin/partners/{{ a.user_id }}" method="post">
+<input type="hidden" name="revision" value="{{ a.submitted.isoformat() }}">
 <input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}">
 <label>Причина отказа (видна студенту)<textarea name="reason" maxlength="300" style="width:100%"></textarea></label>
 <button class="btn btn-primary" name="decision" value="approved">Одобрить</button>

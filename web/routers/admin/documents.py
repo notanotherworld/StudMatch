@@ -323,6 +323,8 @@ async def moderate_student_document(proof_id: str, decision: str = Form(...),
         if proof.university_id != user.university_id:
             raise HTTPException(409, 'Вуз изменился. Отклоните заявку для повторной подачи.')
         user.email_verified = True
+        from services.growth import recheck
+        await recheck(db,user.id)
     db.add(AdminAuditLog(admin_id=admin.id, admin_login=admin.login, action='student_proof_' + decision,
                          target_type='user', target_id=str(user.id)))
     await db.delete(proof)

@@ -412,6 +412,8 @@ async def verify_email_token(db: AsyncSession, user_id: int, token: str) -> bool
 
     email_token.used = True
     await db.execute(update(User).where(User.id == user_id).values(email_verified=True))
+    from services.growth import recheck
+    await recheck(db,user_id)
     await db.commit()
     return True
 
@@ -435,12 +437,13 @@ async def get_or_create_profile(db: AsyncSession, user_id: int) -> Profile:
     return profile
 
 
-async def update_profile(db: AsyncSession, user_id: int, *, expected=None, **kwargs) -> Profile:
+async def update_profile(db: AsyncSession, user_id: int, *, expected=None, on_reward=None, **kwargs) -> Profile:
     from services.profile_editor import locked_profile, refresh_readiness, valid_age
 
     if "age" in kwargs and not valid_age(kwargs["age"]):
         raise ValueError("Возраст должен быть от 18 до 60 лет")
     profile = await locked_profile(db, user_id)
+    was_complete = profile.is_complete
     if expected is not None:
         from services.profile_editor import ProfileConflict, matches_original
         kwargs = {key: value for key, value in kwargs.items()
@@ -452,7 +455,13 @@ async def update_profile(db: AsyncSession, user_id: int, *, expected=None, **kwa
             setattr(profile, key, value)
 
     refresh_readiness(profile, kwargs)
+    rewarded = None
+    if profile.is_complete and not was_complete:
+        from services.invites import complete_signup
+        rewarded = await complete_signup(db, user_id)
     await db.commit()
+    if rewarded and on_reward:
+        await on_reward(rewarded)
     await db.refresh(profile)
     return profile
 

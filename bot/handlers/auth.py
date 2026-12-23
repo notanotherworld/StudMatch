@@ -255,6 +255,8 @@ async def process_code(message: Message, state: FSMContext, user: User, db: Asyn
 
     was_already_verified = bool(locked_user.email_verified)
     locked_user.email_verified = True
+    from services.growth import recheck
+    await recheck(db, locked_user.id)
     if pending_email:
         locked_user.email = pending_email
     if pending_uni_id:

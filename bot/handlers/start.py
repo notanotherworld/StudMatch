@@ -8,14 +8,14 @@ from aiogram import Router, F
 from aiogram.filters import CommandStart, CommandObject, Command
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
-from sqlalchemy import update
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from typing import Optional
 from bot.states.fsm import ConsentState, ProfileState
 from bot.services import signup
 from bot.keyboards.swipe import consent_keyboard, main_menu_keyboard, hr_invite_linked_keyboard, feature_keyboard
-from database.crud import set_user_consent, get_user, add_superlikes
+from database.crud import set_user_consent, get_user
 from database.models import User
 from web.utils.legal import get_legal_urls
 
@@ -209,34 +209,8 @@ async def consent_accepted(callback: CallbackQuery, state: FSMContext, user: Use
     await set_user_consent(db, user.id, auto_commit=False)
     user.consent_given = True
 
-    # Атомарный захват флага referral_rewarded для исключения дублирования суперлайков при гонке
-    if user.referrer_id and not user.referral_rewarded:
-        claim_res = await db.execute(
-            update(User)
-            .where(User.id == user.id, User.referral_rewarded == False)
-            .values(referral_rewarded=True)
-            .returning(User.referrer_id)
-        )
-        claimed_referrer_id = claim_res.scalar_one_or_none()
-        if claimed_referrer_id:
-            await add_superlikes(db, claimed_referrer_id, 3, auto_commit=False)
-            user.referral_rewarded = True
-            from bot.services.economy_service import reward_referral
-            await reward_referral(db, claimed_referrer_id, user.id, auto_commit=False)
-    else:
-        claimed_referrer_id = None
     await db.commit()
     await academy.visit(db, user, 'launch')
-    if claimed_referrer_id:
-        try:
-            await callback.bot.send_message(
-                claimed_referrer_id,
-                "🎉 <b>Твой друг зарегистрировался в StudMatch!</b>\n\n"
-                "Тебе начислено: <b>+50 🎓 Зачётов</b> и <b>+3 ⭐️ Суперлайка</b> за приглашение!",
-                parse_mode="HTML",
-            )
-        except Exception:
-            pass
 
     await state.clear()
     try:
@@ -307,6 +281,8 @@ async def _resume_signup(message, state, user, db):
 async def _after_consent(message: Message, state: FSMContext, user: User, db: AsyncSession, sender=None):
     """Логика после согласия: мгновенный переход к созданию анкеты или главное меню."""
     is_hr = await _is_user_hr(db, user.id)
+    if 'profile' not in vars(user) and isinstance(user, User):
+        await db.refresh(user, attribute_names=['profile'])
     if not user.profile or not user.profile.is_complete:
         if is_hr:
             await message.answer(

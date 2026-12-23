@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from scripts.http_fixtures import cookie_headers
 from sqlalchemy import select
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -230,7 +231,7 @@ async def test_search_filters_before_shortlist(v2_env):
     ):
         response = await v2_env.client.get(
             f"/api/hr/vacancies/{vacancy.id}/feed",
-            cookies=_employer_cookie(v2_env.employer_id),
+            headers=cookie_headers(_employer_cookie(v2_env.employer_id)),
             params={**query, "limit": 1},
         )
         assert response.status_code == 200
@@ -305,7 +306,7 @@ async def test_conversion_uses_first_like_cohort_and_full_time_to_match(v2_env):
         assert admin_week["matches_count"] == 2 and admin_week["match_rate_pct"] == 0.0
     export = await v2_env.client.get(
         "/employer/analytics/export/csv?days=30",
-        cookies=_employer_cookie(v2_env.employer_id),
+        headers=cookie_headers(_employer_cookie(v2_env.employer_id)),
     )
     rows = list(
         csv.reader(io.StringIO(export.content.decode("utf-8-sig")), delimiter=";")
@@ -314,7 +315,7 @@ async def test_conversion_uses_first_like_cohort_and_full_time_to_match(v2_env):
     assert [row[-2:] for row in rows[1:]] == [["2", "2"], ["1", "0"]]
     page = await v2_env.client.get(
         "/employer/analytics?days=7&vacancy_id=" + str(vac.id),
-        cookies=_employer_cookie(v2_env.employer_id),
+        headers=cookie_headers(_employer_cookie(v2_env.employer_id)),
     )
     assert page.status_code == 200 and "Нет новых пар" in page.text
     assert "191.0 ч" in page.text

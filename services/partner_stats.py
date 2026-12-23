@@ -65,6 +65,7 @@ async def report(db, days):
         else R.joined
     )
     day = func.date(stamp)
+    current = eligible() & User.consent_given & (User.referrer_id == R.partner_id)
     active = (
         (R.activated_at <= now)
         & User.email_verified
@@ -78,20 +79,18 @@ async def report(db, days):
             University.id,
             University.name,
             day,
-            func.count(),
-            func.count().filter(active),
+            func.count().filter(current),
+            func.count().filter(current & active),
             func.count(cash.c.uid),
             *(func.sum(cash.c[k]) for k in FIELDS[3:]),
         )
         .select_from(R)
         .join(User, User.id == R.buyer_id)
-        .outerjoin(University, University.id == User.university_id)
+        .outerjoin(University, current & (University.id == User.university_id))
         .outerjoin(cash, (cash.c.pid == R.partner_id) & (cash.c.uid == R.buyer_id))
         .where(
             R.joined.between(start, now),
-            User.referrer_id == R.partner_id,
-            eligible(),
-            User.consent_given,
+            current | cash.c.uid.is_not(None),
         )
         .group_by(R.partner_id, University.id, University.name, day)
     )

@@ -30,6 +30,7 @@ if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
 import pytest
+from scripts.http_fixtures import cookie_headers
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import event, select
@@ -318,7 +319,7 @@ async def test_student_pdf_resume_lifecycle_and_privacy(v2_env):
     assert dl_self.content == pdf_bytes
     assert dl_self.headers["content-type"].startswith("application/pdf")
 
-    dl_hr = await c.get(f"/api/vacancies/resume/{v2_env.student_a_id}", cookies=emp_cookies)
+    dl_hr = await c.get(f"/api/vacancies/resume/{v2_env.student_a_id}", headers=cookie_headers(emp_cookies))
     assert dl_hr.status_code == 200
     assert dl_hr.content == pdf_bytes
 
@@ -334,7 +335,7 @@ async def test_student_pdf_resume_lifecycle_and_privacy(v2_env):
         priv.allow_employer_access = False
         await db.commit()
 
-    dl_hr_blocked = await c.get(f"/api/vacancies/resume/{v2_env.student_a_id}", cookies=emp_cookies)
+    dl_hr_blocked = await c.get(f"/api/vacancies/resume/{v2_env.student_a_id}", headers=cookie_headers(emp_cookies))
     assert dl_hr_blocked.status_code == 403
 
     # Re-enable access and verify HR candidate feed includes resume metadata
@@ -365,7 +366,7 @@ async def test_student_pdf_resume_lifecycle_and_privacy(v2_env):
     )
     assert feed_resp.status_code == 403  # random student cannot access HR feed
 
-    hr_feed_resp = await c.get(f"/api/hr/vacancies/{vac_id}/feed", cookies=emp_cookies)
+    hr_feed_resp = await c.get(f"/api/hr/vacancies/{vac_id}/feed", headers=cookie_headers(emp_cookies))
     assert hr_feed_resp.status_code == 200
     cand_a = next((i for i in hr_feed_resp.json()["items"] if i["user_id"] == v2_env.student_a_id), None)
     assert cand_a is not None
@@ -446,7 +447,7 @@ async def test_employer_self_registration_and_superadmin_moderation(v2_env):
     assert web_reg.status_code == 200
 
     # Admin list page renders both
-    adm_list = await c.get("/admin/employers", cookies=admin_cookies)
+    adm_list = await c.get("/admin/employers", headers=cookie_headers(admin_cookies))
     assert adm_list.status_code == 200
     assert "Vector Robotics" in adm_list.text
     assert "Reject Co" in adm_list.text
@@ -455,7 +456,7 @@ async def test_employer_self_registration_and_superadmin_moderation(v2_env):
     v2_env.mock_push.reset_mock()
     app_res = await c.post(
         f"/admin/employers/registrations/{reg_id}/approve",
-        cookies=admin_cookies,
+        headers=cookie_headers(admin_cookies),
         data={"csrf_token": csrf, "moderation_note": "Проверено"},
         follow_redirects=False,
     )
@@ -507,7 +508,7 @@ async def test_employer_self_registration_and_superadmin_moderation(v2_env):
 
     rej_res = await c.post(
         f"/admin/employers/registrations/{rej_id}/reject",
-        cookies=admin_cookies,
+        headers=cookie_headers(admin_cookies),
         data={"csrf_token": csrf, "moderation_note": "Недостаточно данных"},
         follow_redirects=False,
     )
@@ -619,8 +620,7 @@ async def test_silent_kanban_and_funnel_analytics(v2_env):
     # 2) Silent by default via Web /employer/profiles/{id}/status
     web_silent = await c.post(
         f"/employer/profiles/{access_id}/status",
-        cookies=emp_cookies,
-        headers={"X-CSRF-Token": emp_csrf},
+        headers=cookie_headers(emp_cookies, {"X-CSRF-Token": emp_csrf}),
         json={"status": "interview"},
     )
     assert web_silent.status_code == 200
@@ -659,15 +659,15 @@ async def test_silent_kanban_and_funnel_analytics(v2_env):
     assert (summary["stages"]["offer"] + summary["stages"]["hired"]) == 1
     assert summary["median_match_hours"] == 6.0
 
-    ana_page = await c.get("/employer/analytics?days=30", cookies=emp_cookies)
+    ana_page = await c.get("/employer/analytics?days=30", headers=cookie_headers(emp_cookies))
     assert ana_page.status_code == 200
     assert "Воронка" in ana_page.text
 
-    csv_resp = await c.get("/employer/analytics/export/csv?days=30", cookies=emp_cookies)
+    csv_resp = await c.get("/employer/analytics/export/csv?days=30", headers=cookie_headers(emp_cookies))
     assert csv_resp.status_code == 200
     assert "'=SUM(1+1)" in csv_resp.text  # Formula injection sanitized
 
-    adm_vac = await c.get("/admin/vacancies?days=30", cookies=admin_cookies)
+    adm_vac = await c.get("/admin/vacancies?days=30", headers=cookie_headers(admin_cookies))
     assert adm_vac.status_code == 200
     assert "Платформенная воронка HR" in adm_vac.text
 
@@ -838,16 +838,16 @@ async def test_hr_b2b_billing_checkout_webhook_boost_and_refund(v2_env, monkeypa
         assert emp.bonus_likes_today == 0
 
     # 4) Web & Admin billing pages render cleanly
-    assert (await c.get("/employer/billing", cookies=emp_cookies)).status_code == 200
-    assert (await c.get("/employer/dashboard", cookies=emp_cookies)).status_code == 200
-    assert (await c.get("/employer/profiles?view=kanban", cookies=emp_cookies)).status_code == 200
-    assert (await c.get("/employer/swipe", cookies=emp_cookies)).status_code == 200
-    assert (await c.get("/admin/tariffs", cookies=admin_cookies)).status_code == 200
-    assert (await c.get("/admin/payments", cookies=admin_cookies)).status_code == 200
+    assert (await c.get("/employer/billing", headers=cookie_headers(emp_cookies))).status_code == 200
+    assert (await c.get("/employer/dashboard", headers=cookie_headers(emp_cookies))).status_code == 200
+    assert (await c.get("/employer/profiles?view=kanban", headers=cookie_headers(emp_cookies))).status_code == 200
+    assert (await c.get("/employer/swipe", headers=cookie_headers(emp_cookies))).status_code == 200
+    assert (await c.get("/admin/tariffs", headers=cookie_headers(admin_cookies))).status_code == 200
+    assert (await c.get("/admin/payments", headers=cookie_headers(admin_cookies))).status_code == 200
 
     save_ht = await c.post(
         "/admin/tariffs/hr/save",
-        cookies=admin_cookies,
+        headers=cookie_headers(admin_cookies),
         data={
             "csrf_token": adm_csrf,
             "code": "hr_pro_30d",
@@ -862,7 +862,7 @@ async def test_hr_b2b_billing_checkout_webhook_boost_and_refund(v2_env, monkeypa
         follow_redirects=False,
     )
     assert save_ht.status_code == 302
-    assert (await c.get("/admin/payments/hr/export/csv", cookies=admin_cookies)).status_code == 200
+    assert (await c.get("/admin/payments/hr/export/csv", headers=cookie_headers(admin_cookies))).status_code == 200
 
 
 # ─────────────────────────────────────────────────────────────
