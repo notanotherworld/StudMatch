@@ -16154,6 +16154,13 @@
       root.dataset.reading = preferences.size;
       root.dataset.theme = mode;
       document.documentElement.style.colorScheme = mode;
+      // The Telegram chrome is outside the DOM and can follow a different palette.
+      const chrome = preferences.theme === 'amoled' ? '#000000' : mode === 'dark' ? '#101018' : '#f8f9fe';
+      for (const [method, version] of [['setHeaderColor','6.9'],['setBackgroundColor','6.1'],['setBottomBarColor','7.10']]) {
+        try {
+          if (tg?.[method] && tg.isVersionAtLeast?.(version) !== false) tg[method](chrome);
+        } catch { /* Older WebViews may expose unsupported methods. */ }
+      }
       document.documentElement.classList.toggle('app-no-motion', !preferences.motion || reducedMotion.matches);
     }
 

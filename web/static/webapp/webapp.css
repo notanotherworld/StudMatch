@@ -17845,3 +17845,33 @@ html[data-theme=dark] #hallOfFameModal .league{--paper:#28233b;--canvas:#161327;
  #hallOfFameBody .confetti:nth-child(odd){background:#b97bff}
 }
 @media(max-width:360px){#hallOfFameModal .league .place{gap:5px;padding:8px 6px}#hallOfFameModal .trend svg{width:27px}#hallOfFameBody b{font-size:12px}}
+/* Dark surfaces shared by dynamically inserted and static controls. */
+html[data-theme=dark] #projectApplication [role=alert] {color:var(--text-danger)}
+html[data-theme=dark] #btnLegalCookieSettings {color:var(--text-accent)!important}
+html[data-theme=dark] #projectApplication {background:var(--bg-card);color:var(--text-main)}
+html[data-theme=dark] #projectApplication :is(textarea,select) {
+  background:var(--surface-field);color:var(--text-main);border-color:var(--field-edge);
+}
+html[data-theme=dark] #projectApplication textarea::placeholder {color:var(--text-placeholder);opacity:1}
+html[data-theme=dark] [data-hr-link-tab].active {background:var(--surface-active);color:var(--text-accent)}
+html[data-theme=dark] :is(.gallery-upload-cell,.gallery-header-upload-btn,.report-option,
+  .career-category-chip,.career-modal-subtitle,.gift-anon-toggle,.gallery-back-btn,
+  #closeSendGiftBtn,#closeStreakHubBtn,#chatOlder,#likesUndoBtn,.hr-context-badge,
+  .profile-edit-tab-btn:not(.active),.admin-tab-btn:not(.active)) {
+  background:var(--surface-field);
+  color:var(--text-main);
+  border-color:var(--field-edge);
+}
+html[data-theme=dark] :is(.gallery-upload-text,.gallery-header-upload-btn) {color:#ffadc4}
+html[data-theme=dark] :is(.gallery-upload-icon-circle,.story-add-badge) {background:#ae2558;color:white;border-color:var(--bg-card)}
+html[data-theme=dark] :is(.career-category-chip.active,.admin-tab-btn.active,.report-option:has(input:checked)) {
+  background:var(--surface-active);color:var(--text-accent);border-color:var(--focus-ring);
+}
+html[data-theme=dark] #likesFilterSuperCount {background:#503415!important;color:#ffe1a3!important}
+html[data-theme=dark] :is(.send-gift-header,#sendGiftFooter,.streak-hub-header,#academyCard,
+  #academyNews,#academyNewsRead,#academyNewsLink,#headerStreakBtn,#profileHeaderAvatarCol) {border-color:var(--border-glass)!important}
+html[data-theme=dark] :is(.stories-sticky-separator,.spend-calc-divider,.sheet-drag-handle) {background:var(--field-edge)}
+html[data-theme=dark] #signupForm .su-progress i:not(:first-child) {background:var(--surface-field)}
+html[data-theme=dark] #signupForm.final .su-progress i {background:var(--focus-ring)}
+html[data-theme=dark] :is(.gift-anon-toggle,.report-option,.career-modal-subtitle) :is(span,label,small) {color:var(--text-main)}
+html[data-theme=dark] :is(.gallery-upload-cell,.gallery-header-upload-btn):active {background:var(--surface-active)}
