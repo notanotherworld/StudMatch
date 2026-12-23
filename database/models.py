@@ -2,7 +2,7 @@
 Все модели SQLAlchemy для СтудМэч.
 """
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from sqlalchemy import event, inspect
 from typing import Optional, List
 
@@ -345,6 +345,44 @@ class User(Base):
 # ─────────────────────────────────────────────────────────────
 # Профиль студента
 # ─────────────────────────────────────────────────────────────
+class LeagueEvent(Base):
+    __tablename__ = 'league_events'
+    __table_args__ = (Index('ix_league_events_user_after', 'user_id', 'after'),)
+
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, 'sqlite'), primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('users.id', ondelete='CASCADE'))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, server_default=func.now())
+    before: Mapped[float] = mapped_column(Float)
+    after: Mapped[float] = mapped_column(Float)
+
+
+class LeaguePrize(Base):
+    """Immutable Moscow period ledger independent of account deletion."""
+    __tablename__ = 'league_prizes'
+    __table_args__ = (
+        CheckConstraint("kind IN ('week', 'month')"),
+        UniqueConstraint('kind', 'start', 'rank', name='uq_league_prize_rank'),
+    )
+
+    kind: Mapped[str] = mapped_column(String(5), primary_key=True)
+    start: Mapped[date] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    rank: Mapped[int] = mapped_column(Integer)
+    gain: Mapped[float] = mapped_column(Float)
+    days: Mapped[int] = mapped_column(Integer, default=0, server_default='0')
+    credits: Mapped[int] = mapped_column(Integer, default=0, server_default='0')
+    superlikes: Mapped[int] = mapped_column(Integer, default=0, server_default='0')
+
+
+class LeagueClose(Base):
+    __tablename__ = 'league_closes'
+    __table_args__ = (CheckConstraint("kind IN ('week', 'month')"),)
+
+    kind: Mapped[str] = mapped_column(String(5), primary_key=True)
+    start: Mapped[date] = mapped_column(primary_key=True)
+    participants: Mapped[int] = mapped_column(Integer)
+
+
 class Profile(Base):
     __tablename__ = "profiles"
     __table_args__ = (

@@ -64,11 +64,31 @@ def main():
             from database.session import engine
             guard(settings.DATABASE_URL, url)
             guard(engine.url.render_as_string(hide_password=False), url)
+            command.upgrade(Config('alembic.ini'), '070_shadow_payout')
+            asyncio.run(seed_score(engine))
             command.upgrade(Config('alembic.ini'), 'head')
             asyncio.run(checks(engine, data))
         finally:
             if (data / 'postmaster.pid').exists():
                 subprocess.run([*ctl, '-m', 'fast', 'stop'], check=True)
+
+
+async def seed_score(engine):
+    from database.models import User, Profile
+    async with engine.begin() as conn:
+        from sqlalchemy import inspect
+        for table, values in ((User.__table__, dict(id=81001)),
+                              (Profile.__table__, dict(user_id=81001, rating_score=42.5))):
+            columns = await conn.run_sync(lambda c: inspect(c).get_columns(table.name))
+            names = {col['name'] for col in columns}
+            # Use only fields present before startup's compatibility DDL.
+            from sqlalchemy import MetaData
+            old = table.to_metadata(MetaData())
+            for col in list(old.columns):
+                if col.name not in names:
+                    old._columns.remove(col)
+            await conn.execute(old.insert().values(**values))
+    await engine.dispose()
 
 
 async def checks(engine, data):
@@ -83,12 +103,22 @@ async def checks(engine, data):
         from sqlalchemy import select
         from unittest.mock import patch
 
+        async with engine.begin() as conn:
+            assert await conn.scalar(text("select to_regclass('league_events')"))
+            assert (await conn.execute(text('select before, after from league_events'))).all() == [(42.5, 42.5)]
+            await conn.execute(text('update profiles set rating_score=50 where user_id=81001'))
+            assert await conn.scalar(text('select sum(after-before) from league_events')) == 7.5
+            # Reproduce a 070 installation upgraded by startup alone.
+            await conn.execute(text('drop table league_events, league_prizes, league_closes'))
+            await conn.execute(text('drop trigger league_rating on profiles'))
+            await conn.execute(text("update alembic_version set version_num='070_shadow_payout'"))
+
         for startup in range(2):
             with patch.object(migrations.logger, 'warning') as warnings:
                 await ensure_database_schema(engine)
                 warnings.assert_not_called()
             async with session() as db:
-                assert (await db.execute(text('select version_num from alembic_version'))).scalar_one() == '070_shadow_payout'
+                assert (await db.execute(text('select version_num from alembic_version'))).scalar_one() == '071_leagues'
                 if startup == 0:
                     from database.models import Profile
                     db.add_all([User(id=101, superlike_balance=3), User(id=102), User(id=103)])
@@ -97,6 +127,42 @@ async def checks(engine, data):
                     await db.commit()
                 assert (await db.get(User, 101)).superlike_balance == 3
         print('PASS startup twice, retained row')
+
+        from datetime import date
+        from database.models import LeagueEvent, LeaguePrize, LeagueClose
+        from sqlalchemy import func
+        from sqlalchemy.exc import IntegrityError
+        async with session() as db:
+            for score in (50, 80.25, 30):
+                await db.execute(text('update profiles set rating_score=:score where user_id=81001'), {'score': score})
+            await db.commit()
+            await db.execute(text('update profiles set rating_score=999 where user_id=81001'))
+            await db.rollback()
+            history = select(LeagueEvent).filter_by(user_id=81001).order_by(LeagueEvent.id)
+            rows = (await db.scalars(history)).all()
+            assert [(e.before, e.after) for e in rows] == [(50, 50), (50, 80.25), (80.25, 30)]
+            assert all(e.at.utcoffset().total_seconds() == 0 for e in rows)
+            assert await db.scalar(select(func.max(LeagueEvent.after)).filter_by(user_id=81001)) == 80.25
+            assert (await db.scalars(select(LeagueEvent).filter_by(user_id=102))).one().after == 0
+            period = dict(kind='week', start=date(2026, 12, 21))
+            db.add(LeagueClose(**period, participants=2))
+            db.add(LeaguePrize(**period, user_id=81001, rank=1, gain=30.25))
+            await db.commit()
+            db.add(LeaguePrize(**period, user_id=102, rank=1, gain=20))
+            try:
+                await db.commit()
+            except IntegrityError:
+                await db.rollback()
+            else:
+                raise AssertionError('duplicate rank')
+            await db.execute(text('delete from profiles where user_id=81001'))
+            await db.execute(text('delete from users where id=81001'))
+            await db.commit()
+            assert not (await db.scalars(history)).all()
+            prize = (await db.scalars(select(LeaguePrize))).one()
+            assert (prize.days, prize.credits, prize.superlikes) == (0, 0, 0)
+            assert (await db.scalars(select(LeagueClose))).one().participants == 2
+        print('PASS league migration, baseline, trigger, peak and prize ledger')
 
         async def race(operation):
             barrier = asyncio.Barrier(2)
@@ -108,6 +174,29 @@ async def checks(engine, data):
                     return await operation(db)
 
             return await asyncio.wait_for(asyncio.gather(worker(), worker()), 20)
+
+        from services.league_pay import settle
+        from services.league import overview
+        from datetime import datetime as Clock, timezone as TZ
+        from database.models import Profile as LeagueProfile, EconomyTransaction as Tx
+        boundary = Clock(2025,2,1,tzinfo=TZ.utc)
+        async with session() as db:
+            db.add_all(User(id=i,consent_given=True) for i in range(90001,90051))
+            await db.flush()
+            db.add_all(LeagueProfile(user_id=i,name='Fixture',is_visible=True,is_complete=True,rating_score=10) for i in range(90001,90051))
+            await db.flush()
+            await db.execute(text('update profiles set rating_score=90100-user_id where user_id between 90001 and 90050'))
+            await db.execute(text("update league_events set at='2025-01-28 01:00+00' where user_id between 90001 and 90050"))
+            await db.commit()
+        async def close_month(db):
+            await settle(db,boundary)
+            await db.commit()
+        await race(close_month)
+        async with session() as db:
+            assert (await db.get(LeagueClose, ('month', date(2025,1,1)))).participants==50
+            assert await db.scalar(select(func.count()).select_from(Tx).where(Tx.tx_type=='league'))==50
+            assert (await overview(db,90001,boundary))['prizes'][0]['credits']==500
+        print('PASS concurrent season settlement, 50 real ledger effects once')
 
         from web.routers.admin.partners import review
         from database.models import PartnerApplication, University, Admin, AdminRole

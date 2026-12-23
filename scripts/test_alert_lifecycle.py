@@ -13,4 +13,4 @@ async def test_paused_alert(deck):
 
 def test_head():
     from database.migrations import ALEMBIC_SYNC_STATEMENT
-    assert '070_shadow_payout' in ALEMBIC_SYNC_STATEMENT
+    assert '071_leagues' in ALEMBIC_SYNC_STATEMENT

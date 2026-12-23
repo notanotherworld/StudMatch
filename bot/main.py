@@ -201,6 +201,8 @@ async def main() -> None:
     _spawn(broadcast_scheduler_loop(primary_bot))
     _spawn(streak_reminders_loop(primary_bot))
     _spawn(project_alert_loop())
+    from services.league_pay import league_loop
+    _spawn(league_loop())
 
     # Запускаем фоновый мониторинг здоровья системы (раз в час)
     from bot.services.health_checker import hourly_health_monitor

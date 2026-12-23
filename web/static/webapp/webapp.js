@@ -737,10 +737,11 @@
       streakState.streak_days = 0;
       streakState.status = null;
     }
-    if (typeof hallOfFameData !== "undefined" && hallOfFameData) {
-      hallOfFameData.all = null;
-      hallOfFameData.university = null;
-    }
+    hallHistory.clear();
+    document.getElementById('hallOfFameBody')?.replaceChildren();
+    document.getElementById('leagueMe')?.replaceChildren();
+    ++hallRequest;
+    document.getElementById('hallOfFameModal')?.classList.remove('active');
     if (typeof giftsState !== "undefined" && giftsState) {
       giftsState.targetRecipient = null;
       giftsState.selectedGiftCode = null;
@@ -13021,7 +13022,7 @@
 
   // ─── Hall of Fame (Зал Славы) Logic ─────────────────────────
   let hallOfFameScope = "all"; // 'all' | 'university'
-  let hallOfFameData = null;
+
 
   function openHallOfFame() {
     guide?.hint('rating');
@@ -13034,6 +13035,7 @@
   }
 
   function closeHallOfFame() {
+    ++hallRequest;
     triggerHaptic("light");
     const modal = document.getElementById("hallOfFameModal");
     if (modal) {
@@ -13041,229 +13043,206 @@
     }
   }
 
-  async function loadHallOfFame(scope = "all") {
-    hallOfFameScope = scope;
-    
-    // Update tabs UI
-    const tabAll = document.getElementById("hallTabAll");
-    const tabUniv = document.getElementById("hallTabUniv");
-    if (tabAll && tabUniv) {
-      if (scope === "all") {
-        tabAll.classList.add("active");
-        tabUniv.classList.remove("active");
-      } else {
-        tabUniv.classList.add("active");
-        tabAll.classList.remove("active");
-      }
-    }
+  // Only rank and score samples from this Mini App session. Never cache profiles.
+  const hallHistory = new Map();
+  let hallRequest = 0;
+  const hallEl = id => document.getElementById(id);
+  const hallMotion = () => !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const hallTier = rank => !rank ? 'Вне зачёта' : rank <= 3 ? 'Пьедестал' :
+    rank <= 10 ? 'Топ-10' : rank <= 50 ? 'Топ-50' : 'Общий зачёт';
 
-    const podium = document.getElementById("hallPodiumContainer");
-    const list = document.getElementById("hallListContainer");
-    const listSection = document.getElementById("hallListSection");
-    const emptyState = document.getElementById("hallEmptyState");
+  function hallTrend(samples) {
+    if (samples.length < 2) return '';
+    const ranks = samples.map(s => s.rank);
+    const delta = ranks.at(-2) - ranks.at(-1);
+    const best = Math.min(...ranks);
+    if (ranks.every(r => r === best)) return '<span class="trend" aria-label="Без изменений">—</span>';
+    const span = Math.max(1, Math.max(...ranks) - best);
+    const points = ranks.map((r,i) => `${2 + i*46/(ranks.length-1)},${2 + (r-best)*16/span}`).join(' ');
+    return `<span class="trend ${delta < 0 ? 'lost' : ''}" title="Места: ${ranks.join(' → ')}">
+      <svg viewBox="0 0 50 20" role="img" aria-label="Места: ${ranks.join(', ')}"><polyline points="${points}" stroke="currentColor" fill="none" stroke-width="2"/></svg>
+      ${delta ? (delta > 0 ? '↑' : '↓') + Math.abs(delta) : '—'}</span>`;
+  }
 
-    if (podium) podium.innerHTML = '<div style="grid-column: 1 / -1; text-align: center; padding: 24px; color: var(--text-muted); font-size: 13px;">Загрузка рейтинга...</div>';
-    if (list) list.innerHTML = '';
-    if (listSection) listSection.style.display = "flex";
-    if (emptyState) emptyState.style.display = "none";
+  function hallAvatar(u) {
+    const frame = {frame_gold:'frame-gold',frame_neon:'frame-neon',frame_headman:'frame-headman'}[u.equipped_frame] || '';
+    return `<img class="portrait ${frame}" alt="" src="${escapeHtml(u.avatar_url || '/static/webapp/assets/default_avatar.jpg')}">`;
+  }
 
+  async function hallAwards() {
+    const request = ++hallRequest;
+    triggerHaptic('light');
+    hallTabs('awards');
+    hallEl('hallStickyBar').hidden = true;
+    hallEl('hallOfFameBody').innerHTML = `<section id="hallAwards">
+      <div class="cup"><img src="/static/webapp/assets/mascot_hero_3d.jpg" alt="Маскот StudMatch"><img src="/static/webapp/icons/rating.svg" alt="Кубок"></div>
+      <h3>Лига StudMatch</h3>
+      <div id="seasonMenu"></div><div id="seasonTable" aria-live="polite">Загрузка…</div>
+      <details><summary>Как получить награды?</summary>
+      <p>Зачёт по положительному приросту за календарную неделю с понедельника и месяц (МСК). При равенстве выше тот, кто раньше достиг результата. Первые три места получают медали.</p>
+      <p>От 50 участников с приростом за месяц топ-50 также получает дни Premium / зачёты / суперлайки:</p>
+      ${['1 · 30 / 500 / 10','2 · 21 / 350 / 7','3 · 14 / 250 / 5','4–10 · 7 / 150 / 3','11–25 · 0 / 75 / 2','26–50 · 0 / 30 / 1'].map((line,i)=>`<div class="place metal${i+1}"><span class="${i<3?'medal':''}">${line.split(' · ')[0]}</span>${line.split(' · ')[1]}</div>`).join('')}
+      <p>Постоянная лига определяется рекордом с начала учёта: Новичок · 0, Бронзовая · 100, Серебряная · 300, Золотая · 700, Бриллиантовая · 1500, Мастер · 3000, Легенда StudMatch · 6000.</p></details>
+      <button id="hallReturn">Вернуться к рейтингу</button></section>`;
+    hallEl('hallReturn').onclick = () => loadHallOfFame(hallOfFameScope);
     try {
-      const data = await apiFetch(`/api/webapp/hall_of_fame?scope=${scope}`);
-      if (!data || data.status !== "ok") {
-        if (podium) podium.innerHTML = '<div style="grid-column: 1 / -1; text-align: center; padding: 20px; color: var(--text-muted);">Не удалось загрузить Зал Славы</div>';
-        return;
+      const data = await apiFetch('/api/webapp/league');
+      if (request!==hallRequest) return;
+      if (data?._httpOk===false || data?.status!=='ok') throw Error('Season unavailable');
+      const menu=hallEl('seasonMenu');
+      const tabs={week:'Неделя',month:'Месяц',schools:'Вузы',winners:'Победители',prizes:'Мои награды'};
+      menu.innerHTML=Object.entries(tabs).map(([k,label])=>`<button data-season="${k}">${label}</button>`).join('');
+      function draw(k) {
+        for (const btn of menu.children) btn.setAttribute('aria-pressed',String(btn.dataset.season===k));
+        const period=data[k];
+        const items=period.items || period;
+        const title=period.items?`С ${period.start} до ${period.end} · МСК`:
+          k==='schools'?'Средний балл · от 5 видимых участников':tabs[k];
+        hallEl('seasonTable').innerHTML=`<p>${escapeHtml(title)}</p>` + (items.length?items.map(r=>{
+          const meta = r.kind?`${r.kind==='week'?'Неделя':'Месяц'} с ${r.start}`:k==='schools'?`Участников: ${r.count}`:'';
+          const prize = k==='prizes' && r.credits?`<small>Premium: ${r.days} д. · ${r.credits} зач. · ${r.superlikes} суперл.</small>`:'';
+          return `<div class="place metal${Number(r.rank)} ${r.me?'mine':''}"><span class="${r.rank<=3?'medal':''}">${Number(r.rank)}</span><span class="who">${escapeHtml(r.name)}${r.me?' · Вы':''}<small>${escapeHtml(meta)}</small>${prize}</span><b>${k==='schools'?Number(r.score):'+'+Number(r.gain)}</b></div>`;
+        }).join(''):'<p>Пока нет результатов. Посмотрите другие разделы или правила начисления.</p>');
       }
-
-      hallOfFameData = data;
-
-      // Update university tab label if available
-      const univLabel = document.getElementById("hallTabUnivLabel");
-      if (univLabel && data.university_name) {
-        univLabel.replaceChildren(uiIcon("university"), ` ${data.university_name}`);
-      }
-
-      // Update sticky user position
-      const myRankDisplay = document.getElementById("hallMyRankDisplay");
-      const myScoreDisplay = document.getElementById("hallMyScoreDisplay");
-      if (myRankDisplay) {
-        myRankDisplay.textContent = data.my_rank ? `#${data.my_rank}` : "Вне топа";
-      }
-      if (myScoreDisplay) {
-        setSymbolLabel(myScoreDisplay, `⭐ ${data.my_score || 0} б.`);
-      }
-
-      renderHallOfFame(data);
-    } catch (err) {
-      console.error("[StudMatch] loadHallOfFame error:", err);
-      if (podium) podium.innerHTML = '<div style="grid-column: 1 / -1; text-align: center; padding: 20px; color: var(--text-muted);">Ошибка подключения к серверу</div>';
+      for (const btn of menu.children) btn.onclick=()=>draw(btn.dataset.season);
+      draw('week');
+    } catch {
+      if (request!==hallRequest) return;
+      hallEl('seasonTable').innerHTML='<p>Не удалось загрузить сезоны</p><button id="seasonRetry">Повторить</button>';
+      hallEl('seasonRetry').onclick=hallAwards;
     }
   }
 
-  function renderHallOfFame(data) {
-    const podium = document.getElementById("hallPodiumContainer");
-    const list = document.getElementById("hallListContainer");
-    const listSection = document.getElementById("hallListSection");
-    const emptyState = document.getElementById("hallEmptyState");
-    const listCount = document.getElementById("hallListCount");
+  function hallTabs(scope) {
+    for (const [id,key] of [['hallTabAll','all'],['hallTabUniv','university'],['hallPrizes','awards']]) {
+      hallEl(id).setAttribute('aria-pressed',String(scope === key));
+    }
+    hallEl('hallOfFameBody').scrollTop = 0;
+    hallEl('hallOfFameBody').setAttribute('aria-busy','false');
+  }
 
-    const items = data.leaderboard || [];
-
-    if (items.length === 0) {
-      if (podium) podium.innerHTML = '';
-      if (list) list.innerHTML = '';
-      if (listSection) listSection.style.display = "none";
-      if (emptyState) {
-        emptyState.style.display = "block";
-        const desc = emptyState.querySelector(".hall-empty-desc");
-        if (desc) {
-          if (!data.has_university) {
-            desc.textContent = "Укажите ваш ВУЗ в профиле, чтобы соревноваться с однокурсниками!";
-          } else {
-            desc.textContent = `В ${data.university_name || 'вашем ВУЗе'} пока нет студентов в рейтинге. Станьте первым!`;
+  async function loadHallOfFame(scope = 'all') {
+    hallOfFameScope = scope;
+    const ticket = ++hallRequest;
+    const owner = state.currentUser?.id;
+    const body = hallEl('hallOfFameBody');
+    const bar = hallEl('hallStickyBar');
+    hallTabs(scope);
+    bar.hidden = true;
+    body.setAttribute('aria-busy','true');
+    body.innerHTML = '<p role="status">Загрузка рейтинга…</p>';
+    try {
+      const d = await apiFetch(`/api/webapp/hall_of_fame?scope=${scope}`);
+      if (ticket !== hallRequest || owner !== state.currentUser?.id) return;
+      if (d?._httpOk === false || d?.status !== 'ok' || d.scope !== scope || !Array.isArray(d.leaderboard)) throw Error('Unavailable');
+      const rows = d.leaderboard;
+      const key = JSON.stringify([owner,scope,d.university_name]);
+      const prev = hallHistory.get(key) || new Map();
+      const next = new Map();
+      const sample = (id,rank,score,prior) => {
+        const history = rank ? [...(prev.get(id)||[]).slice(-9),{rank,score}] : [];
+        next.set(id,history);
+        if (!prior || !rank) return hallTrend(history);
+        return [1,7,30].map(days=>`<span data-compare="${days}" ${days===1?'':'hidden'}>${prior[days] ? hallTrend([{rank:prior[days]},{rank}]) : '<span title="История пока не накоплена">·</span>'}</span>`).join('');
+      };
+      const scoreTag = score => `<span class="points">${Number(score)}</span>`;
+      function entry(u) {
+        const trend = sample(u.user_id,u.rank,u.rating_score,u.history);
+        const badges = (u.is_verified ? uiIcon('verified').outerHTML : '') + (u.is_premium ? uiIcon('premium').outerHTML : '');
+        const label = `<b>${escapeHtml(u.name)}${u.is_me?' · Вы':''}${badges}</b>`;
+        const meta = [u.university_name,u.faculty,u.course && `${u.course} курс`].filter(Boolean).join(' · ');
+        const attrs = `data-uid="${Number(u.user_id)}" class="metal${u.rank} ${u.is_me?'mine':''}`;
+        if (u.rank <= 3) return `<button ${attrs} podium-col">
+          <span class="face">${u.rank===1?'<img class="royal" src="/static/webapp/icons/crown.svg" alt="Победитель">':''}${hallAvatar(u)}<span class="medal">${u.rank}</span></span>
+          ${label}<small>${escapeHtml(u.university_name || u.faculty || 'Студент')}</small>
+          <span class="step">${scoreTag(u.rating_score)}${trend}</span></button>`;
+        return `<button ${attrs} place"><strong>#${u.rank}</strong>${hallAvatar(u)}<span class="who">${label}<small>${escapeHtml(meta || 'Студент')}</small></span>${trend}${scoreTag(u.rating_score)}</button>`;
+      }
+      const missing = scope === 'university' && !d.has_university;
+      const podium = [1,0,2].map(i=>rows[i]).filter(Boolean);
+      body.innerHTML = rows.length ? `
+        <div class="leagueCaption">${scope==='all'?'Все вузы':escapeHtml(d.university_name || 'Мой вуз')} · За всё время</div>
+        <div id="hallPodiumContainer">${podium.map(entry).join('')}</div>
+        <div class="leagueCaption">${d.my_history?'Изменение места · точка означает нет данных':prev.size?'Изменение места с прошлого просмотра':'Динамика появится при следующем просмотре'}</div>
+        <div id="hallListContainer">${rows.slice(3).map(entry).join('')}</div>` :
+        `<p>${missing?'Укажите вуз в профиле, чтобы увидеть свой рейтинг.':scope==='all'?'Пока нет доступных анкет.':'В вашем вузе пока нет участников.'}</p><button id="hallBack">${scope==='all'?'Вернуться в профиль':'Смотреть все вузы'}</button>`;
+      if (!rows.length) hallEl('hallBack').onclick = () => scope==='all'?closeHallOfFame():loadHallOfFame('all');
+      body.querySelectorAll('[data-uid]').forEach(el => {
+        el.onclick = () => { triggerHaptic('light'); openDetailsSheet(Number(el.dataset.uid),{source:'hall'}); };
+      });
+      const last = prev.get('self')?.at(-1);
+      const rank = d.my_rank;
+      const target = rank > 50 ? 50 : rank > 10 ? 10 : rank > 3 ? 3 : 1;
+      const goal = rows[target-1]?.rating_score;
+      const gap = Math.round((goal-d.my_score)*10)/10;
+      const hint = !rank ? 'Проверьте видимость анкеты' : rank===1 ? 'Вы на первом месте' :
+        gap > 0 ? `До результата №${target} — ${gap} б.` : `Ваш результат · ${d.my_score} б.`;
+      hallEl('leagueMe').innerHTML = `<div><b id="hallMyRankDisplay">${rank?'#'+rank:'—'}</b> · <span class="tier">${escapeHtml(d.league?.title || hallTier(rank))}</span> ${sample('self',rank,d.my_score,d.my_history)}</div>
+        ${d.league?`<small>Рекорд: ${d.league.peak} · ${d.league.next?'Следующая лига: '+d.league.next:'Высшая лига'}</small>`:''}
+        <strong id="hallMyScoreDisplay">${scoreTag(d.my_score)} б.</strong><small>${hint}</small>
+        ${goal>0 && rank?`<progress max="${goal}" value="${Math.max(0,Math.min(goal,d.my_score))}" aria-label="Прогресс до цели"></progress>`:''}`;
+      bar.hidden = missing;
+      if (d.my_history && rows.length) {
+        body.insertAdjacentHTML('afterbegin','<div class="scopes"><button data-days="1" aria-pressed="true">Сутки</button><button data-days="7">7 дней</button><button data-days="30">30 дней</button></div>');
+        const controls = body.querySelectorAll('[data-days]');
+        controls.forEach(btn=>btn.onclick=()=>{
+          controls.forEach(other=>other.setAttribute('aria-pressed',String(other===btn)));
+          hallEl('hallOfFameModal').querySelectorAll('[data-compare]').forEach(el=>el.hidden=el.dataset.compare!==btn.dataset.days);
+        });
+      }
+      let promotion = false;
+      if (owner && d.league && !missing) {
+        try {
+          const storageKey = `sm:league:${owner}`;
+          const oldLevel = Number(localStorage.getItem(storageKey));
+          promotion = oldLevel>0 && d.league.level>oldLevel;
+          localStorage.setItem(storageKey,String(d.league.level));
+        } catch { /* Storage is optional in embedded browsers. */ }
+      }
+      hallHistory.set(key,next);
+      if (hallHistory.size>4) hallHistory.delete(hallHistory.keys().next().value);
+      if (hallMotion()) {
+        for (const el of hallEl('hallOfFameModal').querySelectorAll('.points')) {
+          const uid = el.closest('[data-uid]')?.dataset.uid;
+          const from = prev.get(uid?Number(uid):'self')?.at(-1)?.score;
+          const to = Number(el.textContent);
+          if (from==null || from===to) continue;
+          const start = performance.now();
+          function tick(now) {
+            if (ticket!==hallRequest) return;
+            const f = Math.max(0,Math.min(1,(now-start)/420));
+            el.textContent = String(Math.round((from+(to-from)*f)*10)/10);
+            if (f<1) requestAnimationFrame(tick);
+          }
+          requestAnimationFrame(tick);
+        }
+        if (promotion || (last && rank && hallTier(last.rank)!==hallTier(rank))) {
+          bar.querySelector('.tier').animate([{opacity:0,transform:'translateY(7px)'},{opacity:1,transform:'none'}],450);
+          if (promotion || (rank<=3 && last?.rank>3 && (!d.my_history || d.my_history['1']))) {
+            triggerHaptic('success');
+            for (let i=0;i<24;i++) {
+              const bit = document.createElement('i');
+              bit.className='confetti';
+              bit.style.left = `${(i*37)%99}%`;
+              bit.style.animationDelay = `${i*18}ms`;
+              body.append(bit);
+              setTimeout(()=>bit.remove(),1800);
+            }
           }
         }
       }
-      return;
+    } catch (e) {
+      if (ticket!==hallRequest) return;
+      bar.hidden = true;
+      body.innerHTML='<p role="alert">Не удалось загрузить рейтинг.</p><button id="hallRetry">Повторить</button>';
+      hallEl('hallRetry').onclick=()=>loadHallOfFame(scope);
+    } finally {
+      if (ticket===hallRequest) body.setAttribute('aria-busy','false');
     }
-
-    if (emptyState) emptyState.style.display = "none";
-    if (listSection) listSection.style.display = "flex";
-
-    // Top 3 Podium
-    const top1 = items[0] || null;
-    const top2 = items[1] || null;
-    const top3 = items[2] || null;
-
-    if (podium) {
-      // Podium layout: 2nd place (left), 1st place (center), 3rd place (right)
-      let html = "";
-
-      // Rank 2
-      if (top2) {
-        html += renderPodiumCol(top2, 2, "🥈");
-      } else {
-        html += renderEmptyPodiumCol(2, "🥈");
-      }
-
-      // Rank 1
-      if (top1) {
-        html += renderPodiumCol(top1, 1, "🥇");
-      } else {
-        html += renderEmptyPodiumCol(1, "🥇");
-      }
-
-      // Rank 3
-      if (top3) {
-        html += renderPodiumCol(top3, 3, "🥉");
-      } else {
-        html += renderEmptyPodiumCol(3, "🥉");
-      }
-
-      podium.innerHTML = html;
-
-      // Add click listeners to podium items
-      podium.querySelectorAll(".podium-col[data-user-id]").forEach((el) => {
-        el.addEventListener("click", () => {
-          const uid = parseInt(el.getAttribute("data-user-id"));
-          if (uid) openDetailsSheet(uid, { source: "hall" });
-        });
-      });
-    }
-
-    // List for places 4..50
-    const restItems = items.slice(3);
-    if (listCount) {
-      listCount.textContent = `${items.length} студентов`;
-    }
-
-    if (list) {
-      if (restItems.length === 0) {
-        list.innerHTML = '<div style="text-align:center;padding:16px;color:var(--text-muted);font-size:12px;">Пока нет других участников в списке</div>';
-      } else {
-        list.innerHTML = restItems.map((u) => {
-          const verified = u.is_verified ? uiIcon("verified").outerHTML : "";
-          const prem = u.is_premium ? uiIcon("premium").outerHTML : "";
-          const frameCode = u.equipped_frame;
-          let frameClass = "";
-          if (frameCode === "frame_gold") frameClass = "frame-gold";
-          else if (frameCode === "frame_headman") frameClass = "frame-headman";
-          else if (frameCode === "frame_neon") frameClass = "frame-neon";
-          const meTag = u.is_me ? '<span class="hall-me-pill">Вы</span>' : "";
-          const metaParts = [];
-          if (u.university_name) metaParts.push(u.university_name);
-          if (u.faculty) metaParts.push(u.faculty);
-          if (u.course) metaParts.push(`${u.course} курс`);
-          const metaText = metaParts.join(" • ") || "Студент";
-
-          return `
-            <div class="hall-card ${u.is_me ? 'is-me' : ''}" data-user-id="${u.user_id}">
-              <div class="hall-card-rank">#${u.rank}</div>
-              <img src="${escapeHtml(u.avatar_url)}" class="hall-card-avatar ${frameClass}" alt="${escapeHtml(u.name)}" onerror="this.onerror=null;this.src='/static/webapp/assets/default_avatar.jpg';" />
-              <div class="hall-card-info">
-                <div class="hall-card-name-row">
-                  <span class="hall-card-name">${escapeHtml(u.name)}${u.age ? `, ${u.age}` : ''} ${verified} ${prem}</span>
-                  ${meTag}
-                </div>
-                <div class="hall-card-meta">${escapeHtml(metaText)}</div>
-              </div>
-              <div class="hall-card-score"><img class="sm-icon" src="/static/webapp/icons/rating.svg" alt="" /> ${u.rating_score}</div>
-            </div>
-          `;
-        }).join("");
-
-        list.querySelectorAll(".hall-card[data-user-id]").forEach((el) => {
-          el.addEventListener("click", () => {
-            const uid = parseInt(el.getAttribute("data-user-id"));
-            if (uid) openDetailsSheet(uid, { source: "hall" });
-          });
-        });
-      }
-    }
-  }
-
-  function renderPodiumCol(u, rank, medalEmoji) {
-    const verified = u.is_verified ? uiIcon("verified").outerHTML : "";
-    const prem = u.is_premium ? uiIcon("premium").outerHTML : "";
-    const frameCode = u.equipped_frame;
-    let frameClass = "";
-    if (frameCode === "frame_gold") frameClass = "frame-gold";
-    else if (frameCode === "frame_headman") frameClass = "frame-headman";
-    else if (frameCode === "frame_neon") frameClass = "frame-neon";
-    const metaParts = [];
-    if (u.university_name) metaParts.push(u.university_name);
-    else if (u.faculty) metaParts.push(u.faculty);
-    const metaText = metaParts.join(" • ") || (u.course ? `${u.course} курс` : "");
-
-    return `
-      <div class="podium-col rank-${rank}" data-user-id="${u.user_id}">
-        <div class="podium-avatar-wrap ${frameClass}">
-          <img src="${escapeHtml(u.avatar_url)}" class="podium-avatar" alt="${escapeHtml(u.name)}" onerror="this.onerror=null;this.src='/static/webapp/assets/default_avatar.jpg';" />
-          <div class="podium-medal">${symbolHTML(medalEmoji)}</div>
-        </div>
-        <div class="podium-name">${escapeHtml(u.name)} ${verified}${prem}</div>
-        <div class="podium-meta">${escapeHtml(metaText)}</div>
-        <div class="podium-score"><img class="sm-icon" src="/static/webapp/icons/rating.svg" alt="" /> ${u.rating_score} б.</div>
-        <div class="podium-pedestal">${rank}</div>
-      </div>
-    `;
-  }
-
-  function renderEmptyPodiumCol(rank, medalEmoji) {
-    return `
-      <div class="podium-col rank-${rank}" style="opacity: 0.45; pointer-events: none;">
-        <div class="podium-avatar-wrap">
-          <div class="podium-avatar" style="background:#E2E8F0;display:flex;align-items:center;justify-content:center;color:#94A3B8;font-size:20px;">?</div>
-          <div class="podium-medal">${symbolHTML(medalEmoji)}</div>
-        </div>
-        <div class="podium-name">—</div>
-        <div class="podium-meta">Свободно</div>
-        <div class="podium-score">0 б.</div>
-        <div class="podium-pedestal">${rank}</div>
-      </div>
-    `;
   }
 
   function setupHallOfFameListeners() {
+    hallEl('hallPrizes').onclick = hallAwards;
     const openBtn = document.getElementById("openHallOfFameBtn");
     const closeBtn = document.getElementById("closeHallOfFameBtn");
     const tabAll = document.getElementById("hallTabAll");

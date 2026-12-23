@@ -1,3 +1,12 @@
+#hallOfFameModal #seasonMenu{display:flex;flex-wrap:wrap;justify-content:center;gap:4px;margin-top:12px}
+#hallOfFameModal #seasonMenu button{border-radius:16px;background:var(--soft);font-size:13px;font-weight:bold;padding:0 12px}
+#hallOfFameModal #seasonMenu button[aria-pressed=true]{background:#6936cb;color:white}
+#hallAwards details{padding:14px 0;color:var(--ink)}
+#hallAwards summary{cursor:pointer;font-weight:bold;padding:12px;color:var(--violet)}
+#hallOfFameModal #seasonTable .who{overflow-wrap:anywhere}
+#hallOfFameModal #seasonTable small{white-space:normal}
+#hallOfFameBody>.scopes{margin-top:8px}
+#hallOfFameModal [data-compare][hidden]{display:none}
 .project-life-actions, #projectCreateModal .modal-footer {
   display: flex;
   flex-wrap: wrap;
@@ -17767,3 +17776,72 @@ html[data-theme=dark] :is(.privacy-subtitle,.privacy-section-hint,.privacy-tile-
 html[data-theme=dark] :is(.onboarding-signin-link,.privacy-badge,.privacy-tile.active .privacy-tile-title) {color:var(--text-accent) !important}
 html[data-theme=dark] .onboarding-title {color:#ff95b4}
 html[data-theme=dark] .privacy-tile.active {background:var(--surface-active);border-color:var(--focus-ring)}
+
+/* StudMatch League */
+#hallOfFameModal .hall-of-fame-content{height:92vh;height:92dvh;max-height:92dvh;padding:0;overflow:hidden;border-radius:26px 26px 0 0}
+#hallOfFameModal .league{--paper:#fff;--canvas:#f6f5ff;--ink:#221b39;--sub:#655d79;--violet:#6233c9;--soft:#ece6ff;--gain:#007154;--loss:#aa2550;background:var(--canvas);color:var(--ink);height:100%;width:100%;display:flex;flex-direction:column;position:relative;padding:0 12px max(10px,env(safe-area-inset-bottom));text-align:left;font-size:14px}
+html[data-theme=dark] #hallOfFameModal .league{--paper:#28233b;--canvas:#161327;--ink:#fcfaff;--sub:#c8bfdc;--violet:#c3aaff;--soft:#373054;--gain:#66efbf;--loss:#ff9daf}
+.app-amoled #hallOfFameModal .league{--canvas:#000!important;--paper:#101014!important;--soft:#191521!important}
+#hallOfFameModal .league button{border:0;background:none;color:inherit;font:inherit;cursor:pointer;padding:0;min-height:44px}
+#hallOfFameModal .league header{display:flex;align-items:center;font-size:21px;font-weight:800;gap:8px;min-height:54px}
+#hallOfFameModal .league header img{width:29px}
+#hallOfFameModal .league header button{width:44px;margin-left:auto;font-size:26px}
+#hallOfFameModal .scopes{display:flex;background:var(--paper);border-radius:20px;padding:3px}
+#hallOfFameModal .scopes button{flex:1;font-size:13px;font-weight:700;border-radius:18px}
+#hallOfFameModal .scopes [aria-pressed=true]{background:linear-gradient(115deg,#6436df,#a52d90);color:#fff}
+#hallOfFameBody{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;position:relative;scrollbar-width:none}
+#hallOfFameBody .leagueCaption{font-size:12px;color:var(--sub);text-align:center;padding:11px 0;overflow-wrap:anywhere}
+#hallPodiumContainer{display:flex;align-items:end;justify-content:center;min-height:233px;padding-top:30px;background:radial-gradient(ellipse at bottom,#9b75ff52,transparent 71%)}
+#hallOfFameModal .league .podium-col{display:flex;flex-direction:column;align-items:center;gap:4px;width:32%;min-width:0;position:relative}
+#hallOfFameModal .league .podium-col.metal1{width:36%}
+#hallOfFameModal .metal1{--metal:#ed9d1c;--shine:#fff4bb;--tone:#70400b}
+#hallOfFameModal .metal2{--metal:#90a2c6;--shine:#f8feff;--tone:#263b61}
+#hallOfFameModal .metal3{--metal:#cc7851;--shine:#ffe7c6;--tone:#702a0e}
+#hallOfFameBody .face{position:relative;width:min(18vw,72px);aspect-ratio:1;border-radius:50%;padding:4px;background:linear-gradient(130deg,var(--metal),var(--shine),var(--metal),var(--shine));margin-bottom:5px;outline:1px dashed var(--metal);outline-offset:3px}
+#hallOfFameBody .metal1 .face{width:min(23vw,91px);box-shadow:0 4px 20px #f4ae3b44;outline:2px solid #e8ab48}
+#hallOfFameBody .metal3 .face{outline-style:dotted}
+#hallOfFameBody .portrait{width:100%;height:100%;border-radius:50%;object-fit:cover;border:2px solid var(--paper)}
+#hallOfFameBody .royal{position:absolute;width:44%;left:28%;top:-32%;transform:rotate(-9deg)}
+#hallOfFameBody .medal{display:grid;place-items:center;width:28px;height:28px;border-radius:50%;background:linear-gradient(140deg,var(--shine) 15%,var(--metal) 85%);box-shadow:0 2px 0 var(--metal),0 4px 6px #0003,inset 0 0 0 2px var(--shine);color:var(--tone);font:bold 17px Georgia}
+#hallOfFameBody .face .medal{position:absolute;bottom:-3px;right:-4px}
+#hallOfFameBody :is(b,small){display:block;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#hallOfFameBody b img{width:15px;height:15px;vertical-align:middle}
+#hallOfFameBody small{font-size:12px;color:var(--sub)}
+#hallOfFameBody .step{margin-top:5px;display:flex;flex-direction:column;justify-content:center;align-items:center;height:53px;width:100%;background:#dfd3ff;color:#492884;border-radius:13px 13px 0 0;font-weight:800;font-size:16px;box-shadow:inset 0 4px #ffffff38}
+#hallOfFameBody .metal1 .step{height:72px;background:linear-gradient(120deg,#6337df,#ab3297);color:white;font-size:19px}
+#hallOfFameBody .metal3 .step{height:46px;background:#ffcbe7;color:#81245a}
+#hallListContainer{background:var(--paper);border-radius:20px;overflow:hidden;margin-bottom:12px}
+#hallOfFameModal .league .place{display:flex;align-items:center;gap:8px;padding:10px;width:100%;border-bottom:1px solid #9580ba29;text-align:left}
+#hallOfFameBody .place .portrait{width:38px;height:38px}
+#hallOfFameBody .place strong{font-size:12px;color:var(--sub);min-width:26px}
+#hallOfFameBody .who{min-width:0;flex:1}
+#hallOfFameBody .mine.place{background:var(--soft)}
+#hallOfFameModal .points{font-weight:800;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;max-width:100%}
+#hallOfFameModal .trend{display:inline-flex;align-items:center;gap:3px;font-size:12px;color:var(--gain);font-weight:bold}
+#hallOfFameModal .lost{color:var(--loss)}
+#hallOfFameModal .step .trend{color:inherit}
+#hallOfFameModal .trend svg{width:38px;height:17px}
+#hallStickyBar:not([hidden]){display:flex;align-items:center;gap:4px;padding:10px;background:var(--soft);border-radius:18px;margin-top:5px}
+#hallStickyBar[hidden]{display:none}
+#leagueMe{flex:1;font-size:13px;font-weight:700}
+#leagueMe .tier{display:inline-block}
+#leagueMe strong,#leagueMe small{display:block;margin:3px 0}
+#leagueMe small{font-weight:500;font-size:12px;color:var(--sub)}
+#leagueMe progress{display:block;width:100%;height:6px;accent-color:var(--violet)}
+#hallOfFameModal .league :is(#openRatingInfoBtn,#hallRetry,#hallBack,#hallReturn){font-size:12px;font-weight:800;color:var(--violet);padding:4px 6px}
+#hallAwards{text-align:center;padding:12px 4px}
+#hallAwards .place{background:var(--paper);border-radius:16px;margin:6px 0;font-weight:bold}
+#hallAwards small{margin-left:auto}
+#hallOfFameBody p{padding:10px;font-size:14px;line-height:1.55;color:var(--sub)}
+#hallAwards .cup{width:120px;height:120px;position:relative;margin:10px auto}
+#hallAwards .cup img:first-child{width:100%;height:100%;object-fit:cover;border-radius:50%;border:3px solid #f6bd51}
+#hallAwards .cup img+img{position:absolute;bottom:-3px;right:-8px;width:56px;transform:rotate(12deg)}
+@keyframes league-rise{from{opacity:0;transform:translateY(17px) scale(.96)}to{opacity:1;transform:none}}
+@keyframes league-party{from{transform:translateY(-20px)}to{transform:translateY(55vh) rotate(620deg);opacity:0}}
+@media(prefers-reduced-motion:no-preference){
+ #hallPodiumContainer button{animation:league-rise .38s both}
+ #hallPodiumContainer .metal1{animation-delay:.15s}
+ #hallOfFameBody .confetti{position:absolute;top:0;width:6px;height:10px;background:#efb842;pointer-events:none;animation:league-party 1.2s both}
+ #hallOfFameBody .confetti:nth-child(odd){background:#b97bff}
+}
+@media(max-width:360px){#hallOfFameModal .league .place{gap:5px;padding:8px 6px}#hallOfFameModal .trend svg{width:27px}#hallOfFameBody b{font-size:12px}}

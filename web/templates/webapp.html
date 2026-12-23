@@ -1823,71 +1823,18 @@
   <!-- Hall of Fame Modal (Зал Славы) -->
   <div class="bottom-sheet-overlay hall-of-fame-overlay" id="hallOfFameModal">
     <div class="bottom-sheet-content hall-of-fame-content">
-      <div class="sheet-drag-handle"></div>
-      
-      <!-- Header -->
-      <div class="hall-header">
-        <div class="hall-title-wrap">
-          <div class="hall-badge">
-            <img src="/static/webapp/icons/rating.svg" alt="" class="hall-badge-img" />
-            <span class="hall-badge-text">ТОП СТУДЕНТОВ</span>
-          </div>
-          <h2 class="hall-title">Зал Славы</h2>
-          <p class="hall-subtitle">Лучшие анкеты и достижения StudMatch</p>
+      <div class="league">
+        <header><img src="/static/webapp/icons/rating.svg" alt="">Зал славы<button id="closeHallOfFameBtn" aria-label="Закрыть">×</button></header>
+        <div class="scopes hall-tabs">
+          <button id="hallTabAll">Все вузы</button><button id="hallTabUniv">Мой вуз</button>
+          <button id="hallPrizes" aria-label="Сезоны, вузы и награды">Сезоны</button>
         </div>
-        <button class="modal-close-btn" id="closeHallOfFameBtn"><img class="sm-icon sm-symbol" src="/static/webapp/icons/close.svg" alt="Закрыть" /></button>
-      </div>
-
-      <!-- Scope Tabs: All Universities vs My University -->
-      <div class="hall-tabs">
-        <button class="hall-tab-btn active" id="hallTabAll" data-scope="all">
-          <span><img class="sm-icon" src="/static/webapp/icons/university.svg" alt="" /> Все ВУЗы</span>
-        </button>
-        <button class="hall-tab-btn" id="hallTabUniv" data-scope="university">
-          <span id="hallTabUnivLabel"><img class="sm-icon" src="/static/webapp/icons/university.svg" alt="" /> Мой ВУЗ</span>
-        </button>
-      </div>
-
-      <!-- Content Container -->
-      <div class="hall-body" id="hallOfFameBody">
-        <!-- Podium: Top 3 Students -->
-        <div class="hall-podium" id="hallPodiumContainer">
-          <!-- Dynamically filled: 2nd, 1st, 3rd -->
-        </div>
-
-        <!-- Leaderboard List (Places 4-50) -->
-        <div class="hall-list-section" id="hallListSection">
-          <div class="hall-list-header">
-            <span class="hall-list-title">Рейтинговый список</span>
-            <span class="hall-list-count" id="hallListCount">Топ-50</span>
-          </div>
-          <div class="hall-list" id="hallListContainer">
-            <!-- Dynamic rows -->
-          </div>
-        </div>
-
-        <!-- Empty State if no students in university -->
-        <div class="hall-empty-state" id="hallEmptyState" style="display: none;">
-          <div class="hall-empty-icon"><img class="sm-icon" src="/static/webapp/icons/faculty.svg" alt="" /></div>
-          <h3 class="hall-empty-title">Пока пусто в вашем ВУЗе</h3>
-          <p class="hall-empty-desc">Будьте первым, кто войдёт в Зал Славы своего университета!</p>
+        <div id="hallOfFameBody"></div>
+        <div id="hallStickyBar">
+          <div id="leagueMe"></div>
+          <button id="openRatingInfoBtn">Как подняться?</button>
         </div>
       </div>
-
-      <!-- Sticky User Ranking Bar -->
-      <div class="hall-sticky-bar" id="hallStickyBar">
-        <div class="hall-sticky-user">
-          <div class="hall-sticky-rank" id="hallMyRankDisplay">#—</div>
-          <div class="hall-sticky-info">
-            <div class="hall-sticky-name">Ваша позиция</div>
-            <div class="hall-sticky-score" id="hallMyScoreDisplay"><img class="sm-icon sm-symbol" src="/static/webapp/icons/star.svg" alt="" /> 0 б.</div>
-          </div>
-        </div>
-        <button class="hall-boost-btn" id="openRatingInfoBtn">
-          <img class="sm-icon sm-symbol" src="/static/webapp/icons/bolt.svg" alt="" /> Как поднять?
-        </button>
-      </div>
-
     </div>
   </div>
 

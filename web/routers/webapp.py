@@ -4555,6 +4555,12 @@ async def webapp_get_user_details(
 
 
 # ─── API: Зал Славы (Рейтинг / Лидерборд) ──────────────────────
+@router.get("/api/webapp/league")
+async def league_overview(student: User = Depends(get_current_student), db: AsyncSession = Depends(get_db)):
+    from services.league import overview
+    return await overview(db, student.id, datetime.now(timezone.utc))
+
+
 @router.get("/api/webapp/hall_of_fame")
 async def webapp_get_hall_of_fame(
     scope: str = Query("all", pattern="^(all|university)$"),
@@ -4566,6 +4572,7 @@ async def webapp_get_hall_of_fame(
     - scope: 'all' (Все ВУЗы) или 'university' (Мой ВУЗ)
     - Позицию текущего пользователя (my_rank) и его рейтинг (my_score)
     """
+    from services import league
     has_univ = bool(student.university_id and student.university)
     univ_name = (student.university.short_name or student.university.name) if has_univ else None
 
@@ -4588,10 +4595,7 @@ async def webapp_get_hall_of_fame(
         .join(User, Profile.user_id == User.id)
         .options(selectinload(User.university), selectinload(User.privacy))
         .where(
-            User.is_active.is_(True), available_to(student.id),
-            Profile.is_complete.is_(True),
-            Profile.is_visible.is_(True),
-            visibility.permitted('dating'),
+            league.pool(), available_to(student.id),
         )
     )
 
@@ -4601,7 +4605,7 @@ async def webapp_get_hall_of_fame(
     query = query.order_by(
         desc(func.coalesce(Profile.rating_score, 0.0)),
         desc(User.email_verified),
-        User.created_at.asc(),
+        User.created_at.asc(), User.id.asc(),
     ).limit(50)
 
     result = await db.execute(query)
@@ -4648,42 +4652,24 @@ async def webapp_get_hall_of_fame(
             "is_me": is_me,
         })
 
-    # Если текущий пользователь не попал в топ-50, вычисляем его реальный ранг
+    school = student.university_id if scope == 'university' else None
     if my_rank is None and student.profile and student.profile.is_complete and student.profile.is_visible:
-        my_raw_score = float(student.profile.rating_score or 0.0)
-        my_verified = bool(student.email_verified)
-        my_created = student.created_at or datetime.now(timezone.utc)
-
-        rank_query = (
-            select(func.count())
-            .select_from(Profile)
-            .join(User, Profile.user_id == User.id)
-            .where(
-                User.is_active.is_(True), available_to(student.id),
-                Profile.is_complete.is_(True),
-                Profile.is_visible.is_(True),
-                visibility.permitted('dating'),
-            )
+        ranking = select(User.id, func.row_number().over(order_by=(
+            func.coalesce(Profile.rating_score, 0).desc(), User.email_verified.desc(),
+            User.created_at, User.id,
+        )).label('position')).join(Profile, Profile.user_id == User.id).where(
+            league.pool(), available_to(student.id),
         )
-        if scope == "university":
-            rank_query = rank_query.where(User.university_id == student.university_id)
+        if school is not None:
+            ranking = ranking.where(User.university_id == school)
+        ranked = ranking.subquery()
+        my_rank = await db.scalar(select(ranked.c.position).where(ranked.c.id == student.id))
 
-        rank_query = rank_query.where(
-            or_(
-                func.coalesce(Profile.rating_score, 0.0) > my_raw_score,
-                and_(
-                    func.coalesce(Profile.rating_score, 0.0) == my_raw_score,
-                    User.email_verified > my_verified,
-                ),
-                and_(
-                    func.coalesce(Profile.rating_score, 0.0) == my_raw_score,
-                    User.email_verified == my_verified,
-                    User.created_at < my_created,
-                ),
-            )
-        )
-        ahead_count = await db.scalar(rank_query)
-        my_rank = (ahead_count or 0) + 1
+    previous, tier = await league.history(
+        db, student.id, school, [entry['user_id'] for entry in leaderboard], datetime.now(timezone.utc),
+    )
+    for entry in leaderboard:
+        entry['history'] = previous[entry['user_id']]
 
     return {
         "status": "ok",
@@ -4693,6 +4679,8 @@ async def webapp_get_hall_of_fame(
         "my_rank": my_rank,
         "my_score": my_score,
         "leaderboard": leaderboard,
+        "my_history": previous[student.id],
+        "league": tier,
     }
 
 
