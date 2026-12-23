@@ -127,6 +127,23 @@ async def checks(engine, data):
                 return error.status_code
         assert sorted(await race(decide)) == [303, 409]
         print('PASS concurrent ambassador approval once')
+        async with session() as db:
+            db.add(University(id=9072,name='Other College',short_name='Other',city='City'))
+            await db.flush()
+            for uid in (9101,9102,9103):
+                db.add(User(id=uid,university_id=9072,consent_given=True))
+                await db.flush()
+                db.add(PartnerApplication(user_id=uid,campus=9071,plan='Club presentations'))
+            await db.commit()
+            assert (await review(9101,'approved','',admin,db)).status_code==303
+        candidates=iter((9102,9103))
+        async def last_place(db):
+            try:
+                return (await review(next(candidates),'approved','',admin,db)).status_code
+            except HTTPException as error:
+                return error.status_code
+        assert sorted(await race(last_place))==[303,409]
+        print('PASS exactly one winner for final campus place')
 
         from services import invites
         async with session() as db:

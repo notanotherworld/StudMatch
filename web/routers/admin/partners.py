@@ -13,7 +13,7 @@ from database.models import (
     GrowthPartner,
 )
 from web.dependencies import require_superadmin, check_csrf, get_db
-from web.services.partner_apply import campus
+from web.services.partner_apply import campus, check_place, schools
 
 router = APIRouter()
 templates = Jinja2Templates(directory="web/templates")
@@ -42,6 +42,7 @@ async def queue(
         name="admin/partners.html",
         context={
             "rows": rows[:30],
+            "free": {u["id"]: u["free"] for u in await schools(db)},
             "more": len(rows) > 30,
             "page": page,
             "admin": admin,
@@ -84,7 +85,8 @@ async def review(
         raise HTTPException(409, "Обновите список заявок")
     guard = [App.user_id == uid, App.status == "pending"]
     if approved:
-        guard.append(App.campus == school)
+        await check_place(db,current.campus)
+        guard.append(App.campus == current.campus)
     claimed = await db.scalar(
         update(App)
         .where(*guard)

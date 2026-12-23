@@ -8,23 +8,24 @@ from services.partner_desk import overview
 pytestmark = pytest.mark.asyncio
 
 
-@pytest.mark.parametrize('days',[2,3])
-async def test_last_condition(mini,days):
+@pytest.mark.parametrize("days", [2, 3])
+async def test_last_condition(mini, days):
     from datetime import UTC, datetime, timedelta
     from scripts.test_growth_activity import setup
     from services import growth
-    _,sessions,_=mini
-    start=await setup(sessions)
+
+    _, sessions, _ = mini
+    start = await setup(sessions)
     async with sessions() as db:
-        u=await db.get(User,401)
-        u.email_verified=False
+        u = await db.get(User, 401)
+        u.email_verified = False
         await db.flush()
         for n in range(days):
-            await growth.activity(db,401,start+timedelta(days=n+1))
-        u.email_verified=True
-        await growth.recheck(db,401)
-        await growth.recheck(db,401)
-        assert await growth.active_count(db,402,datetime.now(UTC))==int(days==3)
+            await growth.activity(db, 401, start + timedelta(days=n + 1))
+        u.email_verified = True
+        await growth.recheck(db, 401)
+        await growth.recheck(db, 401)
+        assert await growth.active_count(db, 402, datetime.now(UTC)) == int(days == 3)
 
 
 async def test_history(mini):
@@ -81,13 +82,15 @@ async def test_reapply(mini):
                 res = (
                     await c.post(url, json=req.post_data_json)
                     if req.method == "POST"
-                    else await c.get(url)
+                    else await c.get(url + "?places=true")
                 )
                 return {"code": res.status_code, **res.json()}
 
         async with deck(api) as page:
             await page.click("[data-tab=profile]")
             await page.click("#partnerBtn")
+            await page.click("#paNext")
+            await page.click("#paNext")
             await page.wait_for_selector("#partnerDialog textarea")
             assert await page.input_value("#partnerDialog textarea") == body["plan"]
             assert not await page.is_checked("#partnerDialog input")

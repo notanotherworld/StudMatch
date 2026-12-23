@@ -57,6 +57,7 @@ async def test_review(mini, decision):
         c.cookies.set("admin_token", "test")
         page = await c.get(path)
         assert "&lt;test&gt;" in page.text and 'href="/admin/partners"' in page.text
+        assert "Свободно: 3 из 3" in page.text
         payload = {"decision": decision, "reason": "Нужен подробный план"}
         assert (await c.post(path + "/401", data=payload)).status_code == 403
         payload["csrf_token"] = generate_csrf_token("test")
@@ -81,13 +82,16 @@ async def test_ui(mini):
             posts.append(req.post_data_json)
             result = await c.post(url, json=posts[-1])
         else:
-            result = await c.get(url)
+            result = await c.get(url+"?places=true")
         return {"code": result.status_code, **result.json()}
 
     async with deck(api) as p:
         await p.set_viewport_size(dict(width=320, height=568))
         await p.click(".nav-tab-btn[data-tab=profile]")
         await p.click("#partnerBtn", timeout=2000)
+        await p.click('#paNext',timeout=2000)
+        assert '3 из 3' in await p.inner_text('#paFree')
+        await p.click('#paNext')
         await p.fill("#partnerDialog textarea", body["plan"])
         await p.check("#partnerDialog input")
         await p.click("#partnerSend")
@@ -95,7 +99,7 @@ async def test_ui(mini):
         await p.keyboard.press("Escape")
         await p.click("#partnerBtn")
         await p.wait_for_selector('#partnerDialog :text("На рассмотрении")')
-        assert posts == [body]
+        assert posts == [{**body,"campus":1}]
         assert await p.locator("#partnerDialog").evaluate(
             "e=>e.scrollWidth<=e.clientWidth"
         )

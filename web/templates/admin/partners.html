@@ -5,6 +5,7 @@
 {% for a,school in rows %}
 <article class="card" style="padding:18px;margin:12px 0;overflow-wrap:anywhere">
 <strong>{{ school }} · ID {{ a.user_id }}</strong>
+<div>Свободно: {{ free.get(a.campus, 0) }} из 3</div>
 <p>{{ a.submitted.strftime('%d.%m.%Y %H:%M') }} UTC · {{ {'pending':'На рассмотрении','approved':'Одобрено','rejected':'Отклонено'}[a.status] }}</p>
 <p style="white-space:pre-wrap">{{ a.plan }}</p>
 {% if a.status=='pending' %}
@@ -12,7 +13,7 @@
 <input type="hidden" name="revision" value="{{ a.submitted.isoformat() }}">
 <input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}">
 <label>Причина отказа (видна студенту)<textarea name="reason" maxlength="300" style="width:100%"></textarea></label>
-<button class="btn btn-primary" name="decision" value="approved">Одобрить</button>
+<button class="btn btn-primary" name="decision" value="approved" {% if not free.get(a.campus) %}disabled{% endif %}>Одобрить</button>
 <button class="btn btn-danger" name="decision" value="rejected">Отклонить</button></form>
 {% elif a.reason %}<p>{{ a.reason }}</p>{% endif %}</article>
 {% else %}Заявок пока нет{% endfor %}
