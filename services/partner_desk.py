@@ -8,6 +8,7 @@ from database.models import (
     GrowthPartner,
     User,
 )
+from services import partner_progress
 from services.growth import active_count, eligible, utc
 from services.ambassador import TIERS, rate
 
@@ -65,6 +66,7 @@ async def overview(db, uid, page):
     from services.shadow_payout import wallet
 
     return dict(
+        progress=await partner_progress.overview(db, uid, now=now),
         wallet=await wallet(db, uid),
         registered=registered,
         active=active,

@@ -10,6 +10,7 @@ class Submission(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     plan: str = Field(min_length=10, max_length=600)
     accepted: StrictBool
+    wait: StrictBool = False
     campus: int | None = Field(default=None, strict=True, gt=0, le=2147483647)
     revision: str | None = Field(default=None, max_length=64)
 
@@ -116,6 +117,8 @@ def install(router, student, session):
                     schools=await schools(db), selected=app.campus if app else home
                 )
             if app:
+                if app.status == "waiting":
+                    info["revision"] = app.submitted.isoformat()
                 info["school"] = await db.scalar(
                     select(University.name).where(University.id == app.campus)
                 )
@@ -135,6 +138,15 @@ def install(router, student, session):
             return {"status": app.status, "reason": app.reason}
         return {"status": "new" if await campus(db, user.id) else "ineligible"}
 
+    @router.post(path + "/leave")
+    async def leave(revision: str, user=Depends(student), db=Depends(session)):
+        row = await db.get(App, user.id, with_for_update=True, populate_existing=True)
+        if not row or row.status != "waiting" or row.submitted.isoformat() != revision:
+            raise HTTPException(409, "Статус изменился")
+        await db.delete(row)
+        await db.commit()
+        return {"status": "new"}
+
     @router.post(path)
     async def apply_partner(
         data: Submission, user=Depends(student), db=Depends(session)
@@ -147,7 +159,15 @@ def install(router, student, session):
         if await db.get(GrowthPartner, user.id):
             raise HTTPException(409, "Статус изменился")
         school = data.campus or school
-        await check_place(db, school)
+        status = "pending"
+        try:
+            await check_place(db, school)
+        except HTTPException as error:
+            if not data.wait or error.status_code != 409:
+                raise
+            status = "waiting"
+        if data.wait and status != "waiting":
+            raise HTTPException(409, "Есть свободные места")
         if data.revision:
             previous = await db.get(
                 App, user.id, populate_existing=True, with_for_update=True
@@ -170,7 +190,7 @@ def install(router, student, session):
                 .values(
                     plan=data.plan,
                     campus=school,
-                    status="pending",
+                    status=status,
                     submitted=datetime.now(timezone.utc),
                     reason=None,
                     reviewer=None,
@@ -181,14 +201,20 @@ def install(router, student, session):
             if changed is None:
                 raise HTTPException(409, "Статус изменился")
             await db.commit()
-            return {"status": "pending"}
+            return {"status": status}
         created = await db.scalar(
             insert(db)(App)
-            .values(user_id=user.id, campus=school, plan=data.plan)
+            .values(
+                user_id=user.id,
+                campus=school,
+                plan=data.plan,
+                status=status,
+                submitted=datetime.now(timezone.utc),
+            )
             .on_conflict_do_nothing()
             .returning(App.user_id)
         )
         if created is None:
             raise HTTPException(409, "Заявка уже существует")
         await db.commit()
-        return {"status": "pending"}
+        return {"status": status}

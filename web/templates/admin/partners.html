@@ -2,7 +2,7 @@
 {% block title %}Амбассадоры · StudMatch{% endblock %}
 {% block content %}
 <h1>Амбассадоры</h1><a href="/admin/partners/analytics">Аналитика программы</a> · <a href="/admin/partners/payouts">Тестовые выплаты</a><p>Сначала заявки на рассмотрении. Решение увидит студент. Денежные выплаты отключены.</p>
-{% for a,school in rows %}
+{% for a,school,enabled,version in rows %}
 <article class="card" style="padding:18px;margin:12px 0;overflow-wrap:anywhere">
 <strong>{{ school }} · ID {{ a.user_id }}</strong>
 <div>Свободно: {{ free.get(a.campus, 0) }} из 3</div>
@@ -15,7 +15,8 @@
 <label>Причина отказа (видна студенту)<textarea name="reason" maxlength="300" style="width:100%"></textarea></label>
 <button class="btn btn-primary" name="decision" value="approved" {% if not free.get(a.campus) %}disabled{% endif %}>Одобрить</button>
 <button class="btn btn-danger" name="decision" value="rejected">Отклонить</button></form>
-{% elif a.reason %}<p>{{ a.reason }}</p>{% endif %}</article>
+{% elif a.status=='approved' %}<form action="/admin/partners/{{ a.user_id }}/state" method="post"><input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}"><input type="hidden" name="version" value="{{ version }}"><button class="btn btn-primary" name="action" value="{{ 'pause' if enabled else 'resume' }}" {% if not enabled and not free.get(a.campus) %}disabled{% endif %}>{{ 'Приостановить и освободить место' if enabled else 'Возобновить' }}</button></form>
+{% elif a.status=='waiting' %}Лист ожидания{% elif a.reason %}<p>{{ a.reason }}</p>{% endif %}</article>
 {% else %}Заявок пока нет{% endfor %}
 {% if page>1 %}<a href="?page={{ page-1 }}">Назад</a>{% endif %}
 {% if more %}<a href="?page={{ page+1 }}">Далее</a>{% endif %}

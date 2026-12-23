@@ -1,5 +1,5 @@
 // Only first-party assets. The matrix encodes the server-issued URL, never profile data.
-window.inviteCards = (anchor, rows, current) => {
+window.inviteCards = (anchor, rows, current, campus) => {
   const box = document.createElement('details');
   box.id = 'inviteCards';
   box.innerHTML = `<summary style="cursor:pointer;padding:14px 0;font-weight:650">QR-код и карточки</summary>
@@ -46,7 +46,10 @@ window.inviteCards = (anchor, rows, current) => {
       const y = top + (wide ? 185 : 215);
       label('StudMatch',64,top+84,48,'#ffd3ed');
       label('Найди своих',64,y,wide ? 80 : 104);
-      label('в университете',64,y+100,wide ? 78 : 102);
+      if (campus) {
+        ctx.font = `bold ${wide ? 64 : 84}px sans-serif`;
+        ctx.fillText(campus,64,y+100,wide ? 610 : 950);
+      } else label('в университете',64,y+100,wide ? 78 : 102);
       label('Знакомства  /  Проекты  /  Карьера',66,y+176,wide ? 31 : 42,'#ffe8fa');
       if (wide) qr(710,95,440);
       else {

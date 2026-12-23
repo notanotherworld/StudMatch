@@ -5,7 +5,7 @@ from database.models import ShadowPayout as Pay
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, Query
 from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import select, update
+from sqlalchemy import select, update, func, cast, String
 from database.models import (
     PartnerApplication as App,
     University,
@@ -19,6 +19,64 @@ router = APIRouter()
 templates = Jinja2Templates(directory="web/templates")
 
 
+def versions():
+    return select(func.count(AdminAuditLog.id)).where(
+        AdminAuditLog.target_type == "partner_application",
+        AdminAuditLog.action.in_(["partner_pause", "partner_resume"]),
+    )
+
+
+@router.post("/partners/{uid}/state", dependencies=[Depends(check_csrf)])
+async def change(
+    uid: int,
+    action: Literal["pause", "resume"] = Form(...),
+    version: int = Form(...),
+    admin=Depends(require_superadmin),
+    db=Depends(get_db),
+):
+    app = await db.get(App, uid, with_for_update=True, populate_existing=True)
+    partner = await db.get(
+        GrowthPartner, uid, with_for_update=True, populate_existing=True
+    )
+    resume = action == "resume"
+    if (
+        not app
+        or app.status != "approved"
+        or not partner
+        or partner.enabled == resume
+        or version
+        != await db.scalar(versions().where(AdminAuditLog.target_id == str(uid)))
+    ):
+        raise HTTPException(409, "Обновите список")
+    if resume:
+        if not await campus(db, uid):
+            raise HTTPException(409, "Участие недоступно")
+        await check_place(db, app.campus)
+    else:
+        await db.get(University, app.campus, with_for_update=True)
+        first = await db.scalar(
+            select(App)
+            .where(App.campus == app.campus, App.status == "waiting")
+            .order_by(App.submitted, App.user_id)
+            .limit(1)
+            .with_for_update()
+        )
+        if first:
+            first.status = "pending"
+    partner.enabled = resume
+    db.add(
+        AdminAuditLog(
+            admin_id=admin.id,
+            admin_login=admin.login,
+            action="partner_" + action,
+            target_type="partner_application",
+            target_id=str(uid),
+        )
+    )
+    await db.commit()
+    return RedirectResponse("/admin/partners", status_code=303)
+
+
 @router.get("/partners")
 async def queue(
     request: Request,
@@ -28,7 +86,16 @@ async def queue(
 ):
     rows = (
         await db.execute(
-            select(App, University.name)
+            select(
+                App,
+                University.name,
+                GrowthPartner.enabled,
+                versions()
+                .where(AdminAuditLog.target_id == cast(App.user_id, String))
+                .scalar_subquery(),
+            )
+            .select_from(App)
+            .outerjoin(GrowthPartner, GrowthPartner.user_id == App.user_id)
             .join(University, University.id == App.campus)
             .order_by(
                 (App.status == "pending").desc(), App.submitted.desc(), App.user_id
@@ -85,7 +152,7 @@ async def review(
         raise HTTPException(409, "Обновите список заявок")
     guard = [App.user_id == uid, App.status == "pending"]
     if approved:
-        await check_place(db,current.campus)
+        await check_place(db, current.campus)
         guard.append(App.campus == current.campus)
     claimed = await db.scalar(
         update(App)

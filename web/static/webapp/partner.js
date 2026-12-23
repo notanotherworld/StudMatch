@@ -71,24 +71,26 @@ window.bindPartner = (button, api, owner, edit) => {
       next.textContent=n?'Перейти к плану':'Выбрать вуз';
       el('#paStep').textContent=`Шаг ${n+1} из 3 · ${['О программе','Выбор вуза','План и отправка'][n]}`;
       const u=selected(), free=u?.free||0;
-      next.disabled=n===1&&!free;
+      next.disabled=n===1&&!u;
       el('#paName').textContent=u?.name||'Нет доступных вузов';
       el('#paFree').textContent=`Свободно: ${free} из 3`+(!free?' · Нет мест':'');
       el('#paDots').innerHTML=[0,1,2].map(i=>`<i class="${i<free?'free':''}"></i>`).join('');
       el('#paSummary').textContent=`${u?.name} · свободно ${free} из 3`;
-      if(n===1&&!free)next.textContent=rows.some(row=>row.free)?'Выбери другой вуз':'Набор закрыт';
+      if(n===1&&!free)next.textContent=u?'В лист ожидания':'Набор закрыт';
+      send.textContent=free?'Отправить заявку':'Встать в очередь';
+      if(n===2&&!free)status.textContent='Когда место освободится, первая заявка из очереди перейдёт на рассмотрение. Одобрение не гарантировано.';
       text.oninput();el('.paBody').scrollTop=0;
     }
     school.onchange=()=>{el('input').checked=false;show(1);};
     next.onclick=()=>show(step+1);back.onclick=()=>show(step-1);
     async function run(submit){
       if(!modal.open||owner()!==id||send.disabled)return;
-      if(submit && (step!==2||!selected()?.free))return;
+      if(submit && (step!==2||!selected()))return;
       if(submit && (text.value.trim().length<10||(revision&&text.value.trim()===previousPlan&&original===selected().id))){status.textContent='Уточни план: добавь подробности о первой встрече.';el('.paBody').scrollTop=0;return;}
       send.disabled=true;flow.hidden=retry.hidden=choose.hidden=next.hidden=back.hidden=send.hidden=true;
       status.textContent=submit?'Отправляем заявку…':'Проверяем статус…';
       try {
-        const data=await api(submit?url:url+'?places=true',submit?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision,campus:selected().id,plan:text.value.trim(),accepted:el('input').checked}),skipAuthRetry:true}:{});
+        const data=await api(submit?url:url+'?places=true',submit?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision,wait:selected().free?undefined:true,campus:selected().id,plan:text.value.trim(),accepted:el('input').checked}),skipAuthRetry:true}:{});
         if(!modal.open||owner()!==id)return;
         if(!data?._httpOk)throw Error(typeof data?.detail==='string'?data.detail:'');
         notify(data);
@@ -104,7 +106,18 @@ window.bindPartner = (button, api, owner, edit) => {
           choose.hidden=false;status.textContent='Проверь вуз в анкете и статус аккаунта.';
         }else if(data.status==='approved'){
           el('h2').textContent='Кабинет амбассадора';status.textContent='';
-          partnerDashboard(modal,el('#paDesk'),api,url,()=>modal.open&&modal.isConnected&&owner()===id);
+          partnerDashboard(modal,el('#paDesk'),api,url,()=>modal.open&&modal.isConnected&&owner()===id,id);
+        }else if(data.status==='waiting'){
+          if(submit){send.disabled=false;return run(false);}
+          status.textContent=`Лист ожидания · ${data.school}. Когда освободится место, заявки рассмотрят по очереди.`;
+          const leave=document.createElement('button');leave.id='paLeave';leave.textContent='Выйти из очереди';status.append(leave);
+          leave.onclick=async()=>{
+            if(leave.id==='paLeave'){leave.id='paConfirmLeave';leave.textContent='Подтвердить выход';return;}
+            if(owner()!==id||!modal.open)return;
+            leave.disabled=true;
+            try{await api(url+'/leave?revision='+encodeURIComponent(data.revision),{method:'POST',skipAuthRetry:true});}catch{}
+            await run(false);
+          };
         }else if(labels[data.status]){
           done.hidden=false;status.textContent=[labels[data.status],data.school||selected()?.name,data.status==='pending'?'Администрация проверит план. Вернись сюда, чтобы узнать решение.':''].filter(Boolean).join(' · ');
         }else throw Error();
@@ -117,7 +130,112 @@ window.bindPartner = (button, api, owner, edit) => {
 };
 
 
-function partnerDashboard(modal, close, api, url, current) {
+async function partnerMaterials(parent,api,campus,current){
+  parent.textContent='Готовим приглашение…';
+  try{
+    const data=await api('/api/webapp/invite',{method:'POST'});
+    if(!current())return;
+    if(!data?._httpOk||!data.url||!data.matrix)throw Error();
+    parent.innerHTML=`<label>Для кого приглашение<select id="ambTemplate"><option>Чат курса</option><option>Команда проекта</option><option>Студенческий клуб</option></select></label>
+      <textarea aria-label="Текст приглашения" rows="6" readonly></textarea><button id="ambCopy">Скопировать</button> <button id="ambShare">Поделиться</button><p role="status"></p>`;
+    const field=parent.querySelector('textarea'),select=parent.querySelector('select'),note=parent.querySelector('p');
+    const texts=['Познакомимся с ребятами с других курсов? Заглядывай в StudMatch!','Ищешь команду для проекта? Найди единомышленников в StudMatch.','Собираем сообщество нашего клуба в StudMatch. Присоединяйся!'];
+    const message=()=>`${campus||'Наш кампус'} · ${texts[select.selectedIndex]}`;
+    select.onchange=()=>{field.value=message()+'\n'+data.url;note.textContent='';};select.onchange();
+    parent.querySelector('#ambCopy').onclick=async()=>{
+      try{await navigator.clipboard.writeText(field.value);note.textContent='Скопировано';}
+      catch{if(current()){field.focus();field.select();note.textContent='Скопируй выделенный текст.';}}
+    };
+    parent.querySelector('#ambShare').onclick=()=>{
+      const link='https://t.me/share/url?'+new URLSearchParams({url:data.url,text:message()});
+      if(window.Telegram?.WebApp?.openTelegramLink)window.Telegram.WebApp.openTelegramLink(link);
+      else window.open(link,'_blank','noopener');
+    };
+    window.inviteCards(note,data.matrix,current,campus);
+  }catch{
+    if(!current())return;
+    parent.innerHTML='<p>Не удалось подготовить материалы.</p><button>Повторить</button>';
+    parent.querySelector('button').onclick=()=>partnerMaterials(parent,api,campus,current);
+  }
+}
+
+function ambassadorTools(view,d,id,api,current,add,modal){
+  const p=d.progress;
+  if(!p)return;
+  const key='sm:ambassador:v2:'+id;
+  const get=part=>{try{return JSON.parse(localStorage.getItem(key+part))}catch{return null}};
+  const save=(part,v)=>{try{if(current())localStorage.setItem(key+part,JSON.stringify(v))}catch{}};
+  const button=(to,name,label,click)=>{
+    const b=add(to,'button',label);b.type='button';b.id=name;b.onclick=()=>{if(current())click()};return b;
+  };
+  const awards=p.badges.filter(b=>b.earned);
+  const before=get(':seen'), now={count:d.registered,badges:awards.map(b=>b.name)};
+  const latest=awards.filter(b=>!before?.badges?.includes(b.name));
+  if(!before)save(':seen',now);
+  else if(d.registered>before.count||latest.length){
+    const news=add(view,'div','');news.className='paBox';news.id='ambNews';news.setAttribute('role','status');
+    add(news,'strong','С прошлого просмотра');
+    if(d.registered>before.count)add(news,'p',`Регистрации: +${d.registered-before.count}`);
+    for(const b of latest)add(news,'p','Новое достижение: '+b.name);
+    button(news,'ambNewsRead','Прочитано',()=>{save(':seen',now);news.remove()});
+  }else if(d.registered<before.count)save(':seen',now);
+  const nav=add(view,'nav','');nav.setAttribute('aria-label','Разделы кабинета');
+  nav.style.cssText='display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin:12px 0';
+  const box=add(view,'section','');box.id='ambContent';box.className='paBox';
+  const heading=s=>add(box,'strong',s);
+  const line=s=>add(box,'p',s);
+  function pick(name){
+    if(!current())return;
+    box.replaceChildren();
+    for(const b of nav.children){const on=b.id===name;b.setAttribute('aria-pressed',String(on));b.style.background=on?'#6534b6':'';b.style.color=on?'white':'';}
+  }
+  const tab=(name,label,fn)=>button(nav,name,label,()=>{pick(name);fn();});
+  let lesson=get(':lesson')||0;
+  const steps=[['Познакомься с группой','Выбери один студенческий клуб. Спроси организатора, можно ли рассказать о StudMatch. Не рассылай ссылки незнакомым людям.'],['Поделись приглашением','В разделе «Материалы» выбери карточку своего вуза. Для встречи подойдёт QR-код, а для чата — короткий текст с личной ссылкой.'],['Проверь результат','Открой «Неделю». Регистрация и активность — разные показатели. Для активности нужны анкета, верификация и действия в три разных дня.']];
+  function learn(){
+    if(lesson>=steps.length){pick('ambWeek');week();return;}
+    heading(`${lesson+1} / 3 · ${steps[lesson][0]}`);line(steps[lesson][1]);
+    button(box,'ambLearn',lesson===2?'К заданиям':'Дальше',()=>{
+      lesson++;save(':lesson',lesson);box.replaceChildren();
+      if(lesson===3){guide.textContent='Повторить';mark();}learn();
+    });
+  }
+  function mark(){if(!nav.querySelector('#ambGuideDone'))add(guide,'span',' ✓').id='ambGuideDone';}
+  const guide=tab('ambGuide',lesson>=3?'Повторить':'Старт',()=>{if(lesson>=3)lesson=0;learn()});
+  if(lesson>=3)mark();
+  function week(){
+    heading('Задания недели');line(`С ${p.weekly.start} · до понедельника, МСК`);
+    for(const [label,n,total] of [['Привлеки 10 регистраций',p.weekly.registered,10],['Помоги 5 студентам стать активными',p.weekly.active,5]]){
+      line(`${n>=total?'✓ ':''}${label} · ${n}/${total}`);
+      const bar=add(box,'progress','');bar.max=total;bar.value=n;bar.style.cssText='width:100%;accent-color:#925de6';bar.setAttribute('aria-label',label);
+    }
+    line('Помоги новичкам заполнить анкету и пройти верификацию. За задания нет автоматических начислений.');
+  }
+  tab('ambWeek','Неделя',week);
+  tab('ambMaterials','Материалы',()=>{
+    const section=add(box,'section','');section.id='ambLibrary';partnerMaterials(section,api,p.campus,()=>current()&&section.isConnected);
+  });
+  tab('ambRanks','Рейтинги',()=>{
+    heading('Активные приглашённые');line('По всей программе. При равном результате место общее.');
+    for(const [label,rows] of [['Амбассадоры',p.people],['Команды вузов',p.teams]]){
+      add(box,'h4',label);if(!rows.length)line('Пока нет участников.');
+      for(const row of rows)add(box,row.me?'strong':'div',`${row.rank}. ${row.label} · ${row.score}`).style.cssText='display:block;padding:5px 0';
+    }
+  });
+  tab('ambAwards','Значки',()=>{
+    heading('Мои достижения');line('Личные значки в профиле амбассадора. Видны только тебе.');
+    for(const b of p.badges)line(`${b.earned?'◆':'◇'} ${b.name} · ${b.goal}`);
+  });
+  tab('ambStats','Статистика',()=>{
+    heading('Из регистраций в активность');line(d.registered?`${d.active} из ${d.registered} · ${Math.round(100*d.active/d.registered)}%`:'Пока нет регистраций');
+    line(`Покупатели: ${p.analytics.buyers}`);
+    heading('Дата · регистрации · активации');
+    for(const day of p.analytics.days)line(`${day.date} · ${day.registered} · ${day.active}`);
+  });
+  if(lesson>=3){pick('ambWeek');week()}else{pick('ambGuide');learn()}
+}
+
+function partnerDashboard(modal, close, api, url, current, studentId) {
   const panel = document.createElement('section');
   panel.id = 'partnerDesk';
   close.before(panel);
@@ -151,6 +269,7 @@ function partnerDashboard(modal, close, api, url, current) {
       const view=document.createDocumentFragment();
       const hero=add(view,'div','');
       hero.style.cssText='padding:16px;border-radius:18px;background:linear-gradient(120deg,#5428ac,#932978);color:white;line-height:1.55';
+      if(d.progress?.campus)add(hero,'div',d.progress.campus);
       const level=d.tiers.findIndex(t=>t[1]===d.rate)+1;
       add(hero,'strong',`Уровень ${level} · ${d.rate}%`).style.fontSize='22px';
       add(hero,'div',`Зарегистрировались: ${d.registered}`);
@@ -163,6 +282,7 @@ function partnerDashboard(modal, close, api, url, current) {
         bar.setAttribute('aria-label','Активные приглашённые');
         add(hero,'div',`До ставки ${d.tiers[level][1]}% осталось: ${d.next-d.active}`);
       } else add(hero,'div','Максимальная ставка');
+      if(page===1)ambassadorTools(view,d,studentId,api,current,add,modal);
       const info=add(view,'details','');
       add(info,'summary','Как рассчитывается ставка?').style.cssText='padding:14px 0;cursor:pointer';
       add(info,'p','Нужны заполненная анкета, верификация и активность в три разных дня. Новая ставка применяется только к следующим покупкам.');
@@ -225,12 +345,12 @@ function partnerDashboard(modal, close, api, url, current) {
       }
       if (page>1) action(view,'Предыдущие операции',()=>load(page-1));
       if (d.more) action(view,'Следующие операции',()=>load(page+1));
-      panel.replaceChildren(view);notice.textContent='';modal.scrollTop=0;
+      panel.replaceChildren(view);notice.textContent='';modal.querySelector('.paBody').scrollTop=0;
     } catch {
       if (!current()) return;
       notice.textContent='Не удалось обновить кабинет.';
       action(notice,'Повторить',()=>load(page)).id='deskRetry';
-      modal.scrollTop=0;
+      modal.querySelector('.paBody').scrollTop=0;
     } finally { busy=false;panel.setAttribute('aria-busy','false'); }
   }
   load(1);
