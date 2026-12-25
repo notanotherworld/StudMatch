@@ -4239,6 +4239,9 @@ body.career-theme {
   --primary: #2563EB;
   --primary-hover: #1D4ED8;
   --primary-rgb: 37, 99, 235;
+}
+
+html:not([data-theme="dark"]) body.career-theme {
   --bg-primary: #F8FAFC;
   --bg-card: #FFFFFF;
 }
@@ -4799,6 +4802,9 @@ body.projects-theme {
   --primary: #F59E0B;
   --primary-hover: #D97706;
   --primary-rgb: 245, 158, 11;
+}
+
+html:not([data-theme="dark"]) body.projects-theme {
   --bg-primary: #F8FAFC;
   --bg-card: #FFFFFF;
 }
@@ -17761,7 +17767,7 @@ html[data-theme=dark] :is(.hall-tabs,.admin-tabs,.hr-link-tabs,.career-subnav-to
   background-color:var(--surface-tabs);border-color:var(--border-glass);
 }
 html[data-theme=dark] .skeleton-shimmer {background-image:linear-gradient(100deg,var(--surface-tabs),var(--surface-field),var(--surface-tabs))}
-html[data-theme=dark] :is(#signupForm,#partnerDialog,#inviteSheet,.send-gift-content,.career-search-box,.filter-modal) :is(input:not([type=checkbox]):not([type=radio]):not([type=range]),textarea,select),
+html[data-theme=dark] :is(#signupForm,#partnerDialog,#inviteSheet,.send-gift-content,.filter-modal) :is(input:not([type=checkbox]):not([type=radio]):not([type=range]),textarea,select),
 html[data-theme=dark] :is(.filter-input,.gift-textarea,.gift-select-input,.btn-spend-confirm-cancel),
 html[data-theme=dark] #signupForm label.su-photo {
   background:var(--surface-field) !important;color:var(--text-main) !important;border-color:var(--field-edge);
@@ -17845,6 +17851,38 @@ html[data-theme=dark] #hallOfFameModal .league{--paper:#28233b;--canvas:#161327;
  #hallOfFameBody .confetti:nth-child(odd){background:#b97bff}
 }
 @media(max-width:360px){#hallOfFameModal .league .place{gap:5px;padding:8px 6px}#hallOfFameModal .trend svg{width:27px}#hallOfFameBody b{font-size:12px}}
+/* Mode accents must never replace the root's dark or AMOLED surfaces. */
+html[data-theme=dark] body:is(.career-theme,.projects-theme) {--bg-primary:var(--bg-main)}
+html[data-theme=dark] :is(.career-card,.career-empty-state,.career-card-banner,.career-card-avatar,
+  .career-textarea,.btn-career-details,.career-net-pill:not(.active),.composer-avatar-wrap) {
+  background:var(--bg-card); border-color:var(--border-glass); color:var(--text-main);
+}
+html[data-theme=dark] :is(.career-card-name,.career-card-goal,.career-empty-title,.projects-my-title,
+  .composer-prompt-title) {color:var(--text-main)}
+html[data-theme=dark] :is(.career-card-meta,.career-empty-desc,.projects-my-subtitle,
+  .career-subnav-btn:not(.active),.composer-prompt-sub) {color:var(--text-muted)}
+html[data-theme=dark] :is(.career-card-actions,.career-card-header,.career-composer-card,.career-card-avatar) {
+  border-color:var(--border-glass);
+}
+html[data-theme=dark] :is(.career-skill-chip,.career-badge-format,.career-portfolio-link,.btn-career-details) {
+  background:var(--surface-field); color:#c1dbff; border-color:var(--border-glass);
+}
+html[data-theme=dark] .btn-career-connect.connected {background:#155948!important;color:#ceffea!important}
+html[data-theme=dark] .btn-career-connect.pending {background:#374360!important; color:#f4f7ff!important}
+html[data-theme=dark] body .career-search-box input.career-search-input,
+html[data-theme=dark] body #projectsFeedView .projects-search-box input.projects-search-input {
+  background:transparent!important; color:var(--text-main)!important;
+}
+html[data-theme=dark] body.projects-theme #pillProjects.active,
+html[data-theme=dark] :is(#btnCreateFirstProject,#openProjectCreateBtn,#projectCreateModal .btn-primary) {
+  background:linear-gradient(135deg,#ffc665,#ffa934)!important;color:#301c04!important;
+}
+html[data-theme=dark] #projectsMyView .project-my-card-pitch {color:var(--text-muted)}
+html[data-theme=dark] #projectsMyView [data-action=delete] {color:var(--text-danger)!important}
+html.app-amoled :is(#projectsSubnavToggle,#projectsFeedView,#projectsMyView,.px-actions,#pxSheet) {
+  --bg-card:#0c0c11;--bg-main:#000;
+}
+
 /* Dark surfaces shared by dynamically inserted and static controls. */
 html[data-theme=dark] #projectApplication [role=alert] {color:var(--text-danger)}
 html[data-theme=dark] #btnLegalCookieSettings {color:var(--text-accent)!important}
